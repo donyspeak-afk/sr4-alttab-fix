@@ -18,7 +18,7 @@ All notable changes to SR4 Alt+Tab + Monitor Hot-Plug Fix.
 - New offline test harnesses: `tests/test_shim.c` (158 checks), `tests/test_ui.c` (90 checks), `tools/lua_ui/test_ui_mock.py` (Lua 5.1 mock UI harness, 21 scenarios / 274 checks), `tools/lua_ui/patch_lua.py` (exact-once Lua patcher + embedded-data generator), `tools/verify_build.py` now verifies all 19 patch sites.
 
 ### Changed
-- Loader version 1.1.0; `dist\dinput8.dll` is now 465,920 bytes (SHA-256 `E915456453D259A13C00DA8FE09DAE0D08AB0FF03E8F473E43DB748914046CA1` with the current MSVC toolchain), package `dist\SR4_AltTab_Fix.zip` 180,175 bytes (SHA-256 `5608F20ABAF317AD104D11157B393BD6AC6ACD832EA52D44C3FE6624C36C6D7F`).
+- Loader version 1.1.0; `dist\dinput8.dll` is now 465,920 bytes (SHA-256 `E915456453D259A13C00DA8FE09DAE0D08AB0FF03E8F473E43DB748914046CA1` with the current MSVC toolchain), package `dist\SR4_AltTab_Fix.zip` is about 180 KB (the archive's exact size and SHA-256 depend on the line endings of the packaged text files; the DLL hash above is stable for a given MSVC toolchain).
 - DLC untouched: no DLC file, table, save or entitlement is modified and no DLC ownership check is added or bypassed; DLC missions still require the hosting player's install to contain the DLC content.
 
 ### Verification status

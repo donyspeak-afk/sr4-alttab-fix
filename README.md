@@ -168,7 +168,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1
 Output:
 
 - `dist\dinput8.dll` — loader (465,920 bytes, SHA-256 `E915456453D259A13C00DA8FE09DAE0D08AB0FF03E8F473E43DB748914046CA1` with the current MSVC toolchain);
-- `dist\SR4_AltTab_Fix.zip` — ready-to-install package (`dinput8.dll`, `README.txt`, `SUPPORTED_BUILD.txt`, `remove-fix.bat`), 180,175 bytes.
+- `dist\SR4_AltTab_Fix.zip` — ready-to-install package (`dinput8.dll`, `README.txt`, `SUPPORTED_BUILD.txt`, `remove-fix.bat`), about 180 KB.
 
 The script compiles every `src\*.c` (16 files, including the generated `src\sr4_ui_lua_data.c`) with `cl /nologo /utf-8 /O2 /MT /LD /D_CRT_SECURE_NO_WARNINGS /W4 ... /link /Brepro user32.lib dxgi.lib ole32.lib` in a temporary folder, removes intermediate `.obj/.lib/.exp` files, and packs the release zip. `/Brepro` makes the DLL reproducible for the same compiler toolchain (the exact hash may differ across MSVC versions; the byte-patch behaviour does not).
 

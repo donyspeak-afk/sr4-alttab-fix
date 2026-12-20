@@ -7,7 +7,7 @@
 - Name: `SR4 Alt+Tab + Monitor Hot-Plug + Online Fix`
 - Version: `1.1.0`
 - Category: `Utilities` (или ближайшая подходящая для игры)
-- Main file: `SR4_AltTab_Fix.zip` (180,175 bytes: dinput8.dll, README.txt, SUPPORTED_BUILD.txt, remove-fix.bat)
+- Main file: `SR4_AltTab_Fix.zip` (dinput8.dll, README.txt, SUPPORTED_BUILD.txt, remove-fix.bat)
 - Supported game: `Saints Row IV` / `Saints Row IV: Re-Elected` — Steam PC, x64 `sr_hv.exe` (the Epic Games Store install uses the same `sr_hv.exe` and `EOSSDK-Win64-Shipping.dll`; online supports Steam-native and Epic/EOS modes)
 
 ---
