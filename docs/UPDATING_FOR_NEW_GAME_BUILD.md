@@ -2,7 +2,7 @@
 
 The loader is locked to one exact `sr_hv.exe`. After a Steam update that replaces the executable, the existing DLL is **safe but inactive**: it logs `build check: UNSUPPORTED game build ...`, applies no patches, starts no hot-plug thread, and the game runs normally. This guide explains how to port the fix to the new executable and publish an updated release.
 
-Read [`REPORT.md`](REPORT.md) first for the full explanation of the game's display, windowing and hot-plug code.
+Read [`REPORT.md`](REPORT.md) first for the full explanation of the game's display, windowing and hot-plug code. Sections 1–8 below cover the display fix (1.0.x). Since 1.1.0 the loader also applies 10 extra `.text` patches in three config-gated groups, interposes the 92 EOS imports in Steam mode and detours one Lua C function — see §9 for the additional offsets that must be re-verified on a new build.
 
 ## 0. Quick checklist
 
@@ -139,3 +139,24 @@ Suggested approach: locate the functions listed in [`REPORT.md`](../docs/REPORT.
 - If you re-derive offsets, consider moving the hot-plug RVAs into named `#define`/`enum` constants at the top of the source instead of inline literals to make the next update less error-prone.
 - A CI workflow could compile the DLL and run `verify_build.py` (against a user-provided executable; the repository does not ship any game files).
 - Any diagnostic tooling used during reverse engineering can be kept outside the repository or in a local `analysis/` folder; only stable, reusable tools belong in `tools/`.
+
+## 9. 1.1.0 additions: extra patch groups, EOS interposer, Lua UI layer
+
+A new `sr_hv.exe` invalidates more than the 9 display patches. In addition to sections 1–7:
+
+1. **Extra patch groups (`src/sr4_extra_patches.c`, `tools/verify_build.py`).**
+   - `stability` (default on): `watchdog_a_timeout_120s` RVA `0x5B3651`, `watchdog_b_timeout_120s` `0x5BA2A2`, `presence_timer_1000ms` `0x99C76C`, `connect_retry_10000ms` `0x99A197`.
+   - `loading` (opt-in): `scheduler_poll_sleep0` `0xC2A972`, `scheduler_join_sleep0` `0xC2FB24`, `thread_join_sleep0` `0xC2FE63`.
+   - `loading_async` (opt-in, experimental set 1A): `cf_open_overlapped_flag` `0xC09676`, `cf_open_overlapped_mirror` `0xC09682`, `cf_read_pool_force_pool` `0xC09917`.
+   - Each site is signature + RVA + expected/replacement bytes in `sr4_extra_patches.c` and is mirrored in `tools/verify_build.py` (`PATCH_GROUPS`); update both. Groups are verify-all-then-write and all-or-nothing. Re-check `D:\sr4-re\scripts\online_fix\sim_extra_patches.py` (or the equivalent simulation) against the new bytes, and confirm none of the 19 sites overlaps another or the EOS IAT.
+
+2. **EOS IAT interposer (`src/sr4_eos_imports.h`, `src/sr4_eos_shim.c`).**
+   - The 92 `EOSSDK-Win64-Shipping.dll` import slots are listed as `X(name, kind, iat_rva)` for IAT RVAs `0x1400110`–`0x14003E8`. A new executable usually keeps the same import names but may reorder the thunks: regenerate `sr4_eos_imports.h` from the new PE import directory (name → RVA, same order as the linker) and keep the 92 `sh_<name>` handlers in sync (`src/sr4_eos_handlers.h`, the wrapper X-macro in `sr4_eos_shim.c`). Install verifies every slot's RVA and rolls back to real EOS passthrough on any mismatch, so a stale table fails safely — but log `online: Steam shim unavailable (incomplete EOS IAT hook)` will be the symptom to look for.
+   - The shim and the UI bridge call a few main-exe addresses directly and resolve EOS imports through the main-module IAT: `0x999AE0` pending-join helper, `0x63CB6C0` `g_local_puid`, callback handlers referenced in the reports, `EOS_ProductUserId_FromString/ToString/IsValid` IAT slots. Re-locate these RVAs in the new build (see `D:\sr4-re\reports\online_fix_design.md` and `relected_online_eos.md`).
+
+3. **Lua UI layer (`src/sr4_ui.c`, `src/sr4_ui_lua_data.c`, `tools/lua_ui/patch_lua.py`).**
+   - `luaL_loadbuffer` wrapper RVA `0xD04110` (36-byte signature; detour reimplements it using `lua_load` `0xD02200` and reader `0xD03240`), plus the Lua C API entry points used by the detour/bridge (`lua_gettop` `0xD01FF0`, `lua_settop` `0xD02D10`, `lua_pushboolean` `0xD02450`, `lua_pushcclosure` `0xD02470`, `lua_pushinteger` `0xD02590`, `lua_pushstring` `0xD02680`, `lua_tolstring` `0xD02EF0`, `lua_type` `0xD030A0`, `lua_rawget` `0xD02820`, `lua_rawset` `0xD028A0`, globals index `-10002`, `LUA_TFUNCTION=6`). Re-verify every address with a disassembler and update the constants at the top of `src/sr4_ui.c`; also check `SR4_LUA_GLOBALSINDEX` / `lua_Integer` conventions still hold.
+   - `game_is_pc_epicstore` RVA `0x4F0830` (38-byte signature; STEAM-mode patch is the immediate byte at `0x4F083F` `01 → 00`).
+   - The 8 embedded scripts are generated from the extracted original interface Lua files of the build (`tools/lua_ui/patch_lua.py --originals <dir>`): the exact-once replacement anchors and the appended `Sr4_*` helper block depend on the original script text. Extract the new build's `interface_unpacked` scripts, run `patch_lua.py` (it asserts every replacement matches exactly once and syntax-checks with Lua 5.1), then re-run the mock UI suite (`tools/lua_ui/test_ui_mock.py`, `SR4_LUPA_PATH` for lupa 2.9/Lua 5.1) and check the engine's dynamic-globals semantics (`system_lib.lua`) did not change.
+
+4. **Docs/build.** Bump `SR4FIX_VERSION` in `src/sr4_display_fix.c`, `LOADER_VERSION` in `tools/verify_build.py`, and the version/hashes in `README.md`, `release/README.txt`, `SUPPORTED_BUILD.txt`, `CHANGELOG.md`, `docs/*.md`. `build.ps1` picks up all `src\*.c` automatically; the offline unit tests (`tests\build_tests.ps1`) must still pass (update expected counts if you add tests).

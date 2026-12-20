@@ -1,0 +1,1096 @@
+#!/usr/bin/env python3
+"""Generate the runtime-patched Lua UI sources embedded in dinput8.dll.
+
+The game ships a cross-build (Epic UI baked into the Steam exe), so the
+Steam-native online shim needs a small, mode-aware UI layer:
+  * main_menu_coop_top.lua: separate "STEAM ONLINE" / "EPIC ONLINE" rows next
+    to the untouched System Link row, mode-aware notices/tooltips;
+  * main_menu_coop.lua: header matches the chosen online channel;
+  * pause_invite_friends.lua: merged Epic + Steam friend lists (invite/join),
+    channel-aware actions, fast PC online-join refresh;
+  * game_lobby.lua: merged invite sub-view;
+  * pause_co_op_menu.lua: force COOP_INVITE_LIST before opening invite screen;
+  * pause_options_display_cal.lua: complete deferred Steam join;
+  * main_menu_common.lua / pause_menu_common.lua: shared Sr4_* helpers.
+
+All replacements are exact-once assertions against the extracted original
+interface scripts. Outputs C byte arrays consumed by src/sr4_ui.c.
+
+Usage:
+  python patch_lua.py [--originals DIR] [--out DIR] [--dump DIR]
+"""
+from __future__ import annotations
+
+import argparse
+import re
+from pathlib import Path
+
+DEFAULT_ORIGINALS = Path(r"D:\sr4-re\extracted\relected\interface_unpacked")
+DEFAULT_OUT = Path(__file__).resolve().parents[2] / "src"
+DEFAULT_DUMP = Path(__file__).resolve().parent / "patched"
+
+# Files are looked up below the unpacked interface directory (one subdir per screen).
+ORIGINAL_RELPATHS = {
+    "main_menu_common.lua": "main_menu_common/main_menu_common.lua",
+    "pause_menu_common.lua": "pause_menu_common/pause_menu_common.lua",
+    "main_menu_coop_top.lua": "main_menu_coop_top/main_menu_coop_top.lua",
+    "main_menu_coop.lua": "main_menu_coop/main_menu_coop.lua",
+    "pause_invite_friends.lua": "pause_invite_friends/pause_invite_friends.lua",
+    "pause_co_op_menu.lua": "pause_co_op_menu/pause_co_op_menu.lua",
+    "pause_options_display_cal.lua": "pause_options_display_cal/pause_options_display_cal.lua",
+    "game_lobby.lua": "game_lobby/game_lobby.lua",
+}
+
+# Order used in the generated C table.
+PATCH_ORDER = [
+    "main_menu_common.lua",
+    "pause_menu_common.lua",
+    "main_menu_coop_top.lua",
+    "main_menu_coop.lua",
+    "pause_invite_friends.lua",
+    "pause_co_op_menu.lua",
+    "pause_options_display_cal.lua",
+    "game_lobby.lua",
+]
+
+HELPER_BLOCK = r'''
+-------------------------------------------------------------------------------
+-- SR4 Fix: Steam/Epic online integration helpers (runtime Lua patch)
+-- Keep this Lua 5.1 compatible and free of string/table/math standard
+-- libraries: the game only opens Lua's base library plus custom bindings.
+-- Mutable state lives in one shared table so that duplicate helper copies
+-- (main_menu_common.lua + pause_menu_common.lua) never shadow each other in
+-- the engine's _DynamicGlobals lookup.  All globals are assigned at load time
+-- (dynamic globals reject new names and nil writes during screen execution).
+-------------------------------------------------------------------------------
+-- NOTE: assigning the result of _GetAnyGlobalSilent() directly would trip
+-- _CatchNilAssignment when it returns nil (__newindex fires even for nil).
+-- Only create the global once; later loads reuse it via _GetDynamicGlobal.
+if _GetAnyGlobalSilent("Sr4_state") == nil then
+	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "" }
+end
+
+function Sr4_is_steam_mode()
+	return sr4fix_is_steam_mode() == true
+end
+
+function Sr4_steam_available()
+	return sr4fix_steam_available() == true
+end
+
+function Sr4_notice_steam_unavailable()
+	return "Steam is not available. Start Steam and launch the game through Steam, or set mode=eos in sr4fix.ini to play through Epic Online Services."
+end
+
+function Sr4_notice_epic_unavailable()
+	return "Epic Online Services is disabled while sr4fix.ini uses mode=steam. To play with Epic Games friends or cross-play, set mode=eos in sr4fix.ini and restart the game."
+end
+
+local function Sr4_steam_friend_rank(row, list_kind)
+	if list_kind == "join" then
+		if row.joinable then
+			return 0
+		end
+		return 2
+	else
+		if row.playing or row.joinable then
+			return 0
+		end
+		if row.online then
+			return 1
+		end
+		return 2
+	end
+end
+
+local function Sr4_steam_friend_invite_flags(row)
+	if row.joinable then
+		return 7
+	end
+	if row.playing then
+		return 3
+	end
+	if row.online then
+		return 1
+	end
+	return 0
+end
+
+local function Sr4_sort_steam_rows(rows)
+	local n = #rows
+	for i = 2, n do
+		local x = rows[i]
+		local j = i - 1
+		while j >= 1 do
+			local y = rows[j]
+			local swap = false
+			if y.rank > x.rank then
+				swap = true
+			elseif y.rank == x.rank then
+				if y.label > x.label then
+					swap = true
+				elseif y.label == x.label and y.tag > x.tag then
+					swap = true
+				end
+			end
+			if not swap then
+				break
+			end
+			rows[j + 1] = y
+			j = j - 1
+		end
+		rows[j + 1] = x
+	end
+end
+
+function Sr4_append_steam_friend_rows(data, count, list_kind)
+	if data == nil then
+		data = {}
+	end
+	if count == nil then
+		count = 0
+		while data[count + 1] ~= nil do
+			count = count + 1
+		end
+	end
+	local friend_count = sr4fix_steam_friend_count()
+	if type(friend_count) ~= "number" then
+		friend_count = 0
+	end
+	local rows = {}
+	for i = 1, friend_count do
+		local name, tag, online, playing, joinable, has_connect = sr4fix_steam_friend(i)
+		if name ~= nil and tag ~= nil then
+			local keep = false
+			if list_kind == "join" then
+				keep = (joinable == true) and (has_connect == true)
+			else
+				keep = (online == true) or (playing == true) or (joinable == true)
+			end
+			if keep then
+				local row = {
+					type = TYPE_BUTTON,
+					label = name,
+					invite_tag = name,
+					channel = "steam",
+					tag = tag,
+					online = online == true,
+					playing = playing == true,
+					joinable = joinable == true,
+					has_connect = has_connect == true,
+				}
+				row.rank = Sr4_steam_friend_rank(row, list_kind)
+				row.invite_flags = Sr4_steam_friend_invite_flags(row)
+				row.steam_flags = row.invite_flags
+				rows[#rows + 1] = row
+			end
+		end
+	end
+	Sr4_sort_steam_rows(rows)
+	local old_count = count
+	local added = 0
+	for i = 1, #rows do
+		local row = rows[i]
+		count = count + 1
+		row.id = count
+		data[count] = row
+		added = added + 1
+	end
+	if added > 0 then
+		local epic_count = 0
+		for i = 1, old_count do
+			if data[i] ~= nil and data[i].channel == "epic" then
+				epic_count = epic_count + 1
+			end
+		end
+		if epic_count > 0 then
+			for i = 1, old_count do
+				if data[i] ~= nil and data[i].channel == "epic" then
+					data[i].label = data[i].label .. " [Epic]"
+				end
+			end
+			for i = old_count + 1, count do
+				data[i].label = data[i].label .. " [Steam]"
+			end
+		end
+	end
+	return count
+end
+
+function Sr4_join_steam_friend(tag)
+	local ok = false
+	if tag ~= nil and tag ~= "" then
+		ok = sr4fix_steam_join(tag) == true
+	end
+	if not ok then
+		pause_invite_friends_lock_input(false)
+		dialog_box_message("MENU_TITLE_WARNING", "Could not join the Steam friend. Make sure the friend is hosting a joinable co-op game and try again.")
+	end
+	return ok
+end
+'''
+
+TOP_PATCHES = [
+    # 1. Add ID_EPIC_ONLINE + Epic button; relabel the ID 1 row Steam.
+    (
+        '''local ID_EOS_LINK           = 5 -- DSFL p.wuttke: added Epic link/unlink button
+
+local Xbox_live_button = {
+\ttype = TYPE_BUTTON,
+\tlabel = "MAINMENU_ONLINE_GAME",
+\tid = ID_XBOX_LIVE,
+}
+''',
+        '''local ID_EOS_LINK           = 5 -- DSFL p.wuttke: added Epic link/unlink button
+local ID_EPIC_ONLINE        = 6 -- SR4 Fix: Epic Online Services entry
+
+local Xbox_live_button = {
+\ttype = TYPE_BUTTON,
+\tlabel = "STEAM ONLINE",
+\tid = ID_XBOX_LIVE,
+}
+
+local Epic_online_button = {
+\ttype = TYPE_BUTTON,
+\tlabel = "EPIC ONLINE",
+\tid = ID_EPIC_ONLINE,
+}
+''',
+    ),
+    # 2. Tooltip install on PC regardless of mode (init).
+    (
+        '''    -- BEGIN DSFL p.wuttke: Added hints to "online" and "link account" options.
+\tif game_is_pc_epicstore() and game_epic_get_version() ~= "EPIC" then
+\t\tList.on_move_cursor = main_menu_coop_top_update_tooltip
+\t\tmain_menu_coop_top_update_tooltip()
+\tend
+    -- END DSFL
+''',
+        '''    -- BEGIN DSFL p.wuttke: Added hints to "online" and "link account" options.
+\tif game_get_platform() == "PC" then
+\t\tList.on_move_cursor = main_menu_coop_top_update_tooltip
+\t\tmain_menu_coop_top_update_tooltip()
+\tend
+    -- END DSFL
+''',
+    ),
+    # 3. Tooltip cleanup on PC regardless of mode.
+    (
+        '''    -- BEGIN DSFL p.wuttke: Added hints to "online" and "link account" options.
+\tif game_is_pc_epicstore() and game_epic_get_version() ~= "EPIC" then
+\t\tList.on_move_cursor = nil
+
+\t\tlocal logged_in_text_h = vint_object_find("logged_in_text", 0, Main_menu_common_doc_h)
+\t\tvint_set_property(logged_in_text_h, "visible", false)
+\tend
+    -- END DSFL
+''',
+        '''    -- BEGIN DSFL p.wuttke: Added hints to "online" and "link account" options.
+\tif game_get_platform() == "PC" then
+\t\tList.on_move_cursor = nil
+
+\t\tlocal logged_in_text_h = vint_object_find("logged_in_text", 0, Main_menu_common_doc_h)
+\t\tvint_set_property(logged_in_text_h, "visible", false)
+\tend
+    -- END DSFL
+''',
+    ),
+    # 4. Mode-aware tooltip text.
+    (
+        '''function main_menu_coop_top_update_tooltip()
+\tlocal HINT_TEXT_WIDTH = 830
+\tlocal current_id = List:get_id()
+\tlocal logged_in_text_h = vint_object_find("logged_in_text", 0, Main_menu_common_doc_h)
+\t
+\tvint_set_property(logged_in_text_h, "word_wrap", true)
+\tvint_set_property(logged_in_text_h, "wrap_width", HINT_TEXT_WIDTH)
+
+\tif current_id == ID_XBOX_LIVE then
+\t\tvint_set_property(logged_in_text_h, "visible", true)
+\t
+\t\tif game_epic_get_version() == "STEAM" then
+\t\t\tvint_set_property(logged_in_text_h, "text_tag", "MAIN_MENU_COOP_EPIC_ONLINE_HINT_STEAM")
+\t\telse
+\t\t\tvint_set_property(logged_in_text_h, "text_tag", "MAIN_MENU_COOP_EPIC_ONLINE_HINT_GOG")
+\t\tend
+\telseif current_id == ID_EOS_LINK then
+\t\tvint_set_property(logged_in_text_h, "visible", true)
+\t
+\t\tif game_epic_get_version() == "STEAM" then
+\t\t\tvint_set_property(logged_in_text_h, "text_tag", "MAIN_MENU_COOP_EPIC_LINK_HINT_STEAM")
+\t\telse
+\t\t\tvint_set_property(logged_in_text_h, "text_tag", "MAIN_MENU_COOP_EPIC_LINK_HINT_GOG")
+\t\tend
+\telse
+\t\tvint_set_property(logged_in_text_h, "visible", false)
+\tend
+end''',
+        '''function main_menu_coop_top_update_tooltip()
+\tlocal HINT_TEXT_WIDTH = 830
+\tlocal current_id = List:get_id()
+\tlocal logged_in_text_h = vint_object_find("logged_in_text", 0, Main_menu_common_doc_h)
+\t
+\tvint_set_property(logged_in_text_h, "word_wrap", true)
+\tvint_set_property(logged_in_text_h, "wrap_width", HINT_TEXT_WIDTH)
+
+\tif current_id == ID_XBOX_LIVE then
+\t\tvint_set_property(logged_in_text_h, "visible", true)
+\t\tif Sr4_is_steam_mode() then
+\t\t\tvint_set_property(logged_in_text_h, "text_tag", "Steam friends list (Steam native mode).")
+\t\telseif Sr4_steam_available() then
+\t\t\tvint_set_property(logged_in_text_h, "text_tag", "Steam friends list (cross-play with Epic friends is available).")
+\t\telse
+\t\t\tvint_set_property(logged_in_text_h, "text_tag", Sr4_notice_steam_unavailable())
+\t\tend
+\telseif current_id == ID_EPIC_ONLINE then
+\t\tvint_set_property(logged_in_text_h, "visible", true)
+\t\tif Sr4_is_steam_mode() then
+\t\t\tvint_set_property(logged_in_text_h, "text_tag", Sr4_notice_epic_unavailable())
+\t\telse
+\t\t\tvint_set_property(logged_in_text_h, "text_tag", "Epic friends list (Epic Online Services, cross-play with Steam friends is available).")
+\t\tend
+\telseif current_id == ID_EOS_LINK then
+\t\tvint_set_property(logged_in_text_h, "visible", true)
+\t
+\t\tif game_epic_get_version() == "STEAM" then
+\t\t\tvint_set_property(logged_in_text_h, "text_tag", "MAIN_MENU_COOP_EPIC_LINK_HINT_STEAM")
+\t\telse
+\t\t\tvint_set_property(logged_in_text_h, "text_tag", "MAIN_MENU_COOP_EPIC_LINK_HINT_GOG")
+\t\tend
+\telse
+\t\tvint_set_property(logged_in_text_h, "visible", false)
+\tend
+end''',
+    ),
+    # 5. Add separate Steam/Epic rows on PC; keep other platforms untouched.
+    (
+        '''\tData[#Data + 1] = Xbox_live_button\t\t\t--HVS_JRP[PRINCE] 4/28/2014 Changed from XBOX_LIVE_INDEX to "#Data + 1".
+\tif game_get_platform() ~= "XBOX3" then\t\t--HVS_JRP[PRINCE] 4/28/2014 Remove System Link on XB1.
+\t\tData[#Data + 1] = System_link_button\t--HVS_JRP[PRINCE] 4/28/2014 Changed from SYSTEM_LINK_INDEX to "#Data + 1".
+\tend
+''',
+        '''\tif game_get_platform() == "PC" then
+\t\t-- SR4 Fix: separate Steam and Epic online entries; LAN stays on System Link below.
+\t\tData[#Data + 1] = Xbox_live_button\t\t\t-- Steam friends list (ID_XBOX_LIVE = 1)
+\t\tData[#Data + 1] = Epic_online_button\t\t-- Epic friends list (ID_EPIC_ONLINE = 6)
+\telse
+\t\tData[#Data + 1] = Xbox_live_button\t\t\t--HVS_JRP[PRINCE] 4/28/2014 Changed from XBOX_LIVE_INDEX to "#Data + 1".
+\tend
+\tif game_get_platform() ~= "XBOX3" then\t\t--HVS_JRP[PRINCE] 4/28/2014 Remove System Link on XB1.
+\t\tData[#Data + 1] = System_link_button\t--HVS_JRP[PRINCE] 4/28/2014 Changed from SYSTEM_LINK_INDEX to "#Data + 1".
+\tend
+''',
+    ),
+    # 6. Never show Epic link/unlink row in Steam mode.
+    (
+        '''\telseif game_is_pc_epicstore() and game_epic_get_version() ~= "EPIC" then -- shown in EOS version, but only on Steam/GOG
+''',
+        '''\telseif (not Sr4_is_steam_mode()) and game_is_pc_epicstore() and game_epic_get_version() ~= "EPIC" then -- shown in EOS version, but only on Steam/GOG
+''',
+    ),
+]
+
+TOP_BUTTON_A_NEW = r'''function main_menu_coop_top_button_a(event, acceleration)
+	if Tween_done == true then
+		--Set the screen data to the list data
+		Data = List:return_data()
+		local current_id = List:get_id()
+		Input_tracker:subscribe(false)
+		if current_id == ID_XBOX_LIVE then
+			if game_get_platform() == "PC" and (not Sr4_is_steam_mode()) and (not Sr4_steam_available()) then
+				dialog_box_message("MENU_TITLE_NOTICE", Sr4_notice_steam_unavailable())
+				Input_tracker:subscribe(true)
+				return
+			end
+			if game_get_platform() == "PS3" then
+				if not game_user_has_online_privilege() then
+					dialog_box_message( "MENU_TITLE_NOTICE", "PLATFORM_PS3_ONLINE_AGE_RESTRICTED" )
+					Input_tracker:subscribe(true)
+					return
+				end
+			end	
+			Sr4_state.coop_channel = "steam"
+			Online_check_thread = thread_new("mm_coop_top_check_live")
+			return
+		elseif current_id == ID_EPIC_ONLINE then
+			if Sr4_is_steam_mode() then
+				dialog_box_message("MENU_TITLE_NOTICE", Sr4_notice_epic_unavailable())
+				Input_tracker:subscribe(true)
+				return
+			end
+			Sr4_state.coop_channel = "epic"
+			Online_check_thread = thread_new("mm_coop_top_check_live")
+			return
+		elseif current_id == ID_SYSTEM_LINK then
+			if game_is_connected_to_network() == false then
+				if game_get_platform() ~= "NX64" then -- DSFL jfk
+					dialog_box_message("MENU_TITLE_WARNING", "NO_NETWORK_CONNECTION")
+					Input_tracker:subscribe(true)
+				end
+				return
+			end
+			Online_check_thread = thread_new("mm_coop_top_check_lan")
+			return
+		-- Begin DSFL timb: add LDN support
+		elseif current_id == ID_LDN then
+			Online_check_thread = thread_new("mm_coop_top_check_ldn")
+			return
+		-- End DSFL timb
+		-- begin DSFL p.wuttke: added Epic account linking option
+		elseif current_id == ID_EOS_LINK then
+			if game_epic_account_is_linked() then
+				-- unlink
+				if game_epic_get_version() == "GOG" then
+					dialog_box_confirmation("MENU_TITLE_WARNING", "EPIC_DLG_UNLINK_CONFIRM_BODY", "main_menu_coop_unlink_epic_dialog_cb")
+				else
+					dialog_box_confirmation("MENU_TITLE_WARNING", "EPIC_DLG_UNLINK_CONFIRM_BODY_STEAM", "main_menu_coop_unlink_epic_steam_dialog_cb")
+				end
+			else
+				-- link
+				game_epic_link_account("main_menu_coop_link_epic_cb")
+			end
+			return
+		-- end DSFL
+		elseif current_id == ID_COOP_OPTIONS then
+			--Add current selection to the stack to store the selected position on the menu
+			menu_common_stack_add(List:get_selection())
+			menu_common_transition_push("pause_co_op_menu")
+			return	-- Make sure we don't try to push the coop menu
+		end
+		--Add current selection to the stack to store the selected position on the menu
+		menu_common_stack_add(List:get_selection())
+		menu_common_transition_push("main_menu_coop")
+	end
+end'''
+
+COOP_PATCHES = [
+    (
+        '''\t--Get menu specific data... 
+\tif Main_menu_coop_is_xbox_live then
+\t\t-- Xbox live
+\t\tData[JOIN_FRIEND_INDEX] = Live_join_button
+\telse
+''',
+        '''\t--Get menu specific data... 
+\tif Main_menu_coop_is_xbox_live then
+\t\t-- SR4 Fix: header reflects the chosen online entry row.
+\t\tif Sr4_state.coop_channel == "epic" then
+\t\t\theader_str = "EPIC ONLINE"
+\t\telseif Sr4_state.coop_channel == "steam" then
+\t\t\theader_str = "STEAM ONLINE"
+\t\telseif Sr4_is_steam_mode() then
+\t\t\theader_str = "STEAM ONLINE"
+\t\telse
+\t\t\theader_str = "EPIC ONLINE"
+\t\tend
+\t\t-- Xbox live
+\t\tData[JOIN_FRIEND_INDEX] = Live_join_button
+\telse
+''',
+    ),
+    (
+        '''\t\tif game_is_pc_epicstore() == true then
+\t\t\tData[MATCHMAKING_INDEX].label = "MULTI_MATCHMAKING_EPIC"
+\t\tend
+''',
+        '''\t\tif (not Sr4_is_steam_mode()) and game_is_pc_epicstore() == true then
+\t\t\tData[MATCHMAKING_INDEX].label = "MULTI_MATCHMAKING_EPIC"
+\t\tend
+''',
+    ),
+]
+
+INVITE_PATCHES = [
+    # build_hint_bar: hide gamercard hint in Steam mode.
+    (
+        '''\telseif Num_friends > 0 and game_is_pc_epicstore() == false then
+\t\thint_data[#hint_data + 1] = {CTRL_BUTTON_X, "PLT_MENU_VIEW_GAMERCARD"}
+\t\tHint_x_index = #hint_data
+''',
+        '''\telseif Num_friends > 0 and game_is_pc_epicstore() == false and Sr4_is_steam_mode() == false then
+\t\thint_data[#hint_data + 1] = {CTRL_BUTTON_X, "PLT_MENU_VIEW_GAMERCARD"}
+\t\tHint_x_index = #hint_data
+''',
+    ),
+    # get_list responder call: native only in EOS mode, then append Steam rows.
+    (
+        '''\t\tNum_friends = 0
+\t\tData = {}
+\t\tvint_dataresponder_request("coop_list_responder", "pause_invite_friends_populate", 0, Coop_connect_operation)
+\t\t
+\t\tif Invite_friends_error ~= 0 then
+''',
+        '''\t\tNum_friends = 0
+\t\tData = {}
+\t\tif game_is_pc_epicstore() == true or Coop_connect_operation == COOP_SYSLINK_JOIN_LIST then
+\t\t\tvint_dataresponder_request("coop_list_responder", "pause_invite_friends_populate", 0, Coop_connect_operation)
+\t\tend
+\t\tif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+\t\t\tNum_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "join")
+\t\telseif Coop_connect_operation == COOP_INVITE_LIST then
+\t\t\tNum_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite")
+\t\tend
+\t\t
+\t\tif Invite_friends_error ~= 0 then
+''',
+    ),
+    # populate: keep invite_tag + mark Epic channel/index.
+    (
+        '''function pause_invite_friends_populate(name, id, invite_tag, invite_flags)
+\tNum_friends = Num_friends + 1
+\tData[Num_friends] = { type = TYPE_BUTTON, label = name, id = Num_friends, invite_tag = invite_tag, invite_flags = invite_flags }
+end''',
+        '''function pause_invite_friends_populate(name, id, invite_tag, invite_flags)
+\tNum_friends = Num_friends + 1
+\tData[Num_friends] = { type = TYPE_BUTTON, label = name, id = Num_friends, invite_tag = invite_tag, invite_flags = invite_flags, channel = "epic", epic_index = (Num_friends - 1) }
+end''',
+    ),
+    # do_responder: native only in EOS mode, then append Steam rows.
+    (
+        '''function pause_invite_friends_do_responder()
+\tNum_friends = 0
+\tData = { }
+\tvint_dataresponder_request("coop_list_responder", "pause_invite_friends_populate", 0, Coop_connect_operation)
+
+\tif Num_friends == 0 then
+''',
+        '''function pause_invite_friends_do_responder()
+\tNum_friends = 0
+\tData = { }
+\tif game_is_pc_epicstore() == true or Coop_connect_operation == COOP_SYSLINK_JOIN_LIST then
+\t\tvint_dataresponder_request("coop_list_responder", "pause_invite_friends_populate", 0, Coop_connect_operation)
+\tend
+\tif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+\t\tNum_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "join")
+\telseif Coop_connect_operation == COOP_INVITE_LIST then
+\t\tNum_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite")
+\tend
+
+\tif Num_friends == 0 then
+''',
+    ),
+    # hint bar after responder: hide gamercard in Steam mode.
+    (
+        '''\telseif Num_friends == 0 or game_is_pc_epicstore() == true then
+\t\thint_data = {
+\t\t\t{CTRL_MENU_BUTTON_B, "MENU_BACK"},
+\t\t\t}
+''',
+        '''\telseif Num_friends == 0 or game_is_pc_epicstore() == true or Sr4_is_steam_mode() == true then
+\t\thint_data = {
+\t\t\t{CTRL_MENU_BUTTON_B, "MENU_BACK"},
+\t\t\t}
+''',
+    ),
+]
+
+INVITE_BUTTON_A_NEW = r'''function pause_invite_friends_button_a(event, acceleration)
+	if Tween_done == true then
+		--set the screen data to the list data
+		Data = List:return_data()
+		local current_id = List:get_id()
+				
+		if current_id == -1 then
+			return
+		end
+		
+		if Coop_connect_operation == COOP_INVITE_LIST then
+			
+			local row = Data[List:get_selection()]
+			if row == nil then
+				return
+			end
+			local insert_values = { [0] = row.invite_tag }
+			if row.channel == "steam" then
+				if game_is_joinable() == false or sr4fix_steam_invite(row.tag) == false then
+					local body = vint_insert_values_in_string("INVITE_FAILED_BODY", insert_values)
+					dialog_box_message("INVITE_FAILED_TITLE", body)
+				else
+					local body = vint_insert_values_in_string("MP_INVITE_SENT_BODY", insert_values)
+					dialog_box_message("MP_INVITE_SENT_TITLE", body)
+				end
+			else
+				local epic_index = row.epic_index
+				if epic_index == nil then
+					epic_index = List:get_selection() - 1
+				end
+				if game_can_send_player_invite(epic_index) == false then
+					local body = vint_insert_values_in_string("INVITE_FAILED_BODY", insert_values)
+					dialog_box_message("INVITE_FAILED_TITLE", body)
+					return
+				end
+				
+				if game_send_pause_menu_player_invite(epic_index) == true and game_is_joinable() then -- offset index by 1
+					local body = vint_insert_values_in_string("MP_INVITE_SENT_BODY", insert_values)
+					dialog_box_message("MP_INVITE_SENT_TITLE", body)
+				else
+					local body = vint_insert_values_in_string("INVITE_FAILED_BODY", insert_values)
+					dialog_box_message("INVITE_FAILED_TITLE", body)
+				end
+			end
+			
+			if Exit_after_closing == true then
+				menu_common_transition_pop(3)
+			end
+		elseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+		
+			local row = Data[List:get_selection()]
+			if row == nil then
+				return
+			end
+			local insert_values = { [0] = row.invite_tag }
+			if row.channel == "steam" then
+				if sr4fix_steam_can_join(row.tag) == false then
+					local body = vint_insert_values_in_string("INVITE_FAILED_BODY", insert_values)
+					dialog_box_message("INVITE_FAILED_TITLE", body)
+					return
+				end
+				local has_seen_cal_screen = pause_menu_has_seen_display_cal_screen()
+				if has_seen_cal_screen then
+					pause_invite_friends_lock_input(true)
+					Sr4_state.pending_join_kind = ""
+					Sr4_state.pending_join_tag = ""
+					Sr4_join_steam_friend(row.tag)
+				else
+					Sr4_state.pending_join_kind = "steam"
+					Sr4_state.pending_join_tag = row.tag
+					Join_friend_after_display = List:get_selection() - 1
+					push_screen("pause_options_display_cal")
+				end
+			else
+				local epic_index = row.epic_index
+				if epic_index == nil then
+					epic_index = List:get_selection() - 1
+				end
+				if game_get_platform() ~= "NX64" and game_get_sub_platform() ~= "PCGP" -- DSFL jfk: Added this check because on Switch we can never send invites.
+						and game_can_send_player_invite(epic_index) == false then
+					local body = vint_insert_values_in_string("INVITE_FAILED_BODY", insert_values)
+					dialog_box_message("INVITE_FAILED_TITLE", body)
+					return
+				end
+			
+				local has_seen_cal_screen = pause_menu_has_seen_display_cal_screen()
+				if has_seen_cal_screen then
+					if game_get_platform() == "XBOX3" then -- HVS_ASL[PRINCE] 05-14-2014: Don't lock the input on the Xbox One since we are using the shell UI and have no idea what the user actually does.
+						
+					else
+						pause_invite_friends_lock_input(true)
+					end
+					Sr4_state.pending_join_kind = ""
+					Sr4_state.pending_join_tag = ""
+					game_main_menu_join_friend_in_progress(epic_index);
+				else
+					Sr4_state.pending_join_kind = ""
+					Sr4_state.pending_join_tag = ""
+					Join_friend_after_display = epic_index
+					push_screen("pause_options_display_cal")
+				end
+			end
+			
+		elseif Coop_connect_operation == COOP_SYSLINK_JOIN_LIST then
+			game_join_syslink_game(current_id)
+		end
+	
+	end
+end'''
+
+INVITE_REFRESH_NEW = r'''function pause_invite_refresh_syslink(quick_refresh)
+	local fast_online_join = (game_get_platform() == "PC" and Coop_connect_operation == COOP_ONLINE_JOIN_LIST)
+	if not fast_online_join then
+		game_start_find_syslink_servers()
+		Started_syslink_search = true
+	end
+	
+	Data = {
+		[1] = SEARCHING_OPTION
+	}
+	pause_invite_friends_update_list_width(#Data)
+	List:draw_items(Data, 1, List_width, MIN_SCROLL_ITEMS, nil, nil, false)
+	List:set_visible(true)
+
+	local hint_data = {
+		{CTRL_MENU_BUTTON_B, "MENU_BACK"},
+	}
+	
+	Menu_hint_bar:set_width_max(List_width - HINT_BAR_OFFSET)
+	Menu_hint_bar:set_hints(hint_data)  
+	Hint_y_index = -1
+	Hint_x_index = -1
+
+	--REMOVED quick_refresh FROM LIST DRAW CALL TO FIX ASSERT JAM 5/3/11
+	pause_invite_friends_update_list_width(#Data)
+	List:draw_items(Data, 1, List_width, MIN_SCROLL_ITEMS, nil, false, false)
+	
+	Input_tracker:subscribe(true)
+	if Mouse_input_tracker ~= nil then
+		Mouse_input_tracker:remove_all()
+		List:add_mouse_inputs("pause_invite_friends", Mouse_input_tracker)
+		Mouse_input_tracker:subscribe(true)
+	end
+	
+	if Hint_bar_input_tracker ~= nil then
+		Hint_bar_input_tracker:remove_all()
+		Menu_hint_bar:add_mouse_inputs("pause_invite_friends", Hint_bar_input_tracker)
+		Hint_bar_input_tracker:subscribe(true)
+	end
+
+	if fast_online_join then
+		delay(0.25)
+		pause_invite_friends_do_responder()
+		Search_thread = -1
+		return
+	end
+	
+	delay(SYSLINK_UPDATE_DELAY)
+	
+	pause_invite_friends_do_responder()
+
+	-- Does not live update.
+	game_stop_find_syslink_servers()	
+	Started_syslink_search = false
+	
+	Search_thread = -1
+end'''
+
+GAME_LOBBY_PATCHES = [
+    (
+        '''\t\tif Num_friends == 0 or game_is_pc_epicstore() == true then
+\t\t\thint_data = {
+\t\t\t\t{CTRL_MENU_BUTTON_B, "MENU_BACK"},
+\t\t\t}
+''',
+        '''\t\tif Num_friends == 0 or game_is_pc_epicstore() == true or Sr4_is_steam_mode() == true then
+\t\t\thint_data = {
+\t\t\t\t{CTRL_MENU_BUTTON_B, "MENU_BACK"},
+\t\t\t}
+''',
+    ),
+    (
+        '''\t\tif (Connected or not game_get_is_host()) and game_is_syslink() == false and not game_is_pc_epicstore() then
+''',
+        '''\t\tif (Connected or not game_get_is_host()) and game_is_syslink() == false and not game_is_pc_epicstore() and not Sr4_is_steam_mode() then
+''',
+    ),
+    (
+        '''\t-- Populate the friends list
+\twhile true do\t
+\t\tData = { }
+\t\tNum_friends = 0
+\t\tvint_dataresponder_request("coop_list_responder", "game_lobby_invite_populate", 0, COOP_INVITE_LIST)
+
+\t\t-- Check for no friends found
+\t\tif Num_friends == 0 then
+''',
+        '''\t-- Populate the friends list
+\twhile true do\t
+\t\tData = { }
+\t\tNum_friends = 0
+\t\tif game_is_pc_epicstore() == true then
+\t\t\tvint_dataresponder_request("coop_list_responder", "game_lobby_invite_populate", 0, COOP_INVITE_LIST)
+\t\tend
+\t\tNum_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite")
+
+\t\t-- Check for no friends found
+\t\tif Num_friends == 0 then
+''',
+    ),
+]
+
+GAME_LOBBY_POPULATE_NEW = r'''function game_lobby_invite_populate(name, id, invite_tag, invite_flags)
+	if In_invite == true then	-- HVS_JRS 11/25/2014 only populate invite when In_invite == true
+		Num_friends = Num_friends + 1
+		Data[Num_friends] = { type = TYPE_BUTTON, label = name, on_select = game_lobby_invite_friend, on_alt_select = game_lobby_view_gamercard, id = (Num_friends - 1), invite_flags = invite_flags, invite_tag = invite_tag, channel = "epic", epic_index = (Num_friends - 1) }
+	end
+end'''
+
+GAME_LOBBY_INVITE_FRIEND_NEW = r'''function game_lobby_invite_friend()
+	local selection = Game_lobby_list:get_selection()
+	local row = Data[selection]
+	if row == nil then
+		return
+	end
+	local insert_values = { [0] = row.invite_tag or row.label }
+	local body = vint_insert_values_in_string("MP_INVITE_SENT_BODY", insert_values)
+
+	if row.channel == "steam" then
+		if game_is_joinable() == false or sr4fix_steam_invite(row.tag) == false then
+			local fail_body = vint_insert_values_in_string("INVITE_FAILED_BODY", insert_values)
+			dialog_box_message("INVITE_FAILED_TITLE", fail_body)
+			return
+		end
+		dialog_box_message("MP_INVITE_SENT_TITLE", body)
+		return
+	end
+
+	local friend_index = row.epic_index
+	if friend_index == nil then
+		friend_index = Game_lobby_list:get_id()
+	end
+	if game_can_send_player_invite(friend_index) == false then
+		return
+	end
+
+	game_send_pause_menu_player_invite(friend_index) -- offset index by 1
+	dialog_box_message("MP_INVITE_SENT_TITLE", body)
+end'''
+
+DISPLAY_CAL_PATCHES = [
+    (
+        '''\t\t\tgame_main_menu_join_friend_in_progress(Join_friend_after_display);
+\t\t\treturn
+''',
+        '''\t\t\tif Sr4_state.pending_join_kind == "steam" then
+\t\t\t\tlocal pending_join_tag = Sr4_state.pending_join_tag
+\t\t\t\tSr4_state.pending_join_kind = ""
+\t\t\t\tSr4_state.pending_join_tag = ""
+\t\t\t\tSr4_join_steam_friend(pending_join_tag)
+\t\t\telse
+\t\t\t\tSr4_state.pending_join_kind = ""
+\t\t\t\tSr4_state.pending_join_tag = ""
+\t\t\t\tgame_main_menu_join_friend_in_progress(Join_friend_after_display);
+\t\t\tend
+\t\t\treturn
+''',
+    ),
+    (
+        '''\t\tmenu_common_stack_remove()
+\t\tif Join_friend_after_display ~= -1 then
+\t\t\tmenu_common_transition_pop(2)
+\t\telse
+\t\t\tmenu_common_transition_pop(1)
+\t\tend
+''',
+        '''\t\tmenu_common_stack_remove()
+\t\tif Join_friend_after_display ~= -1 then
+\t\t\tSr4_state.pending_join_kind = ""
+\t\t\tSr4_state.pending_join_tag = ""
+\t\t\tmenu_common_transition_pop(2)
+\t\telse
+\t\t\tmenu_common_transition_pop(1)
+\t\tend
+''',
+    ),
+]
+
+PAUSE_COOP_PATCH = '''\t\t\tCoop_connect_operation = COOP_INVITE_LIST
+\t\t\tmenu_common_transition_push("pause_invite_friends")
+\t\t\treturn
+\t\telseif current_id == ID_KICK then'''
+
+
+def _replace_once(src: str, old: str, new: str, label: str) -> str:
+    n = src.count(old)
+    if n != 1:
+        raise AssertionError(f"{label}: expected exactly 1 match, found {n}")
+    return src.replace(old, new, 1)
+
+
+def _replace_function(src: str, name: str, new_func: str, label: str) -> str:
+    marker = f"function {name}("
+    start = src.find(marker)
+    if start < 0:
+        raise AssertionError(f"{label}: function {name} not found")
+    if src.find(marker, start + 1) >= 0:
+        raise AssertionError(f"{label}: function {name} occurs more than once")
+    end_pos = src.find("\nend", start)
+    if end_pos < 0:
+        raise AssertionError(f"{label}: end of function {name} not found")
+    # Top-level closing end must be followed by newline or EOF.
+    after = end_pos + len("\nend")
+    if after < len(src) and src[after] not in "\r\n":
+        raise AssertionError(f"{label}: non-top-level end marker for {name}")
+    return src[:start] + new_func + src[after:]
+
+
+def load_originals(originals_dir: Path) -> dict[str, str]:
+    files: dict[str, str] = {}
+    for name, rel in ORIGINAL_RELPATHS.items():
+        p = originals_dir / rel
+        if not p.is_file():
+            raise FileNotFoundError(p)
+        text = p.read_bytes().decode("utf-8")
+        if text.startswith("\ufeff"):
+            text = text[1:]
+        files[name] = text.replace("\r\n", "\n").replace("\r", "\n")
+    return files
+
+
+def patch_all(originals: dict[str, str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+
+    # ---- main_menu_common.lua: append helper block ----
+    s = originals["main_menu_common.lua"]
+    out["main_menu_common.lua"] = s
+
+    # ---- pause_menu_common.lua: append helper block for pause-only path ----
+    s = originals["pause_menu_common.lua"]
+    out["pause_menu_common.lua"] = s
+
+    # ---- main_menu_coop_top.lua ----
+    s = originals["main_menu_coop_top.lua"]
+    for i, (old, new) in enumerate(TOP_PATCHES, 1):
+        s = _replace_once(s, old, new, f"main_menu_coop_top patch {i}")
+    s = _replace_function(s, "main_menu_coop_top_button_a", TOP_BUTTON_A_NEW, "main_menu_coop_top button_a")
+    out["main_menu_coop_top.lua"] = s
+
+    # ---- main_menu_coop.lua ----
+    s = originals["main_menu_coop.lua"]
+    for i, (old, new) in enumerate(COOP_PATCHES, 1):
+        s = _replace_once(s, old, new, f"main_menu_coop patch {i}")
+    out["main_menu_coop.lua"] = s
+
+    # ---- pause_invite_friends.lua ----
+    s = originals["pause_invite_friends.lua"]
+    for i, (old, new) in enumerate(INVITE_PATCHES, 1):
+        s = _replace_once(s, old, new, f"pause_invite_friends patch {i}")
+    s = _replace_function(s, "pause_invite_friends_button_a", INVITE_BUTTON_A_NEW, "pause_invite_friends button_a")
+    s = _replace_function(s, "pause_invite_refresh_syslink", INVITE_REFRESH_NEW, "pause_invite_refresh_syslink")
+    out["pause_invite_friends.lua"] = s
+
+    # ---- pause_co_op_menu.lua: force invite list mode before push ----
+    s = originals["pause_co_op_menu.lua"]
+    s = _replace_once(
+        s,
+        '''\t\t\tmenu_common_transition_push("pause_invite_friends")
+\t\t\treturn
+\t\telseif current_id == ID_KICK then''',
+        PAUSE_COOP_PATCH,
+        "pause_co_op_menu ID_INVITE",
+    )
+    out["pause_co_op_menu.lua"] = s
+
+    # ---- pause_options_display_cal.lua ----
+    s = originals["pause_options_display_cal.lua"]
+    for i, (old, new) in enumerate(DISPLAY_CAL_PATCHES, 1):
+        s = _replace_once(s, old, new, f"pause_options_display_cal patch {i}")
+    out["pause_options_display_cal.lua"] = s
+
+    # ---- game_lobby.lua ----
+    s = originals["game_lobby.lua"]
+    for i, (old, new) in enumerate(GAME_LOBBY_PATCHES, 1):
+        s = _replace_once(s, old, new, f"game_lobby patch {i}")
+    s = _replace_function(s, "game_lobby_invite_populate", GAME_LOBBY_POPULATE_NEW, "game_lobby invite_populate")
+    s = _replace_function(s, "game_lobby_invite_friend", GAME_LOBBY_INVITE_FRIEND_NEW, "game_lobby invite_friend")
+    out["game_lobby.lua"] = s
+
+    # Every patched script carries the helper block so that each entry-point
+    # screen is self-contained no matter which common script the engine has
+    # loaded in the current Lua state.  Helper functions are idempotent; the
+    # mutable state is the single shared Sr4_state table created above.
+    for name in PATCH_ORDER:
+        out[name] = out[name].rstrip("\n") + "\n" + HELPER_BLOCK
+
+    return out
+
+
+def c_ident(name: str) -> str:
+    return "sr4_lua_" + re.sub(r"[^0-9a-zA-Z_]", "_", name)
+
+
+def generate_c(patched: dict[str, str]) -> tuple[str, str]:
+    h_lines = [
+        "/* sr4_ui_lua_data.h - GENERATED by tools/lua_ui/patch_lua.py; do not edit. */",
+        "#ifndef SR4_UI_LUA_DATA_H",
+        "#define SR4_UI_LUA_DATA_H",
+        "",
+        "#include <stddef.h>",
+        "",
+    ]
+    c_lines = [
+        "/* sr4_ui_lua_data.c - GENERATED by tools/lua_ui/patch_lua.py; do not edit. */",
+        '#include "sr4_ui_lua_data.h"',
+        "",
+    ]
+    for name in PATCH_ORDER:
+        data = patched[name].encode("utf-8")
+        ident = c_ident(name)
+        h_lines.append(f"extern const unsigned char {ident}[];")
+        h_lines.append(f"extern const size_t {ident}_len;")
+        c_lines.append(f"const unsigned char {ident}[] = {{")
+        for off in range(0, len(data), 16):
+            chunk = data[off:off + 16]
+            c_lines.append("    " + ", ".join(f"0x{b:02x}" for b in chunk) + ",")
+        c_lines.append("};")
+        c_lines.append(f"const size_t {ident}_len = {len(data)};")
+        c_lines.append("")
+    h_lines += ["", "#endif /* SR4_UI_LUA_DATA_H */", ""]
+    return "\n".join(c_lines), "\n".join(h_lines)
+
+
+BANNED_STDLIB_PATTERNS = [
+    ("string library", r"%f[%w_]string%."),
+    ("table library", r"%f[%w_]table%."),
+    ("math library", r"%f[%w_]math%."),
+    ("os library", r"%f[%w_]os%."),
+    ("io library", r"%f[%w_]io%."),
+    ("debug library", r"%f[%w_]debug%."),
+    ("package library", r"%f[%w_]package%."),
+    ("coroutine library", r"%f[%w_]coroutine%."),
+]
+
+
+def check_banned_stdlib(patched: dict[str, str]) -> None:
+    """Game scripts only have Lua's base library; reject string/table/math/etc."""
+    for name in PATCH_ORDER:
+        code = re.sub(r"--[^\n]*", "", patched[name])
+        for label, pat in BANNED_STDLIB_PATTERNS:
+            m = re.search(pat, code)
+            if m:
+                line = code.count("\n", 0, m.start()) + 1
+                snippet = code[m.start():m.start() + 40].splitlines()[0]
+                raise AssertionError(f"{name}:{line}: uses {label}: {snippet!r}")
+
+
+def check_lua_syntax(patched: dict[str, str]) -> None:
+    """Compile each patched chunk with lupa (Lua 5.1) when available."""
+    try:
+        from lupa import lua51  # type: ignore
+    except Exception:
+        try:
+            import lupa  # type: ignore
+            lua51 = lupa.LuaRuntime
+        except Exception as exc:  # pragma: no cover
+            print(f"[patch_lua] WARNING: lupa unavailable, skipping syntax check ({exc})")
+            return
+    lua = lua51.LuaRuntime() if hasattr(lua51, "LuaRuntime") else lua51()
+    for name in PATCH_ORDER:
+        src = patched[name]
+        fn = lua.eval("function(s, n) local f, err = loadstring(s, n); if not f then return err end; return nil end")
+        err = fn(src, name)
+        if err:
+            raise AssertionError(f"Lua syntax error in patched {name}: {err}")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--originals", type=Path, default=DEFAULT_ORIGINALS)
+    ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--dump", type=Path, default=DEFAULT_DUMP)
+    ap.add_argument("--no-syntax-check", action="store_true")
+    args = ap.parse_args()
+
+    originals = load_originals(args.originals)
+    patched = patch_all(originals)
+    check_banned_stdlib(patched)
+    if not args.no_syntax_check:
+        check_lua_syntax(patched)
+
+    args.dump.mkdir(parents=True, exist_ok=True)
+    for name, text in patched.items():
+        (args.dump / name).write_bytes(text.encode("utf-8"))
+
+    c_src, c_hdr = generate_c(patched)
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "sr4_ui_lua_data.c").write_bytes(c_src.encode("utf-8"))
+    (args.out / "sr4_ui_lua_data.h").write_bytes(c_hdr.encode("utf-8"))
+    print("[patch_lua] patched scripts:")
+    for name in PATCH_ORDER:
+        print(f"  {name:32s} {len(originals[name]):7d} -> {len(patched[name]):7d} bytes")
+    print(f"[patch_lua] wrote {args.out / 'sr4_ui_lua_data.c'}")
+    print(f"[patch_lua] wrote {args.out / 'sr4_ui_lua_data.h'}")
+    print(f"[patch_lua] dumped patched Lua to {args.dump}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

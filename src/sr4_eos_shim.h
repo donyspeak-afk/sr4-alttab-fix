@@ -4,8 +4,10 @@
  * In STEAM mode the 92 EOSSDK-Win64-Shipping.dll IAT slots of sr_hv.exe are
  * redirected to C wrappers generated from sr4_eos_imports.h. Each wrapper
  * forwards the raw 64-bit argument registers/stack slots to sh_<name>() in
- * sr4_eos_impl.c, which implements the EOS API surface on top of Steamworks
- * (see D:\sr4-re\reports\eos_shim_spec.md and steamworks_shim_spec.md).
+ * sr4_eos_ident.c, sr4_eos_core.c, sr4_eos_sessions.c, sr4_eos_social.c,
+ * sr4_eos_p2p.c, sr4_eos_shim.c, which implement the EOS API surface on top
+ * of Steamworks (see D:\sr4-re\reports\eos_shim_spec.md and
+ * steamworks_shim_spec.md).
  *
  * In PASSTHROUGH mode nothing is installed (IAT untouched, real EOS runs).
  */

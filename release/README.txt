@@ -1,19 +1,24 @@
-SR4 Alt+Tab + Monitor Hot-Plug Fix 1.0.2
-========================================
-Saints Row IV (Re-Elected, 2022) — Steam PC, x64 sr_hv.exe
+SR4 Alt+Tab + Monitor Hot-Plug + Online Fix 1.1.0
+================================================
+Saints Row IV (Re-Elected, 2022) — Steam/Epic PC, x64 sr_hv.exe
 Project page / updates: https://github.com/donyspeak-afk/sr4-alttab-fix
 
 WHAT THIS IS
 ------------
-A small dinput8.dll proxy that makes the game's Fullscreen=true mode a borderless
-fullscreen window instead of an exclusive DXGI fullscreen mode. sr_hv.exe loads
-it automatically (the game imports DirectInput8Create from dinput8.dll; the proxy
-forwards the call to the system DLL). It only changes the running process memory
-and creates a log file. No game files are modified; nothing is installed into the
-system, no service, no autostart, no registry changes.
+A small dinput8.dll proxy that combines two things in one build-locked loader:
+  A) the Alt+Tab / monitor hot-plug fix (unchanged from 1.0.x);
+  B) a Steam-native online backend for co-op that restores pre-Re-Elected-style
+     Steam lobbies, Steam friends/invites and Steam P2P, while keeping the original
+     Epic/EOS online stack intact for Epic players and Steam<->Epic crossplay.
+sr_hv.exe loads it automatically (the game imports DirectInput8Create from
+dinput8.dll; the proxy forwards the call to the system DLL). It only changes the
+running process memory and creates log files. No game files are modified; the real
+EOSSDK-Win64-Shipping.dll stays installed and untouched. Nothing is installed into
+the system: no service, no autostart, no registry changes.
 
 WHAT IT DOES
 ------------
+Display fix (1.0.x, unchanged):
 1. Alt+Tab works instantly and without the display/window flicker: fullscreen is
    borderless, not topmost, and is not switched to windowed/minimized on focus loss.
 2. Options -> Display -> MONITOR (PRIMARY / SECONDARY) places the fullscreen window
@@ -21,18 +26,69 @@ WHAT IT DOES
 3. Monitor hot-plug is detected while the game is running (~350 ms polling, ~1 s
    debounce):
    - if the monitor used by the game is disconnected, the game switches to the
-     primary monitor with a supported mode (prefers the same width/height/refresh,
-     then the desktop mode, then 1920x1080@60), moves the window there and updates
+     primary monitor with a supported mode, moves the window there and updates
      DisplayIndex / ResolutionWidth / ResolutionHeight / RefreshRate in display.ini;
-   - the monitor and resolution lists are refreshed: with one monitor the MONITOR
-     row disappears from Options -> Display, and it returns when a second monitor is
-     reconnected (reopen the Display menu if it was open during the change).
-4. Alt+Enter still toggles between borderless fullscreen and a normal bordered
-   window (1938x1127 with client 1920x1080 on a 1920x1080 display with 100% scaling).
+   - the monitor and resolution lists are refreshed (reopen the Display menu if it
+     was open during the change).
+4. Alt+Enter still toggles between borderless fullscreen and a normal bordered window.
+
+Online fix (new in 1.1.0):
+5. Steam-native co-op backend (mode=auto on Steam launches, or mode=steam): all 92
+   EOSSDK-Win64-Shipping.dll imports of sr_hv.exe are answered in memory by an
+   EOS-compatible layer built on Steamworks — Steam lobbies, search, join, invites,
+   Steam friends and rich presence, and Steam Datagram Relay P2P. The game's login,
+   lobbies, invites, friend lists and P2P run over Steam as before Re-Elected.
+6. Epic/EOS passthrough preserved (Epic launches, or mode=eos): the EOS import table
+   is untouched and the original EOS online (Epic friends, Epic invites, EOS lobbies
+   and P2P, Epic overlay Shift+F3) works as before.
+7. Crossplay Steam <-> Epic: EOS is the common transport. An Epic player keeps the
+   defaults. A Steam player who wants to play with Epic players sets in sr4fix.ini:
+       [online]
+       mode=eos
+   and restarts the game (Steam launch + real EOS). mode=steam is Steam <-> Steam
+   only. The mode is chosen once at game start.
+8. Network menu UI: separate Steam and Epic entries next to the original System Link
+   entry (mode-aware notices/tooltips). The friend/invite list shows friends from
+   the active channel and merges Steam and Epic friends when both are available
+   (rows labelled [Steam] / [Epic] only when both channels are present). Steam
+   invites/joins use Steam rich presence and the Steam friends list; Epic
+   invites/joins use the original EOS paths.
+9. Overlays: Steam overlay Shift+Tab works on Steam launches; Epic overlay Shift+F3
+   is provided by the real EOS SDK in passthrough mode (mode=eos / Epic launch).
+10. Stability patches enabled by default: partner watchdog timeouts 20 s -> 120 s
+    (two sites), presence/joinability refresh 3000 -> 1000 ms, Connect_Login retry
+    20000 -> 10000 ms. Optional loading patches are off by default (see sr4fix.ini).
+11. DLC is untouched: no DLC file, table, save or entitlement is modified and no DLC
+    ownership check is added or bypassed. The mod works for every owner of this game
+    build; playing DLC content still requires the DLC to be present in the hosting
+    player's install.
+
+CONFIGURATION (sr4fix.ini, optional)
+------------------------------------
+Create <game folder>\sr4fix.ini next to sr_hv.exe. Missing file or keys use the
+defaults below; unknown keys are ignored.
+
+  [online]
+  mode=auto          ; auto = Steam-native shim on Steam launches, real EOS otherwise
+                     ; steam = force Steam-native shim (Steam <-> Steam only)
+                     ; eos   = force real EOS passthrough (Steam <-> Epic crossplay)
+
+  [patches]
+  stability=1        ; co-op watchdog/presence/connect-retry patches (default on)
+  loading=0          ; scheduler/join Sleep(0) patches (opt-in)
+  loading_async=0    ; experimental overlapped-cfile read pool set 1A (opt-in, medium risk)
+  diagnostics=0      ; reserved diagnostics flag (no hook consumer in 1.1.0)
+
+  [log]
+  verbose=0          ; 1 = also write DEBUG lines to sr4_fix.log
+
+Logs (created next to sr_hv.exe):
+  sr4_display_fix.log  - display fix / hotplug log (unchanged from 1.0.x)
+  sr4_fix.log          - config, online backend, patch groups, shim and UI events
 
 SUPPORTED GAME VERSION
 ----------------------
-This release is locked to exactly this Steam build:
+This release is locked to exactly this Steam/Epic build:
   Steam app 206420 "Saints Row IV" (Saints Row IV: Re-Elected)
   Steam buildid 10919019 (appmanifest_206420.acf LastUpdated 2026-11-30T07:49:56Z)
   sr_hv.exe: FileVersion 1.0.7.1, 28,780,032 bytes, PE timestamp 0x642AD908
@@ -42,14 +98,17 @@ Full build details (depot manifests, launcher, display.ini, tested hardware) are
 SUPPORTED_BUILD.txt next to this file.
 
 At startup dinput8.dll computes SHA-256 of sr_hv.exe:
-  - if it matches, the log gets "build check: OK ...", the 9 patches are applied
-    ("patches applied: 9/9") and the monitor hot-plug thread starts;
-  - if it does NOT match (Steam updated the game, another store/version), the log
-    gets "build check: UNSUPPORTED game build, sr_hv.exe sha256=..." and
+  - if it matches, the log gets "build check: OK ...", the 9 display patches are
+    applied ("patches applied: 9/9") and the monitor hot-plug thread starts; the
+    extra stability patches and the online layer initialize and log to sr4_fix.log;
+  - if it does NOT match (game updated, another version), the log gets
+    "build check: UNSUPPORTED game build, sr_hv.exe sha256=..." and
     "loader disabled: no patches applied, no hotplug thread; game runs unmodified".
     The game then runs normally without the fix — nothing is patched in memory.
-If the build matches but a patch signature is not found or not unique, that patch
-fails and "patches applied: X/9" (< 9) is logged; the hot-plug thread is disabled.
+If the build matches but a display patch signature is not found or not unique, that
+patch fails and "patches applied: X/9" (< 9) is logged; the hot-plug thread is
+disabled. Extra patch groups are all-or-nothing per group and never disable the
+display patches, other groups or the online layer.
 
 INSTALLATION
 ------------
@@ -58,16 +117,24 @@ INSTALLATION
    contains sr_hv.exe). In Steam: Library -> right-click Saints Row IV ->
    Manage -> Browse local files.
    The folder should contain:
-     dinput8.dll        (fix 1.0.2, 122,368 bytes, SHA-256
-                         898BE143724FB9F612350257DEB0CCCEAC2C4BAA239A821DA4D002787CD9120A)
-     sr4_display_fix.log  (created/appended when the game starts)
-3. Start the game through Steam. Open sr4_display_fix.log and check for:
-     SR4 Alt+Tab display fix loader 1.0.2
+     dinput8.dll        (fix 1.1.0, 465,920 bytes, SHA-256
+                         E915456453D259A13C00DA8FE09DAE0D08AB0FF03E8F473E43DB748914046CA1)
+     sr4fix.ini         (optional configuration; see above)
+     sr4_display_fix.log / sr4_fix.log  (created/appended when the game starts)
+3. Start the game through Steam (or through Epic on an Epic install). Open
+   sr4_display_fix.log and check for:
+     SR4 Alt+Tab display fix loader 1.1.0
      build check: OK (Saints Row IV Steam app 206420 build 10919019, sr_hv.exe 1.0.7.1 ...)
      ...
      patches applied: 9/9
      hotplug monitor thread: started
-   After disconnecting/reconnecting a monitor, lines starting with "hotplug:" appear.
+   Open sr4_fix.log and check for:
+     ===== SR4 Alt+Tab + Online Fix loader 1.1.0 (pid ...) =====
+     patches[stability]: 4/4 applied
+     online: backend=steam-shim (...)     (Steam launch, mode=auto/steam)
+       or  online: backend=eos-passthrough (...)   (Epic launch or mode=eos)
+     ui: luaL_loadbuffer detour active at rva 0xd04110 ...
+     loader init complete
 
 The archive also contains SUPPORTED_BUILD.txt and remove-fix.bat. remove-fix.bat
 does not need to be copied into the game folder: drag-and-drop the game folder onto
@@ -75,11 +142,25 @@ it (or run it with the game folder path as an argument) to remove the fix.
 
 UNINSTALL
 ---------
-Close the game and delete dinput8.dll (and optionally sr4_display_fix.log) from the
-game folder. Or drag the game folder onto remove-fix.bat. Nothing else is changed.
+Close the game and delete dinput8.dll (and optionally sr4fix.ini, sr4_display_fix.log,
+sr4_fix.log) from the game folder. Or drag the game folder onto remove-fix.bat.
+Nothing else is changed.
 
-NOTES / LIMITATIONS
--------------------
+VERIFICATION STATUS / NOTES / LIMITATIONS
+-----------------------------------------
+- 1.1.0 is verified offline only: clean /W4 build, 19/19 patch sites verified by
+  tools/verify_build.py, unit tests (test_core, test_shim 158/158, test_ui 90/90),
+  Lua 5.1 mock UI suite (21/21 scenarios, 274 checks), patch simulations.
+- Live two-account co-op testing (Steam<->Steam, Epic<->Epic, Steam mode=eos <->
+  Epic crossplay, overlays Shift+Tab / Shift+F3, invites/joins, mission loading and
+  disconnect behaviour) has NOT been performed in this environment and is still
+  required. If something misbehaves, set verbose=1 in sr4fix.ini and attach
+  sr4_fix.log to the issue.
+- The online mode is chosen once at DLL load and cannot be switched in-game without
+  restarting. The Network menu shows separate Steam and Epic entries; crossplay
+  requires the Steam player to select mode=eos.
+- DLC is untouched; DLC missions require the DLC content on the hosting player's
+  install.
 - In Fullscreen mode the resolution in display.ini must match the monitor resolution
   (for example 1920x1080); otherwise the borderless window does not cover the whole
   screen. Use Windowed for other resolutions.
@@ -97,4 +178,5 @@ SOURCE / LICENSE
 ----------------
 Source code, build instructions, reverse-engineering notes and update guide:
 https://github.com/donyspeak-afk/sr4-alttab-fix
-MIT License. Not affiliated with Deep Silver, Volition, Saints Row, Steam or Valve.
+MIT License. Not affiliated with Deep Silver, Volition, Saints Row, Steam, Epic Games
+or Valve. No game files are included.

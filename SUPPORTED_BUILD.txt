@@ -1,24 +1,29 @@
-SR4 Alt+Tab + monitor hot-plug fix — supported game build
-=========================================================
+SR4 Alt+Tab + monitor hot-plug + online fix — supported game build
+==================================================================
 
-Loader : SR4 Alt+Tab Fix 1.0.2 (x64 dinput8.dll proxy)
+Loader : SR4 Alt+Tab + Online Fix 1.1.0 (x64 dinput8.dll proxy)
 Project: https://github.com/donyspeak-afk/sr4-alttab-fix
-Saved  : 2026-12-20
+Saved  : 2026-12-21 (display fix 1.0.x test notes 2026-12-20; online shim + Lua UI +
+         extra patch groups 1.1.0 2026-12-21)
 
 IMPORTANT
 ---------
 This release is locked to EXACTLY the game build described below. At startup the
 loader computes SHA-256 of sr_hv.exe and compares it with SUPPORTED_SHA256.
-  * match   -> 9 in-memory patches are applied and the monitor hot-plug thread starts;
+  * match   -> the 9 display patches are applied, the monitor hot-plug thread starts,
+               the default 4 stability patches are applied and the online layer
+               (Steam-native shim or EOS passthrough) + Lua UI layer initialize;
   * mismatch-> the loader logs "build check: UNSUPPORTED game build ..." and disables
-               itself completely (no patches, no hot-plug thread). The game runs
-               unmodified, so an updated game is never patched at stale offsets.
+               itself completely (no patches, no hot-plug thread, no online/UI layer).
+               The game runs unmodified, so an updated game is never patched at stale
+               offsets.
 Any Steam update that replaces sr_hv.exe requires a loader update for the new build
 (see docs/UPDATING_FOR_NEW_GAME_BUILD.md in the repository).
 
 Supported game build
 --------------------
-Platform / store : Steam (PC, Windows x64)
+Platform / store : Steam (PC, Windows x64); the same sr_hv.exe is used by the Epic
+                   Games Store install and the mod keeps the Epic/EOS stack working
 Steam app        : 206420 — "Saints Row IV" (Saints Row IV: Re-Elected, 2022 remaster)
 Steam buildid    : 10919019 (appmanifest_206420.acf, TargetBuildID=10919019)
 LastUpdated      : 1796024996 = 2026-11-30T07:49:56Z
@@ -50,42 +55,77 @@ Original display.ini used during tests (3,541 bytes)
   Values         : ResolutionWidth=1920, ResolutionHeight=1080, RefreshRate=60,
                    Fullscreen=true, DisplayIndex=0
 
-Loader release 1.0.2
+Loader release 1.1.0
 --------------------
-DLL            : dinput8.dll (x64 proxy + loader)
-  Size         : 122,368 bytes
-  SHA-256      : 898BE143724FB9F612350257DEB0CCCEAC2C4BAA239A821DA4D002787CD9120A
+DLL            : dinput8.dll (x64 proxy + loader + online shim + Lua UI layer)
+  Size         : 465,920 bytes
+  SHA-256      : E915456453D259A13C00DA8FE09DAE0D08AB0FF03E8F473E43DB748914046CA1
   Install path : <game folder>\dinput8.dll
-  Log          : <game folder>\sr4_display_fix.log (appended on every launch)
-Build          : build.ps1 with MSVC x64, /O2 /MT /LD /link /Brepro (reproducible for the
-                 same compiler toolchain; source in src/sr4_display_fix.c)
-Package        : SR4_AltTab_Fix.zip (dinput8.dll, README.txt, SUPPORTED_BUILD.txt,
-                 remove-fix.bat) — attached to GitHub Releases
+  Optional cfg : <game folder>\sr4fix.ini ([online] mode=auto|steam|eos;
+                 [patches] stability=1, loading=0, loading_async=0, diagnostics=0;
+                 [log] verbose=0)
+  Logs         : <game folder>\sr4_display_fix.log (display fix / hotplug, unchanged
+                                              from 1.0.x, appended every launch)
+                 <game folder>\sr4_fix.log (config, online backend, patch groups,
+                                            shim and UI events, appended)
+  Build        : build.ps1 with MSVC x64, /W4 /O2 /MT /LD /link /Brepro
+                 (reproducible for the same compiler toolchain; compiles all 16
+                 src\*.c files: sr4_display_fix.c, sr4_config.c, sr4_online.c,
+                 sr4_extra_patches.c, sr4_iat.c, sr4_log.c, sr4_eos_shim.c,
+                 sr4_eos_ident.c, sr4_eos_core.c, sr4_eos_sessions.c,
+                 sr4_eos_social.c, sr4_eos_p2p.c, sr4_steam.c, sr4_hooks.c,
+                 sr4_ui.c, sr4_ui_lua_data.c (generated embedded patched Lua))
+  Package      : SR4_AltTab_Fix.zip (dinput8.dll, README.txt, SUPPORTED_BUILD.txt,
+                 remove-fix.bat) — attached to GitHub Releases (the archive's size and
+                 SHA-256 depend on these packaged text files and are listed on the
+                 release page / computed by build.ps1)
 
 Expected log on this build
 --------------------------
+sr4_display_fix.log:
   dpi: pmv2_call=0 fallback_call=1
-  SR4 Alt+Tab display fix loader 1.0.2
+  SR4 Alt+Tab display fix loader 1.1.0
   build check: OK (Saints Row IV Steam app 206420 build 10919019, sr_hv.exe 1.0.7.1 (28,780,032 B, PE 2023-04-03))
   sr_hv.exe sha256=3528a583c78fc6586ef121c15d7a0136b80c1a8c18f7003b68abaa0f1e3df20b size=28780032
   ...
   patches applied: 9/9
   hotplug monitor thread: started
 
+sr4_fix.log (lines prefixed with [HH:MM:SS.mmm][pid:tid][INF]):
+  ===== SR4 Alt+Tab + Online Fix loader 1.1.0 (pid ...) =====
+  config: file_loaded=0 mode=auto stability=1 loading=0 loading_async=0 diagnostics=0 verbose=0
+  display patches: all applied (hotplug thread started)
+  patches[stability]: 4/4 applied
+  patches[loading]: disabled by config
+  patches[loading_async]: disabled by config
+  online: backend=steam-shim (...)            (Steam launch, mode=auto or mode=steam)
+    or: online: backend=eos-passthrough (...) (Epic launch or mode=eos)
+  online: detection: SteamClientLaunch=... SteamGameId=206420 ...
+  online: Steam-native shim active (Steam lobbies + Steam P2P); Epic cross-play requires mode=eos
+    or: online: real EOS passthrough (EOS IAT untouched)
+  ui: luaL_loadbuffer detour active at rva 0xd04110 (5-byte rel32 jmp), 8 embedded Lua scripts
+  ui: game_is_pc_epicstore patched to false (STEAM mode; byte at rva 0x4f083f)
+    or: ui: game_is_pc_epicstore left unchanged (EOS passthrough mode)
+  ui: sr4fix_* bridge ready (7 functions, registered raw into globals per patched-script load)
+  loader init complete
+
 On any other sr_hv.exe the first lines are instead:
-  SR4 Alt+Tab display fix loader 1.0.2
+  SR4 Alt+Tab display fix loader 1.1.0
   build check: UNSUPPORTED game build, sr_hv.exe sha256=<actual> size=<actual>
   supported build: Saints Row IV Steam app 206420 build 10919019, sr_hv.exe 1.0.7.1 (...)
   expected sr_hv.exe sha256=3528a583c78fc6586ef121c15d7a0136b80c1a8c18f7003b68abaa0f1e3df20b
   loader disabled: no patches applied, no hotplug thread; game runs unmodified
   hotplug monitor thread: disabled (unsupported build or incomplete patches)
-Even on the supported build, if any of the 9 patch byte signatures is missing or not
-unique, that patch is logged FAILED and the log shows "patches applied: X/9" (< 9);
-the hot-plug thread is then disabled.
+  (sr4_fix.log: build lock failed: extra patches and online hooks disabled; game runs unmodified)
+Even on the supported build, if any of the 9 display patch byte signatures is missing or
+not unique, that patch is logged FAILED and the log shows "patches applied: X/9" (< 9);
+the hot-plug thread is then disabled. Extra patch groups are all-or-nothing per group
+("patches[<group>]: N/N applied" or "group disabled (verification failed at '<name>')")
+and never disable the display patches, the other groups or the online layer.
 
 Patches and hard-coded offsets (valid only for this sr_hv.exe)
 ---------------------------------------------------------------
-9 code patches (byte-signature located in .text, original bytes verified):
+9 display code patches (byte-signature located in .text, original bytes verified):
   #  RVA        original -> patched   purpose
   1  0xE4F871   ff 50 50 -> 90 90 90  skip SetFullscreenState(TRUE) at init
   2  0xE4E890   ff 50 50 -> 90 90 90  skip SetFullscreenState(TRUE) on mode switch
@@ -96,7 +136,23 @@ Patches and hard-coded offsets (valid only for this sr_hv.exe)
   7  0xA0EC09   ff -> 00              display apply HWND_TOPMOST -> HWND_TOP
   8  0xA11FA2   75 14 -> eb 14        no fullscreen->windowed/minimize on focus loss
   9  0xA128ED   e8 ae 11 00 00 -> 90*5  no startup windowed fallback
-Hot-plug / placement (not signature based; fixed RVAs for this build):
+
+10 extra code patches in 3 groups (all-or-nothing per group, verify-all-then-write):
+  stability (default ON, low risk):
+    0x5B3651   20 4e 00 00 -> c0 d4 01 00  watchdog A timeout 20 s -> 120 s
+    0x5BA2A2   20 4e 00 00 -> c0 d4 01 00  watchdog B timeout 20 s -> 120 s
+    0x99C76C   b8 0b -> e8 03              presence/joinability timer 3000 -> 1000 ms
+    0x99A197   20 4e 00 00 -> 10 27 00 00  Connect_Login retry 20000 -> 10000 ms
+  loading (default OFF, opt-in loading=1):
+    0xC2A972   01 -> 00                    Sleep(1) -> Sleep(0) (scheduler poll)
+    0xC2FB24   02 -> 00                    Sleep(2) -> Sleep(0) (scheduler join)
+    0xC2FE63   02 -> 00                    Sleep(2) -> Sleep(0) (thread join)
+  loading_async (default OFF, opt-in loading_async=1, medium risk, experimental set 1A):
+    0xC09676   00 -> 40                    CreateFileA flags 0x80 -> 0x40000080 (overlapped)
+    0xC09682   00 -> 40                    [cfile+8] flag mirror 0x80 -> 0x40000080
+    0xC09917   0f 84 0f 03 00 00 -> 90*6   force the pool read path (NOP the bypass jump)
+
+Display hot-plug / placement (not signature based; fixed RVAs for this build):
   0x1B6FB50  renderer/display-manager object pointer
   renderer+0xF0 display index, +0xF4 mode index, +0xF8 16-byte mode struct,
   +0xFC fullscreen byte
@@ -107,13 +163,38 @@ Hot-plug / placement (not signature based; fixed RVAs for this build):
   0x67F0A88 pending mode struct, 0x67F0A6D pending display-change flag
   0x67F0A6E cleared together with the pending flag
 
+Online / UI runtime offsets (memory-only; on-disk files are never modified):
+  EOS IAT slots patched in STEAM mode : 0x1400110..0x14003E8 (92 imports from
+                                        EOSSDK-Win64-Shipping.dll; passthrough mode
+                                        leaves every slot untouched)
+  luaL_loadbuffer wrapper detour     : RVA 0xD04110 (36-byte signature, 5-byte
+                                        rel32 jmp; 14-byte absolute jmp fallback)
+  game_is_pc_epicstore patch          : RVA 0x4F083F (byte 01 -> 00, STEAM mode only)
+  Lua bridge functions                : sr4fix_is_steam_mode, sr4fix_steam_available,
+                                        sr4fix_steam_friend_count, sr4fix_steam_friend,
+                                        sr4fix_steam_invite, sr4fix_steam_can_join,
+                                        sr4fix_steam_join (raw globals per load)
+  Pending-join helper used by bridge  : RVA 0x999AE0 (0, hostPuid, flag)
+  Local PUID global                   : RVA 0x63CB6C0
+  Embedded patched Lua scripts (8)    : main_menu_common, pause_menu_common,
+                                        main_menu_coop_top, main_menu_coop,
+                                        pause_invite_friends, pause_co_op_menu,
+                                        pause_options_display_cal, game_lobby
+  EOSSDK-Win64-Shipping.dll           : stays installed and loaded; never deleted,
+                                        renamed or replaced on disk
+
+DLC: untouched. No DLC VPP, precache VPP, misc_tables\dlc_frameworks.xtbl, save or
+entitlement file is modified; no DLC ownership check is added or bypassed. DLC missions
+still require the DLC content to be present in the hosting player's install.
+
 Test environment
 ----------------
 PC      : Acer Nitro AN515-57
 OS      : Windows 11 Pro 10.0.26300 x64
 Displays: internal \\.\DISPLAY1 1920x1080 (66 modes, up to 144 Hz, 125% scaling, DPI 120)
           external ASUS VZ24EHF \\.\DISPLAY5 at (1920,0) 1920x1080 (86 modes, up to 100 Hz, DPI 96)
-Tested  : 2026-12-20
+
+Tested 2026-12-20 (display fix 1.0.2, unchanged in 1.1.0):
   - borderless fullscreen at 0,0..1920x1080, style 0x94000000, exstyle 0, no
     D3DProxyWindow, display mode stays 1920x1080@60;
   - Alt+Tab / focus loss leaves the window in place (no minimize, no flicker);
@@ -129,3 +210,24 @@ Tested  : 2026-12-20
     unmodified (style 0x14000000, exstyle 8, D3DProxyWindow present), log showed
     UNSUPPORTED and no patches;
   - installed display.ini remained byte-identical to the original after tests.
+
+Verified offline 2026-12-21 (release 1.1.0; no live two-account co-op test was possible
+in this environment):
+  - all 16 src\*.c compile clean with MSVC x64 /W4 (link.cmd -> dinput8_test.dll 465,920 B;
+    build.ps1 -> dist\dinput8.dll 465,920 B SHA-256 E9154564...46CA1 + zip);
+  - tools\verify_build.py on the installed sr_hv.exe: PASS for SHA-256/size/PE fields and
+    all 19 patch sites (9 display + 4 stability + 3 loading + 3 loading_async), no range
+    overlaps, no overlap with the EOS IAT (0x1400110..0x14003E8);
+  - test_core.exe: RESULT: ALL OK (config/online/IAT helpers);
+  - test_shim.exe: RESULT: ALL OK (158 ok, 0 failed) — identity codec, callback queue,
+    async auth/connect, sessions/search/invites, presence, friends/userinfo, P2P, Steam layer;
+  - test_ui.exe: 90 ok, 0 failed — chunkname matching, strict SteamID decimal parsing,
+    connect-string parsing, safe install-failure path on a non-game module;
+  - tools\lua_ui\test_ui_mock.py (lupa Lua 5.1): ALL OK 21/21 scenarios, 274 checks —
+    top-menu Steam/Epic rows, tooltips, notices, friend list merge/sort, invite/join flows,
+    lobby invite view, display_cal deferred join, pause co-op operation;
+  - sim_extra_patches.py pass; 07_manifest_sim.py ALL CHECKS PASSED; embedded Lua data
+    matches tools\lua_ui\patch_lua.py output; banned-stdlib check clean.
+  - NOT YET DONE: live two-account testing of Steam<->Steam, Epic<->Epic, Steam mode=eos <->
+    Epic crossplay, Shift+Tab / Shift+F3 overlays, invites/joins, mission loading and
+    disconnect behaviour.

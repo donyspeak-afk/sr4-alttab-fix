@@ -2,6 +2,29 @@
 
 All notable changes to SR4 Alt+Tab + Monitor Hot-Plug Fix.
 
+## [1.1.0] — 2026-12-21
+
+### Added
+- **Combined Steam-native + Epic/EOS online fix** in the same build-locked `dinput8.dll` (all 1.0.2 Alt+Tab / hot-plug behavior unchanged: 9 display patches + hotplug thread still active).
+- **Steam-native online backend** (`[online] mode=auto` on Steam launches, or `mode=steam`): an EOS IAT interposer (`EOSSDK-Win64-Shipping.dll`, 92 imports) emulates the EOS API surface on top of Steamworks — Steam lobbies/search/join/invites, Steam friends and rich presence, Steam Datagram Relay P2P (`ISteamNetworkingSockets` v012) — restoring pre-Re-Elected-style Steam co-op. The real `EOSSDK-Win64-Shipping.dll` stays installed and loaded; nothing is deleted or replaced on disk.
+- **Epic/EOS passthrough preserved** (Epic launches and `[online] mode=eos`): the EOS IAT is untouched and the original real EOS stack (Epic friends, invites, EOS lobbies, EOS P2P, Epic overlay Shift+F3) works as before.
+- **Crossplay Steam ↔ Epic**: EOS is the common transport. A Steam player who wants to play with Epic players sets `[online] mode=eos` in `sr4fix.ini` (Steam launch + real EOS); `mode=steam` is Steam ↔ Steam only (logged at startup).
+- **Mode-aware Network menu UI** (runtime Lua source substitution at `luaL_loadbuffer`; no game files changed; 8 interface scripts): separate Steam and Epic entries next to System Link, native `sr4fix_*` bridge, merged friend list (Epic rows from the native EOS responder + Steam rows from Steam friends, labelled `[Epic]` / `[Steam]` when both channels are present), Steam invite/join through Steam rich presence `connect = -connect-lobby=0<PUID>`, invite dialogs, deferred join completion, mode-aware notices/tooltips.
+- **Overlays**: Steam overlay Shift+Tab (real Steam overlay; in `mode=steam` the UI takes the Steam branches), Epic overlay Shift+F3 (real EOS SDK CEF renderer in passthrough); on Steam launches with `mode=eos` both overlays coexist.
+- **Config file `<game>\sr4fix.ini`**: `[online] mode=auto|steam|eos`; `[patches] stability=1` (default on), `loading=0`, `loading_async=0`, `diagnostics=0`; `[log] verbose=0`. Missing file or keys use safe defaults.
+- **Stability patch group (default on)**: `watchdog_a_timeout_120s`, `watchdog_b_timeout_120s` (partner watchdog 20 s → 120 s), `presence_timer_1000ms` (presence/joinability refresh 3000 → 1000 ms), `connect_retry_10000ms` (Connect_Login retry 20000 → 10000 ms).
+- **Opt-in loading patch groups (default off)**: `loading` (3 scheduler/join/thread `Sleep` → `Sleep(0)` patches) and `loading_async` (experimental set 1A: overlapped `cf_open` flag + mirror + force read-pool path; medium risk, all three or none).
+- **Separate log `<game>\sr4_fix.log`** for config, online backend selection, patch groups, shim and UI events (append-only, per-line flushed); `sr4_display_fix.log` is unchanged.
+- New offline test harnesses: `tests/test_shim.c` (158 checks), `tests/test_ui.c` (90 checks), `tools/lua_ui/test_ui_mock.py` (Lua 5.1 mock UI harness, 21 scenarios / 274 checks), `tools/lua_ui/patch_lua.py` (exact-once Lua patcher + embedded-data generator), `tools/verify_build.py` now verifies all 19 patch sites.
+
+### Changed
+- Loader version 1.1.0; `dist\dinput8.dll` is now 465,920 bytes (SHA-256 `E915456453D259A13C00DA8FE09DAE0D08AB0FF03E8F473E43DB748914046CA1` with the current MSVC toolchain), package `dist\SR4_AltTab_Fix.zip` 180,175 bytes (SHA-256 `5608F20ABAF317AD104D11157B393BD6AC6ACD832EA52D44C3FE6624C36C6D7F`).
+- DLC untouched: no DLC file, table, save or entitlement is modified and no DLC ownership check is added or bypassed; DLC missions still require the hosting player's install to contain the DLC content.
+
+### Verification status
+- Offline (2026-12-21): all unit tests (`test_core`, `test_shim` 158/158, `test_ui` 90/90), the Lua mock UI suite (21/21 scenarios, 274 checks), patch simulations (`sim_extra_patches.py`, `07_manifest_sim.py`), `build.ps1` and `tools/verify_build.py` (19/19 patch sites) pass; the loader remains build-locked to `sr_hv.exe` 10919019 (`3528A583...F20B`).
+- Live two-account co-op testing (Steam↔Steam, Epic↔Epic, Steam `mode=eos` ↔ Epic crossplay, overlays, mission loading/disconnects) has **not** been performed in this environment and remains required before relying on the online modes.
+
 ## [1.0.2] — 2026-12-20
 
 ### Added

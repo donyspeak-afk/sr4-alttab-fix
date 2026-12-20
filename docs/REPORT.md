@@ -1,8 +1,10 @@
 # Reverse-Engineering and Fix Report
 
-**Saints Row IV: Re-Elected (Steam) — Alt+Tab fix + monitor hot-plug (`dinput8.dll` loader 1.0.2)**
+**Saints Row IV: Re-Elected (Steam) — Alt+Tab fix + monitor hot-plug + online fix (`dinput8.dll` loader 1.1.0)**
 
-Date: 2026-12-20 (Alt+Tab fix 1.0.0, hot-plug + multi-monitor placement 1.0.1, build lock 1.0.2)
+Date: 2026-12-21 (Alt+Tab fix 1.0.0, hot-plug + multi-monitor placement 1.0.1, build lock 1.0.2, combined Steam-native online fix + Lua UI + extra patch groups 1.1.0)
+
+Sections 0–8 document the display fix and build lock (1.0.x, unchanged in 1.1.0); section 9 lists the source/build/verification artifacts; section 10 documents the 1.1.0 online fix, Lua UI layer and extra patch groups.
 
 ## 0. Target build
 
@@ -94,7 +96,7 @@ This check is why simply preventing `SetFullscreenState(TRUE)` made the game fal
 
 ## 3. Fix implemented
 
-Source: `src/sr4_display_fix.c` (version 1.0.2) compiled to `dinput8.dll` (x64, 122,368 B, SHA-256 `898BE143724FB9F612350257DEB0CCCEAC2C4BAA239A821DA4D002787CD9120A` with the repository build script). The DLL is placed in the game folder. `sr_hv.exe` imports `DINPUT8.dll!DirectInput8Create`; the loader exports `DirectInput8Create` and forwards it to `%SystemRoot%\System32\dinput8.dll`.
+Source: `src/sr4_display_fix.c` (loader core: DLL proxy, SHA-256 build lock, nine display patches, hot-plug thread; display path unchanged from 1.0.2) compiled into `dinput8.dll` (x64, 465,920 B, SHA-256 `E915456453D259A13C00DA8FE09DAE0D08AB0FF03E8F473E43DB748914046CA1` with the repository build script; the display-only 1.0.2 DLL was 122,368 B, SHA-256 `898BE143724FB9F612350257DEB0CCCEAC2C4BAA239A821DA4D002787CD9120A`). The full 1.1.0 loader also contains the online shim, extra patch groups and Lua UI layer (section 10). The DLL is placed in the game folder. `sr_hv.exe` imports `DINPUT8.dll!DirectInput8Create`; the loader exports `DirectInput8Create` and forwards it to `%SystemRoot%\System32\dinput8.dll`.
 
 In `DllMain` (`DLL_PROCESS_ATTACH`), before any patching, the loader:
 
@@ -102,6 +104,7 @@ In `DllMain` (`DLL_PROCESS_ATTACH`), before any patching, the loader:
 2. On a match, initializes per-monitor-v2 DPI awareness if possible (fallback `SetProcessDPIAware`; on the test PC the existing `HIGHDPIAWARE` compatibility layer already sets awareness 2, log shows `pmv2_call=0 fallback_call=1`).
 3. Applies the nine in-memory patches to the mapped `.text` section.
 4. Starts the monitor hot-plug thread only when the build matched and all 9 patches applied.
+5. In 1.1.0, `DllMain` then runs the extended tail, still only when the build lock matched: logs the display patch summary, loads `sr4fix.ini`, applies the extra patch groups, selects the online backend and installs the EOS IAT shim in STEAM mode (or leaves the IAT untouched in passthrough), and installs the Lua UI layer — see section 10.
 
 The EXE file and `display.ini` are not modified by the loader; nothing is installed into the system.
 
@@ -141,7 +144,7 @@ Probe: `tools/probe_sr4.py` (DPI-aware; process DPI awareness, window class, rec
   - On the test laptop: display 0 = internal 1920×1080 (66 modes, max 144 Hz), display 1 = external ASUS VZ24EHF 1920×1080 (86 modes, max 100 Hz). There is no hot-plug code: WndProc `0xC31B80` treats `WM_DISPLAYCHANGE` (0x7E) as a no-op and the display tables are never rebuilt.
 - **Second bug in 1.0.0:** with `SetFullscreenState(TRUE, output)` disabled, the engine creates the fullscreen window on the primary monitor's coordinates (`0xC2B760` uses `GetSystemMetrics` when the monitor handle argument is 0) and never moves it to the selected output. With `DisplayIndex=1` the game stayed at 0,0..1920×1080 instead of the external monitor at `1920,0`. (In unpatched SR4, DXGI `SetFullscreenState(TRUE, output)` did that move.)
 
-### 5.2 Implementation (same `dinput8.dll`, version 1.0.1; unchanged in 1.0.2)
+### 5.2 Implementation (same `dinput8.dll`, introduced in 1.0.1; unchanged in 1.0.2 and 1.1.0)
 
 - Loader starts a background thread `hotplug_thread` (from `DllMain`, after the build/patches check) that waits for renderer global `0x1B6FB50` and then polls live DXGI outputs every 350 ms (`CreateDXGIFactory` → adapter 0 → `EnumOutputs(0..3)` → `GetDesc` + `GetDisplayModeList`). Topology changes are debounced over 2 identical samples (~700 ms). Active outputs must have `AttachedToDesktop`.
 - On change:
@@ -168,7 +171,7 @@ Real monitor detach/attach was simulated with `DisplaySwitch.exe /internal` (ext
 - The Display menu is populated when it is opened; if a monitor is plugged/unplugged while the menu is already open, close and reopen it (game core/table is updated immediately).
 - If the new monitor has a different native resolution, the fallback picks the previous resolution if supported, otherwise the new monitor's current desktop mode. The borderless window uses the chosen mode's resolution at the monitor origin.
 - Poll interval 350 ms + 2-sample debounce = fallback within about 1 s of the topology becoming stable; Windows itself may briefly relocate the window before the loader's placement check.
-- Hot-plug thread uses additional imports `dxgi.lib` / `ole32.lib` (`CreateDXGIFactory`; `CoInitializeEx` is not required on this build). Loader log header at 1.0.1 was `loader 1.0.1`; the 1.0.1 DLL was 116,736 B, SHA-256 `84567D6D59771003D140EFC1EA874FAA4CF47381E76BA78321A702F2A02FF0CA` (superseded by 1.0.2).
+- Hot-plug thread uses additional imports `dxgi.lib` / `ole32.lib` (`CreateDXGIFactory`; `CoInitializeEx` is not required on this build). Loader log header at 1.0.1 was `loader 1.0.1`; the 1.0.1 DLL was 116,736 B, SHA-256 `84567D6D59771003D140EFC1EA874FAA4CF47381E76BA78321A702F2A02FF0CA` (superseded by 1.0.2 at 122,368 B and by 1.1.0 at 465,920 B, whose display log header reads `SR4 Alt+Tab display fix loader 1.1.0`).
 
 ## 6. Subsystem summary (for a future update)
 
@@ -192,9 +195,9 @@ Real monitor detach/attach was simulated with `DisplaySwitch.exe /internal` (ext
 - The 32-bit launcher `SaintsRowIV.exe` does not load this x64 DLL; only `sr_hv.exe` does.
 - Test machine monitors: internal 1920×1080 (66 modes, max 144 Hz, 125% scaling, DPI 120), external ASUS VZ24EHF at (1920,0) 1920×1080 (86 modes, max 100 Hz, DPI 96).
 
-## 8. Game update behavior / build lock (loader 1.0.2)
+## 8. Game update behavior / build lock (introduced in 1.0.2; unchanged in 1.1.0)
 
-The loader uses 9 code patches (unique byte signatures) plus fixed RVAs for the display tables/renderer/pending-change state valid only for the exact `sr_hv.exe` layout analysed above. To make game updates safe, 1.0.2 adds a SHA-256 build lock:
+The loader uses 9 code patches (unique byte signatures) plus fixed RVAs for the display tables/renderer/pending-change state valid only for the exact `sr_hv.exe` layout analysed above. To make game updates safe, 1.0.2 adds a SHA-256 build lock. In 1.1.0 the same lock also gates the extra patch groups, the online backend (EOS IAT shim) and the Lua UI layer: on a build-lock mismatch `sr4_fix.log` logs `build lock failed: extra patches and online hooks disabled; game runs unmodified` and nothing beyond the display path is installed.
 
 - `SR4_SUPPORTED_SHA256 = 3528a583c78fc6586ef121c15d7a0136b80c1a8c18f7003b68abaa0f1e3df20b` (self-contained SHA-256 implementation in `src/sr4_display_fix.c`; file is hashed in `DllMain` before any patching).
 - Hash matches → log `build check: OK (Saints Row IV Steam app 206420 build 10919019, sr_hv.exe 1.0.7.1 ...)`, `sr_hv.exe sha256=3528... size=28780032`, patches applied 9/9, hotplug thread started.
@@ -206,16 +209,131 @@ The loader uses 9 code patches (unique byte signatures) plus fixed RVAs for the 
   - `hotplug monitor thread: disabled (unsupported build or incomplete patches)`
   - No memory is patched and the hotplug thread is not started, so an updated game simply runs normally without the fix (no risk of shifted RVAs).
 - Verified mismatch path with a test copy of the DLL whose expected hash was deliberately altered: game launched normally (unmodified fullscreen: style `0x14000000`, exstyle 8, `D3DProxyWindow` present), log showed actual hash `3528A583...`, no patches, hotplug disabled.
-- Verified final 1.0.2 on the supported build: log `build check: OK`, `patches applied: 9/9`, `hotplug monitor thread: started`; quick `DisplaySwitch /internal` + `/extend` with the game on primary logged `displays=1 ... display list refreshed` and `displays=2 ... display list refreshed`; `display.ini` stayed byte-identical to the original backup.
+- Verified final 1.0.2 on the supported build (1.0.2 history; the display path is unchanged in 1.1.0, which was verified offline only — see section 10.10): log `build check: OK`, `patches applied: 9/9`, `hotplug monitor thread: started`; quick `DisplaySwitch /internal` + `/extend` with the game on primary logged `displays=1 ... display list refreshed` and `displays=2 ... display list refreshed`; `display.ini` stayed byte-identical to the original backup.
 
-To support a future updated `sr_hv.exe`: re-verify the 9 patch signatures and the game-global RVAs for the new binary, update `SR4_SUPPORTED_SHA256` and `SR4_BUILD_LABEL` in `src/sr4_display_fix.c` (and the constants in `tools/verify_build.py`), bump `SR4FIX_VERSION`, rebuild and re-test. The full procedure is in [`UPDATING_FOR_NEW_GAME_BUILD.md`](UPDATING_FOR_NEW_GAME_BUILD.md).
+To support a future updated `sr_hv.exe`: re-verify the 9 display patch signatures and the game-global RVAs for the new binary, update `SR4_SUPPORTED_SHA256` and `SR4_BUILD_LABEL` in `src/sr4_display_fix.c` (and the constants in `tools/verify_build.py`), bump `SR4FIX_VERSION` (`src/sr4_display_fix.c`) and `LOADER_VERSION` (`tools/verify_build.py`), re-verify the 10 extra patch patterns/RVAs in `src/sr4_extra_patches.c` and the EOS IAT RVAs in `src/sr4_eos_imports.h` and the Lua UI RVAs/signatures in `src/sr4_ui.c` (regenerating `src/sr4_ui_lua_data.c` if needed), rebuild and re-test. The full procedure is in [`UPDATING_FOR_NEW_GAME_BUILD.md`](UPDATING_FOR_NEW_GAME_BUILD.md) (note: that guide currently documents the 1.0.x display fix RVAs; the 1.1.0 online/UI offsets must be re-located in the same way).
 
 ## 9. Source, build and verification artifacts
 
-- `src/sr4_display_fix.c` — loader/fix source (1.0.2).
-- `build.ps1` — reproducible MSVC x64 build and release ZIP packer. Output `dist\dinput8.dll` 122,368 B, SHA-256 `898BE143724FB9F612350257DEB0CCCEAC2C4BAA239A821DA4D002787CD9120A` (with the current MSVC toolchain).
-- `tools/verify_build.py` — verifies `sr_hv.exe` SHA-256/size/PE fields and all 9 patch patterns/original bytes; on the supported build prints 9 × `PASS` and `RESULT: OK`.
+- `src/sr4_display_fix.c` — loader core and 1.0.x display fix (version 1.1.0; display path unchanged from 1.0.2): DLL proxy/`DirectInput8Create` forwarder, SHA-256 build lock, nine display patches, hot-plug thread, `DllMain` orchestration.
+- `src/sr4_config.c/.h`, `src/sr4_log.c/.h`, `src/sr4_online.c/.h`, `src/sr4_extra_patches.c/.h`, `src/sr4_iat.c/.h` — 1.1.0 support modules: `sr4fix.ini` parser and defaults, `sr4_fix.log` writer, online backend selection, the 3 extra patch groups (10 patches), main-module IAT lookup/interposition. `src/sr4_hooks.c/.h` — generic 14-byte inline-detour helper, compiled but unused by shipped features.
+- `src/sr4_eos_imports.h` (generated table), `src/sr4_eos_handlers.h`, `src/sr4_eos_internal.h`, `src/sr4_eos_shim.c/.h`, `src/sr4_eos_ident.c`, `src/sr4_eos_core.c`, `src/sr4_eos_sessions.c`, `src/sr4_eos_social.c`, `src/sr4_eos_p2p.c` — EOS-layer shim: 92 EOS IAT wrappers and install/rollback, identity handles/codec, callback queue and pending table, sessions/search/invites, presence/friends/userinfo, P2P queues.
+- `src/sr4_steam.c/.h`, `src/sr4_steam_imports.h`, `src/steam_abi.h` — Steamworks layer: lazy resolution of 77 exports from `steam_api64.dll`, lobbies/friends/P2P (`ISteamMatchmaking` v009, `ISteamNetworkingSockets` v012, `ISteamNetworkingUtils` v004, `ISteamFriends` v017, `ISteamUser` v021, `ISteamUtils` v010, `ISteamApps` v008) and flat-C Steamworks ABI structs/constants.
+- `src/sr4_ui.c/.h`, `src/sr4_ui_lua_data.c/.h` (generated) — Lua UI layer: `luaL_loadbuffer` detour, 8 embedded patched interface scripts, 7-function `sr4fix_*` bridge, STEAM-only `game_is_pc_epicstore` patch.
+- `tests/test_core.c` — offline unit tests for config/online backend/IAT helpers (`RESULT: ALL OK`).
+- `tests/test_shim.c` — offline unit tests for the EOS shim + Steam layer (`RESULT: ALL OK (158 ok, 0 failed)`).
+- `tests/test_ui.c` — offline unit tests for the UI layer helpers: all 8 chunknames, strict decimal/connect-string parsing, safe install-failure path on a non-game module in all backend values (`90 ok, 0 failed`).
+- `tools/lua_ui/patch_lua.py` — exact-once Lua UI patcher and `src/sr4_ui_lua_data.c/.h` generator; `tools/lua_ui/mock_env.lua`, `tools/lua_ui/test_ui_mock.lua`, `tools/lua_ui/test_ui_mock.py` — Lua 5.1 mock UI harness (lupa; `21/21 scenarios, 274 checks`); `tools/lua_ui/patched/*.lua` — generated patched scripts for review.
+- `build.ps1` — reproducible MSVC x64 build and release ZIP packer. Compiles all 16 `src\*.c` (including the generated `src\sr4_ui_lua_data.c`) with `/W4 /O2 /MT /LD /D_CRT_SECURE_NO_WARNINGS /Brepro` and links `user32.lib dxgi.lib ole32.lib`. Output `dist\dinput8.dll` 465,920 B, SHA-256 `E915456453D259A13C00DA8FE09DAE0D08AB0FF03E8F473E43DB748914046CA1` (with the current MSVC toolchain); `dist\SR4_AltTab_Fix.zip` 180,175 B (SHA-256 `5608F20ABAF317AD104D11157B393BD6AC6ACD832EA52D44C3FE6624C36C6D7F`).
+- `tools/verify_build.py` — verifies `sr_hv.exe` SHA-256/size/PE fields and all 19 patch sites (9 display + 4 stability + 3 loading + 3 loading_async: unique match, original bytes, expected RVA, no overlap with each other or with the EOS IAT range `0x1400110`–`0x14003E8`); on the supported build prints `PASS` for every site and `RESULT: OK - this sr_hv.exe matches SR4 Alt + Tab + Online Fix loader 1.1.0; all 19 patch sites verified.`
 - `tools/probe_sr4.py` — runtime window/display/global probe used during verification.
 - `SUPPORTED_BUILD.txt` — machine-readable summary of the supported build, loader hashes, patch RVAs/globals and test environment.
-- `CHANGELOG.md`, `docs/NEXUS.md`, `README.md`, `release/README.txt` — user/developer/mod-portal documentation.
+- `CHANGELOG.md`, `docs/NEXUS.md`, `docs/STEAM_GUIDE.md`, `README.md`, `release/README.txt` — user/developer/mod-portal documentation.
+- Companion design/implementation report (working environment, outside this repository): `D:\sr4-re\reports\online_fix_design.md` — online backend design, patch manifest analysis, test plan and mode/UI/overlay/DLC analysis.
 - Original `display.ini` backup SHA-256 `66DA8203DD3D801BA09CB5A894E906865271429C9D0E92D54624EEE0DB08E4AA` (kept unchanged after tests).
+
+## 10. Online fix + UI + patch groups (1.1.0)
+
+Version 1.1.0 keeps the 1.0.x display fix unchanged and wraps it in a larger loader: a Steam-native online backend (or real EOS passthrough), a mode-aware Lua UI layer, three extra patch groups and a second log. Everything is still runtime-only and gated by the same SHA-256 build lock; `sr_hv.exe`, `EOSSDK-Win64-Shipping.dll` and all other game files stay untouched on disk. Nothing in this section has been live-tested on a running game yet (see 10.10).
+
+### 10.1 Loader initialization order (`src/sr4_display_fix.c` `DllMain`)
+
+1. Open `sr4_fix.log` (`sr4_log_open`), load `sr4fix.ini` (`sr4_config_load`; defaults on any error), write the banner `===== SR4 Alt+Tab + Online Fix loader 1.1.0 (pid N) =====` and the `config:` line.
+2. Existing display path: DPI awareness, `sr4_display_fix.log` header/version line, SHA-256 build lock, nine display patches, hot-plug start/disable.
+3. Only if the build lock matched (`g_build_ok`): log `display patches: ...`, apply the extra patch groups, select the online backend and install the EOS IAT shim (STEAM mode only; rollback switches to passthrough), then call `sr4_ui_install()` in both modes.
+4. Log `loader init complete`. On a build-lock mismatch `sr4_fix.log` logs `build lock failed: extra patches and online hooks disabled; game runs unmodified` — no extra patches, no IAT hooks, no UI layer.
+
+`sr4fix.ini` sits next to `sr_hv.exe` and is optional (missing file or keys → defaults; unknown keys/sections ignored; file ≤ 64 KiB; `;`/`#` comments, including inline; sections/keys case-insensitive; never written by the mod):
+
+| Section | Key | Default | Accepted / effect |
+|---|---|---|---|
+| `[online]` | `mode` | `auto` | `auto` = Steam-native shim on Steam launches, real EOS otherwise; `steam` (aliases `steam-native`, `steam_native`) = force shim (Steam ↔ Steam only); `eos` (aliases `epic`, `crossplay`) = force real EOS passthrough (required for Steam ↔ Epic crossplay); anything else → `auto`. |
+| `[patches]` | `stability` | `1` | 4 stability patches (default on). |
+| `[patches]` | `loading` | `0` | 3 scheduler/join/thread `Sleep(1/2)` → `Sleep(0)` patches (opt-in). |
+| `[patches]` | `loading_async` | `0` | Experimental overlapped-cfile set 1A, 3 patches all-or-nothing (opt-in, medium risk). |
+| `[patches]` | `diagnostics` | `0` | Parsed and logged; no hook consumer in 1.1.0. |
+| `[log]` | `verbose` | `0` | `1` adds `[DBG]` DEBUG lines to `sr4_fix.log`. |
+
+Booleans accept `1/true/yes/on` and `0/false/no/off` (first character `1/t/T/y/Y` → 1, `0/f/F/n/N` → 0, otherwise exact `on`/`off`; anything else keeps the default).
+
+### 10.2 Backend selection (`src/sr4_online.c`)
+
+The backend is decided once at DLL load (before any game code or EOS/Steam init) and stored in `g_sr4_backend`; the only later change is the IAT-install rollback to passthrough. Implemented rule order:
+
+1. `mode=steam` → STEAM (`sr4fix.ini mode=steam`).
+2. `mode=eos` → PASSTHROUGH (`sr4fix.ini mode=eos`).
+3. Epic launcher markers in the command line (`-epicapp=`, `-epicenv=`, `-epicportal`, `-epicuserid=`, `-epicsandboxid=`, `-epicusername=`, `-epiclocale=`, `-AUTH_TYPE=`, `-AUTH_LOGIN=`, `-AUTH_PASSWORD=`, `-AUTH_SESSION=`, case-insensitive, at string start or after whitespace/quote/tab) → PASSTHROUGH (`auto: Epic launcher command-line markers`).
+4. Steam launch environment (`SteamClientLaunch=1`, `SteamGameId=206420`, `SteamAppId=206420`, or non-empty `SteamClientDll`/`SteamClientDll64`) → STEAM (`auto: Steam launch environment`).
+5. Otherwise → STEAM (`auto: no Epic markers (default Steam-native)`).
+
+Startup logs `online: backend=<steam-shim|eos-passthrough> (<why>)` and `online: detection: SteamClientLaunch=… SteamGameId=… SteamAppId=… SteamClientDll=… epic_cmdline=… steam_api64_present=… config=…(loaded=…)`. `steam_api64.dll` is only probed with `GetFileAttributesW` and noted (`online: WARNING steam_api64.dll missing next to sr_hv.exe; Steam-native mode will fail login cleanly`); it does not change the backend.
+
+### 10.3 Steam-native EOS shim (STEAM mode)
+
+Three layers, no game files changed, no worker threads created by the shim:
+
+- **Layer 1 — EOS IAT interposer (`src/sr4_eos_shim.c`, `src/sr4_eos_imports.h`, `src/sr4_iat.c`).** At DLL load each of the 92 `EOSSDK-Win64-Shipping.dll` import slots of `sr_hv.exe` (IAT RVAs `0x1400110`–`0x14003E8`, generated X-macro table `X(name, kind, iat_rva)`) is validated (import present, found RVA equals expected RVA, non-null target) and rewritten under `VirtualProtect` + `InterlockedExchangePointer` to a `wrap_<name>` C wrapper that forwards the eight register arguments to `sh_<name>`. Install is all-or-nothing: any missing/mismatched/empty slot rolls back every slot and switches the process to real EOS passthrough (`online: Steam shim unavailable (incomplete EOS IAT hook); switching to real EOS passthrough`). The real `EOSSDK-Win64-Shipping.dll` stays loaded and untouched; only the 92 static imports of `sr_hv.exe` are interposed.
+- **Layer 2 — EOS semantics (`src/sr4_eos_ident.c`, `sr4_eos_core.c`, `sr4_eos_sessions.c`, `sr4_eos_social.c`, `sr4_eos_p2p.c`).** One in-process fake EOS universe: static fake platform/interface tokens (`PLAT`, `HAUT`, `HCON`, `HUI0`, `HFRI`, `HPRE`, `HUSR`, `HP2P`, `HACH`, `HSES`), an interned identity pool (`SR4_IDENT_MAX 2048`, magic `SID1`), a 512-entry callback ring (payload ≤ 112 B), a 48-entry pending-operation table with 10 s timeout, session/search/details state (16 attributes, search ≤ 50 results), presence/friends/userinfo state and P2P receive queues (global 4096 packets / 1 MiB, per-peer 256 packets / 256 KiB, payload ≤ 0x400). `EOS_Initialize` returns success and `EOS_Platform_Create` returns the fake platform, so the game proceeds to its own `SteamAPI_Init`.
+- **Layer 3 — Steamworks backend (`src/sr4_steam.c`, `src/sr4_steam_imports.h`, `src/steam_abi.h`).** Lazily resolves 77 Steam exports from the already-loaded `steam_api64.dll` (`GetModuleHandleA` + `GetProcAddress`) and binds `ISteamMatchmaking` v009 (lobbies, search, invites), `ISteamNetworkingSockets` v012 (Steam Datagram Relay P2P: `CreateListenSocketP2P(ns, 1, 1, &opt)` on virtual P2P port 1 with `SymmetricConnect`, poll group, `ConnectP2P(..., 1, 1, &opt)` per peer, per-peer channels, framing/reliability/send queues), `ISteamNetworkingUtils` v004 (relay network access, NAT type), `ISteamFriends` v017 (friends, persona, rich presence), `ISteamUser` v021, `ISteamUtils` v010 and `ISteamApps` v008. State machine `UNINIT → WAIT → READY | FAILED`: wait for `GetHSteamPipe`/`GetHSteamUser` (20 s) and `BLoggedOn` + `GetSteamID` (10 s); on READY create the listen socket/poll group, call `InitRelayNetworkAccess`, register callbacks and log `steam shim: ready (appid 206420, local <steamid>, running=…)`. The shim never calls `SteamAPI_Init`/`Shutdown`/`RunCallbacks` — the game owns Steam init and callback pumping. If Steam is missing, has missing exports, or never becomes ready, pending EOS operations complete with `rc = 14` (not signed in) through the normal callback queue and the game stays cleanly offline.
+- **Identity codec.** EOS `ProductUserId`/`EpicAccountId` handles are 8-byte pointers into the intern pool. A 32-hex-character ID encodes `high64 || low64`, where `low64` = SteamID64 and `high64 = mix64(low64 ^ tag)` (SplitMix64-style mix; tags `0x50554944` "PUID" and `0x45504943` "EPIC"). Decoding accepts it only when `low64` is a valid SteamID64 and the mix matches; other non-empty ≤ 32-char strings are interned as opaque handles (steamid 0) rather than rejected. Local PUID and EpicAccountId are derived from the local SteamID64.
+- **Callback queue and tick order.** All async EOS completions are pushed to the ring and invoked only from the game's `EOS_Platform_Tick` (never inline): `sr4_steam_tick()` → `sr4_steam_poll()` → `sr4_eos_core_service()` (pending ops: `rc 0` on READY, `rc 14` on FAILED/timeout) → `sr4_eos_social_service()` → `sr4_cb_drain()` (snapshot of the queue at drain start; callbacks queued during a drain run on the next tick; callbacks run outside all locks). `EOS_Platform_Shutdown`/`Release` close the queue, clear pending state and tear down sessions/social/P2P/Steam state so no callback fires after release. Because the game calls `SteamAPI_RunCallbacks` after `EOS_Platform_Tick` in its tick, Steam events produced by `RunCallbacks` are processed on the following `EOS_Platform_Tick`.
+- **Handled EOS surface.** Auth/Connect login/link/create-user (Steam identity is the local account; synthetic auth token `steam-ticket-<steamid>` handed to the game, never logged), sessions/lobbies (create/update/destroy, search, join/leave, invites, session attributes, rich presence `connect = -connect-lobby=0<PUID>`), presence/friends/userinfo/external-account mapping, achievements and P2P (8 handlers + notifications; static `CHAT` socket plus 16-entry socket ring). `GetDesktopCrossplayStatus` returns `rc = 0` / `*OutStatus = 0`, which makes the game's cross-play invite dialog timer (`0x99A390`) skip its EOS prompt. `UI_AddNotifyDisplaySettingsUpdated` never fires in shim mode (the real Steam overlay is independent of it; EOS display-settings overlay updates are not signalled).
+
+### 10.4 Passthrough mode
+
+In PASSTHROUGH mode (Epic launch or `mode=eos`) the shim is never entered: the 92 EOS IAT slots are not touched, no wrapper is installed, and the original Re-Elected EOS stack (real `EOS_Initialize`/`Platform_Create`, Epic friends, invites, EOS lobbies/P2P, `UI_AddNotifyDisplaySettingsUpdated`, Epic overlay Shift+F3) runs exactly as in the unmodified game. The loader still applies the display patches and the configured extra patch groups. On a Steam launch with `mode=eos` the game still calls `SteamAPI_Init` itself (Steam overlay/Shift+Tab and the Steam friend bridge remain available) while online traffic goes through real EOS.
+
+### 10.5 Crossplay (Steam ↔ Epic) and why modes are per launch
+
+EOS is the only transport shared by Steam and Epic players. Working combinations in 1.1.0: Steam-native ↔ Steam-native; Epic ↔ Epic (passthrough); Steam `mode=eos` ↔ Epic; Steam `mode=eos` ↔ Steam `mode=eos`. A Steam-native player cannot see or join an Epic/EOS-mode player and vice versa — expected by design, not a bug. Full dual-stack/hybrid operation is blocked by single-process state: one 92-slot EOS IAT and one EOS init/interface set, one set of platform/identity globals, one callback queue drained only from `EOS_Platform_Tick`, one session/P2P state, one backend decision at DLL load (the IAT is patched only in STEAM mode, so shim and real EOS calls cannot coexist), and the Epic overlay needs real EOS Auth. The mode is therefore chosen per launch (`mode=auto` on Steam = Steam-native; Epic launch or `mode=eos` = real EOS) and cannot be switched from the Network menu without restarting the game; the inactive channel shows a notice with instructions.
+
+### 10.6 Mode-aware Lua UI layer (`src/sr4_ui.c`, `src/sr4_ui_lua_data.c`, `tools/lua_ui/patch_lua.py`)
+
+The shipped Steam executable carries the cross-build Epic-flavoured Lua UI (`game_is_pc_epicstore()` returns true), so 1.1.0 substitutes eight interface scripts in memory and adds a small native bridge:
+
+- **`luaL_loadbuffer` detour.** `sr4_ui_install()` verifies the PE `SizeOfImage` guard and the 36-byte wrapper at RVA `0xD04110`, then patches it with a 5-byte `E9 rel32` jump to `ui_lua_loadbuffer_hook` (14-byte `FF 25` absolute fallback if the DLL is mapped out of rel32 range), with write read-back and restore on failure. The hook re-implements the wrapper via `lua_load` (`0xD02200`) and the `LoadS` reader (`0xD03240`). If the wrapper bytes, an embedded script, or the write verification fails, the game is left unmodified (`ui: FAILED (...); UI left unmodified`).
+- **Script substitution.** If the chunkname basename matches one of 8 embedded patched scripts (case-insensitive, optional `.lua`, path prefixes ignored), Lua is fed the patched source from `src/sr4_ui_lua_data.c` (generated by `tools/lua_ui/patch_lua.py` from exact-once patches to the extracted originals) while the original chunkname pointer is preserved — the engine's `_PrepareForDynamicGlobals`/`_DynamicGlobalsLoadComplete` key on it and globals still land in the real per-script dynamic table. Scripts: `main_menu_common`, `pause_menu_common`, `main_menu_coop_top`, `main_menu_coop`, `pause_invite_friends`, `pause_co_op_menu`, `pause_options_display_cal`, `game_lobby`.
+- **What the patched scripts do.** `main_menu_coop_top.lua` adds separate Steam and Epic online rows (next to the untouched System Link row) with mode-aware notices/tooltips (an inactive channel explains how to change `mode` and restart); `main_menu_coop.lua` matches the header to the chosen channel; `pause_invite_friends.lua` and `game_lobby.lua` present merged, sorted, deduplicated Steam + Epic friend/invite rows (labels `[Steam]` / `[Epic]` only when both channels are present), with per-channel invite/join routing; `pause_co_op_menu.lua` forces the invite-list operation before opening the invite screen; `pause_options_display_cal.lua` completes a deferred Steam join; `main_menu_common.lua`/`pause_menu_common.lua` carry the shared `Sr4_*` helpers (shared state in `Sr4_state`). Scripts stay Lua 5.1 without string/table/math libraries (the game opens only the base library plus custom bindings) and never edit game files.
+- **Bridge (`sr4fix_*`).** Seven C closures are registered raw into the chunk's globals via `lua_rawset` (RVA `0xD028A0`) at `LUA_GLOBALSINDEX` (`-10002`) on every matched-script load — bypassing the engine's `__newindex` metatable so they are not put into a dynamic table that unloads with the screen, and re-registered on every load so they survive screen reloads and Lua-state recreation: `sr4fix_is_steam_mode`, `sr4fix_steam_available`, `sr4fix_steam_friend_count`, `sr4fix_steam_friend(i) -> name, tag_decimal, online, playing, joinable, has_connect`, `sr4fix_steam_invite(tag)`, `sr4fix_steam_can_join(tag)`, `sr4fix_steam_join(tag)`. SteamID64 values are passed as decimal strings (they exceed the 2^53 Lua double range). The bridge lazily resolves `ISteamFriends`/`ISteamUser` exports from `steam_api64.dll` (`SteamFriends_v017`, `SteamUser_v021`), reads persona name/state, `GetFriendGamePlayed` (appid 206420), and rich presence `"connect"`; EOS `ProductUserId` parsing/validation goes through the main executable's EOS IAT slots (cached at install: the shim wrappers in STEAM mode, the real EOS exports in passthrough), and the local PUID is read from `g_local_puid` (RVA `0x63CB6C0`).
+- **Steam invite and join.** `sr4fix_steam_invite(tag)` calls `ISteamFriends::InviteUserToGame(friend, "-connect-lobby=0<localPUID>")`. `sr4fix_steam_join(tag)` re-reads the friend's `"connect"` rich presence, parses `-connect-lobby=<flag><32-hex PUID>` (flag = `1` only when the character before the PUID is `'1'`, otherwise `0`), validates the PUID handle, and calls the game's pending-join helper `0x999AE0(NULL, hostPuid, flag)` — the same path as the game's own Steam `GameRichPresenceJoinRequested` handler — mirroring the `connect` string published by the game's presence publisher. Epic rows keep the native EOS invite/join calls.
+- **`game_is_pc_epicstore` patch (STEAM only).** In STEAM mode the single immediate of `game_is_pc_epicstore` (RVA `0x4F0830`, byte at `0x4F083F`: `mov edx,1` → `mov edx,0`) is changed so the function pushes boolean false and the UI takes the Steam branches; in passthrough mode it is left untouched (`ui: game_is_pc_epicstore left unchanged (EOS passthrough mode)`) and the bridge reports EOS mode. A patch failure (unexpected bytes/VirtualProtect/write verification) is logged and non-fatal — the scripts still load.
+- **Overlays.** No custom overlay rendering or overlay-binding hooks are added: the game itself calls `SteamAPI_Init`, so the real Steam client overlay (Shift+Tab) is available on Steam launches in both STEAM and `mode=eos`; the Epic overlay (Shift+F3) comes from the real EOS SDK in passthrough mode. On a Steam launch with `mode=eos` both overlays coexist. In STEAM mode no real EOS is initialised, so the Epic overlay is not available.
+
+### 10.7 Extra patch groups (`src/sr4_extra_patches.c`)
+
+Ten more `.text` patches in three independently gated groups, on top of the nine unchanged display patches. Each group is verify-all-then-write (unique byte pattern, exact expected bytes, all site addresses recorded before any write, then `VirtualProtect(PAGE_EXECUTE_READWRITE)` + `CopyMemory` + restore + `FlushInstructionCache`); a failed group writes nothing and logs `patches[<group>]: group disabled (verification failed at '<name>')`. Disabled groups log `patches[<group>]: disabled by config`. Extra groups never disable the display patches, the hot-plug thread, other groups or the online backend, and all are gated by the build lock.
+
+| Group | Default | Patch name | Site RVA | Original → replacement | Meaning | Risk |
+|---|---|---|---:|---|---|---|---|
+| `stability` (4) | on (`stability=1`) | `watchdog_a_timeout_120s` | `0x5B3651` | `20 4e 00 00` → `c0 d4 01 00` | `add eax,0x4E20` → `0x1D4C0`: partner watchdog A 20 s → 120 s | Low |
+| | | `watchdog_b_timeout_120s` | `0x5BA2A2` | `20 4e 00 00` → `c0 d4 01 00` | same immediate for watchdog B event `0x800`: 20 s → 120 s | Low |
+| | | `presence_timer_1000ms` | `0x99C76C` | `b8 0b` → `e8 03` | `mov edx,0xBB8` → `mov edx,0x3E8`: presence/joinability refresh 3000 → 1000 ms | Low |
+| | | `connect_retry_10000ms` | `0x99A197` | `20 4e 00 00` → `10 27 00 00` | `mov edx,0x4E20` → `mov edx,0x2710`: Connect_Login retry 20000 → 10000 ms | Low |
+| `loading` (3) | off (`loading=0`) | `scheduler_poll_sleep0` | `0xC2A972` | `01` → `00` | `Sleep(1)` → `Sleep(0)` (scheduler poll) | Low |
+| | | `scheduler_join_sleep0` | `0xC2FB24` | `02` → `00` | `Sleep(2)` → `Sleep(0)` (scheduler join) | Low |
+| | | `thread_join_sleep0` | `0xC2FE63` | `02` → `00` | `Sleep(2)` → `Sleep(0)` (thread join) | Low |
+| `loading_async` (3) | off (`loading_async=0`) | `cf_open_overlapped_flag` | `0xC09676` | `00` → `40` | `CreateFileA` flags `0x80` → `0x40000080` (adds `FILE_FLAG_OVERLAPPED`) | Medium |
+| | | `cf_open_overlapped_mirror` | `0xC09682` | `00` → `40` | `[cfile+8]` mirror `0x80` → `0x40000080` | Medium |
+| | | `cf_read_pool_force_pool` | `0xC09917` | `0f 84 0f 03 00 00` → `90`×6 | NOP the conditional jump bypassing the read-pool path | Medium |
+
+`stability` is the only default-on group (watchdog notifications are non-fatal and give lagging partners/loading stalls time; the 1 s presence refresh keeps joinability fresher; the 10 s connect retry shortens transient-failure waits). `loading` and `loading_async` are opt-in and have not been benchmarked or live-tested: `loading` busy-polls briefly during scheduler/join; `loading_async` (experimental set 1A, all three or none — the mirror pattern window contains the flag byte, which is why sites are recorded before writing) changes every `cf_open` handle to overlapped and forces the read-pool path, so file formats (append/writes, loose files, compressed VFS, EOF) and DLC mission loads must be A/B tested before enabling. Other research-manifest items (always-return watchdogs, P9/P5, code-cave trampolines, null guards, timer seed, world-texture repair, P0 diagnostic hooks) are not implemented in 1.1.0; `src/sr4_hooks.c` provides a generic inline-detour helper that no shipped feature calls, and `diagnostics` has no consumer.
+
+### 10.8 Logging
+
+- `sr4_display_fix.log` — unchanged 1.0.x format/logic; only the version line now reads `SR4 Alt+Tab display fix loader 1.1.0`. Still records DPI, build check, the 9 display patches and hot-plug/placement events (`patches applied: 9/9`, `hotplug monitor thread: started`).
+- `sr4_fix.log` — new append-only log next to `sr_hv.exe`, written by `src/sr4_log.c`; banner `===== SR4 Alt+Tab + Online Fix loader 1.1.0 (pid N) =====`; every line `[HH:MM:SS.mmm][pid:tid][INF|DBG] message` (INFO always, DBG only with `verbose=1`). Covers config, extra patch groups (`patch '<name>': applied at rva 0x…`, `patches[<group>]: N/N applied`), backend selection/detection, EOS shim install, online state (`steam shim: ready ...`), UI layer events (`ui: luaL_loadbuffer detour active at rva 0xd04110 ...`, `ui: game_is_pc_epicstore patched to false ...`, `ui: sr4fix_* bridge ready ...`). Auth ticket bytes/tokens are never logged (the synthetic `steam-ticket-<steamid>` wrapper is not logged either); no network telemetry — logs are local files only.
+
+### 10.9 DLC
+
+Untouched. No DLC VPP/precache/`misc_tables\dlc_frameworks.xtbl`/save/entitlement file is modified, no DLC ownership check is added or bypassed, and the mod does not patch or hook `game_check_coop_dlc` (`0x4EF320`) or any DLC EOS API; the shim interposes only the 92 generic imports, none of which are Ecom/Entitlements APIs, and session attributes carry no `dlc_mask`. The single build-locked `sr_hv.exe` serves every DLC ownership state. Playing DLC content (including DLC missions) still requires the DLC to be present in the hosting/playing player's install.
+
+### 10.10 Verification status and open risks
+
+Verified offline on 2026-12-21 (no game launch with the 1.1.0 DLL was possible in this environment):
+
+- `build.ps1` compiles all 16 `src\*.c` (including generated `src\sr4_ui_lua_data.c`) clean with MSVC x64 `/W4`, links `user32.lib dxgi.lib ole32.lib`, and produces `dist\dinput8.dll` 465,920 B (SHA-256 `E915456453D259A13C00DA8FE09DAE0D08AB0FF03E8F473E43DB748914046CA1`) and `dist\SR4_AltTab_Fix.zip` 180,175 B (SHA-256 `5608F20ABAF317AD104D11157B393BD6AC6ACD832EA52D44C3FE6624C36C6D7F`).
+- `tools/verify_build.py` on the installed `sr_hv.exe`: fingerprint pass and **19/19 patch sites verified** (9 display + 4 stability + 3 loading + 3 loading_async), no overlap with each other or with the EOS IAT (`0x1400110`–`0x14003E8`); prints `RESULT: OK - this sr_hv.exe matches SR4 Alt+Tab + Online Fix loader 1.1.0; all 19 patch sites verified.`
+- `test_core`: ALL OK (config, backend selection, IAT helpers). `test_shim`: ALL OK, 158 checks (identity codec, callback queue, async auth/connect READY/timeout → rc 0/14 paths, `ByteArray_ToString`, P2P queues/notifications/known-peer set, presence, `GetDesktopCrossplayStatus` 0/0, sessions/social/search, external-account mapping). `test_ui`: 90 ok, 0 failed (all 8 chunknames, strict decimal/connect parsing, safe behaviour on a non-game exe in all three backend values, idempotent install failure).
+- Lua 5.1 mock UI harness (`tools/lua_ui/test_ui_mock.py`, lupa): 21/21 scenarios, 274 checks (top-menu rows, tooltips/notices, merged/sorted friend lists, invite/join flows, lobby invite view, deferred Steam join, pause co-op operation); embedded Lua data matches `patch_lua.py` output. Patch simulations (`sim_extra_patches.py`, `07_manifest_sim.py`) pass.
+
+**Not live-tested — still required:** two-account co-op testing of Steam-native ↔ Steam-native, Epic ↔ Epic, Steam `mode=eos` ↔ Epic and Steam `mode=eos` ↔ Steam `mode=eos` (login, lobby create/search/join, invites, join-in-progress, mission completion, disconnect/rejoin); overlay checks (Steam Shift+Tab, Epic Shift+F3 on Epic and on Steam `mode=eos`, both overlays coexisting on Steam `mode=eos`); real chunkname pointers/Lua states for the `luaL_loadbuffer` detour and the `game_is_pc_epicstore` flip; merged-list row routing through the native checks. Open live risks: the `connect` flag byte parsed from Steam rich presence (`-connect-lobby=0<PUID>`, flag `'1'` vs other) and whether `0x999AE0` accepts the flag identically to the game's own 337 handler; callback timing — Steam callbacks produced by `SteamAPI_RunCallbacks` are processed on the next `EOS_Platform_Tick`, and EOS callbacks only from `EOS_Platform_Tick`, so one-frame-late completions must not stall the Lua validator spins; Steam shim behaviour when Steam is absent/slow (must settle offline with `rc = 14`); missing `UI_AddNotifyDisplaySettingsUpdated` in shim mode; the opt-in `loading`/`loading_async` groups (unbenchmarked, medium risk). Report mismatches with `verbose=1` and `sr4_fix.log`.

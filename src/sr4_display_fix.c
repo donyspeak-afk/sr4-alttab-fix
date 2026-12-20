@@ -35,6 +35,7 @@
 #include "sr4_online.h"
 #include "sr4_extra_patches.h"
 #include "sr4_eos_shim.h"
+#include "sr4_ui.h"
 
 #define SR4FIX_VERSION "1.1.0"
 
@@ -985,6 +986,9 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
             } else {
                 sr4_log(SR4_LOG_INFO, "online: real EOS passthrough (EOS IAT untouched)");
             }
+            /* Mode-aware Lua UI (embedded patched interface scripts) + sr4fix_* bridge.
+             * Runs in both modes; the game_is_pc_epicstore patch is STEAM-mode only. */
+            sr4_ui_install();
         } else {
             sr4_log(SR4_LOG_INFO, "build lock failed: extra patches and online hooks disabled; game runs unmodified");
         }

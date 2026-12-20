@@ -9,10 +9,10 @@ if not exist "%GAMEDIR%\sr_hv.exe" (
   exit /b 1
 )
 if not exist "%GAMEDIR%\dinput8.dll" (
-  echo dinput8.dll is not present in "%GAMEDIR%" - SR4 Alt+Tab fix is not installed.
+  echo dinput8.dll is not present in "%GAMEDIR%" - SR4 Alt+Tab + Online Fix is not installed.
   pause
   exit /b 0
 )
-del /f /q "%GAMEDIR%\dinput8.dll" "%GAMEDIR%\sr4_display_fix.log" 2>nul
-echo SR4 Alt+Tab fix removed from "%GAMEDIR%".
+del /f /q "%GAMEDIR%\dinput8.dll" "%GAMEDIR%\sr4_display_fix.log" "%GAMEDIR%\sr4_display_fix.log.bak" "%GAMEDIR%\sr4_fix.log" "%GAMEDIR%\sr4fix.ini" 2>nul
+echo SR4 Alt+Tab + Online Fix removed from "%GAMEDIR%" (dinput8.dll, logs, optional sr4fix.ini).
 pause
