@@ -159,4 +159,4 @@ LICENSE                      MIT
 
 ## Credits and license
 
-MIT License — see [`LICENSE`](LICENSE). Not affiliated with or endorsed by Deep Silver, Volition, Saints Row, Steam or Valve. No game files are included.
+MIT License — see [`LICENSE`](LICENSE). This project is not affiliated with or endorsed by Deep Silver, Volition, Saints Row, Steam or Valve. Saints Row and all related names and files belong to their respective owners. No game files are included.
