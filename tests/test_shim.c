@@ -26,6 +26,12 @@
  *  11. Presence: CopyPresence SDK 1.15 layout + joinable record, DeleteData
  *      clears records; Friends_* zero snapshot + GetStatus.
  *  12. Session search: create/set parameter/count/copy errors/release, async Find.
+ *  13. Closed queue: push after clear is rejected (runs last; closes the queue).
+ *  14. Callback ABI layouts (Auth_Logout / Connect_UnlinkAccount 0x18 with
+ *      LocalUserId@0x10, DeletePersistentAuth 0x10, LinkAccount 0x18) and
+ *      callback-ring tail zeroing.
+ *  15. Shutdown / Release / Platform_Create lifecycle: full module teardown,
+ *      Steam teardown latch + re-arm, no zombie READY completion, queue re-open.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -658,6 +664,114 @@ int main(void) {
         CHECK(sh_EOS_SessionSearch_Find((sr4_u64)(uintptr_t)search, 0, 0xAA, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0 && g_ev_n == 0, "SessionSearch_Find accepted, completion async");
         CHECK(sh_EOS_SessionSearch_Release((sr4_u64)(uintptr_t)search, 0,0,0,0,0,0,0) == 0, "SessionSearch_Release rc 0");
         CHECK(sh_EOS_SessionSearch_GetSearchResultCount((sr4_u64)(uintptr_t)search, 0, (sr4_u64)(uintptr_t)&cnt, 0,0,0,0,0) == 14, "released search rejected -> 14");
+    }
+
+    /* ================= 14. callback layouts + ring tail zeroing ================= */
+    {
+        unsigned char seed[0x38], opts[0x10];
+        void *epic = NULL, *puid = NULL;
+        int i;
+
+        /* ring tail: fill all 512 slots with a 0x38-byte pattern, drain, then push a
+           short 0x10 callback into the same slot and check the tail is zeroed. */
+        memset(seed, 0xAB, sizeof(seed));
+        put32(seed, 0, 0); put64(seed, 8, 0x1111ULL);
+        {
+            int seed_ok = 1;
+            for (i = 0; i < 512; i++) if (sr4_cb_push(rec_cb, seed, 0x38) != 1) seed_ok = 0;
+            CHECK(seed_ok, "seed all 512 callback ring slots");
+        }
+        sr4_cb_drain();
+        rec_reset();
+        memset(seed, 0, 0x10); put32(seed, 0, 0); put64(seed, 8, 0x2222ULL);
+        CHECK(sr4_cb_push(rec_cb, seed, 0x10) == 1 && sr4_cb_test_head_size() == 0x10, "short push size 0x10");
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && get64(g_ev_info[0], 0x10) == 0 && get64(g_ev_info[0], 0x18) == 0 &&
+              get32(g_ev_info[0], 0x30) == 0, "sr4_cb_push zeroes bytes [size..112): no stale tail");
+
+        sr4_ident_local_ids(&epic, &puid);
+        CHECK(epic != NULL && puid != NULL, "local ids available (READY hook from section 10)");
+        memset(opts, 0, sizeof(opts));
+
+        /* Auth_Logout: 0x18 bytes, ClientData@8, LocalUserId@0x10 = local EpicAccountId */
+        rec_reset();
+        CHECK(sh_EOS_Auth_Logout(0, (sr4_u64)(uintptr_t)opts, 0x77, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0, "Auth_Logout accepted");
+        CHECK(sr4_cb_test_head_size() == 0x18, "Auth_Logout pushes 0x18 bytes");
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 0 && g_ev_cd[0] == 0x77ULL &&
+              get64(g_ev_info[0], 0x10) == (uint64_t)(uintptr_t)epic, "Auth_Logout LocalUserId@0x10 = local EpicId");
+
+        /* Connect_UnlinkAccount: 0x18 bytes, ClientData@8, LocalUserId@0x10 = local PUID */
+        rec_reset();
+        CHECK(sh_EOS_Connect_UnlinkAccount(0, (sr4_u64)(uintptr_t)opts, 0x88, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0, "UnlinkAccount accepted");
+        CHECK(sr4_cb_test_head_size() == 0x18, "UnlinkAccount pushes 0x18 bytes");
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 0 && g_ev_cd[0] == 0x88ULL &&
+              get64(g_ev_info[0], 0x10) == (uint64_t)(uintptr_t)puid, "UnlinkAccount LocalUserId@0x10 = local PUID");
+
+        /* Auth_DeletePersistentAuth stays 0x10, tail zeroed */
+        rec_reset();
+        CHECK(sh_EOS_Auth_DeletePersistentAuth(0, (sr4_u64)(uintptr_t)opts, 0x99, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0, "DeletePersistentAuth accepted");
+        CHECK(sr4_cb_test_head_size() == 0x10, "DeletePersistentAuth pushes 0x10 bytes");
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 0 && g_ev_cd[0] == 0x99ULL &&
+              get64(g_ev_info[0], 0x10) == 0 && get64(g_ev_info[0], 0x18) == 0, "DeletePersistentAuth 0x10 layout, tail zero");
+
+        /* Connect_LinkAccount stays 0x18 via pending completion (PUID@0x10) */
+        rec_reset();
+        CHECK(sh_EOS_Connect_LinkAccount(0, (sr4_u64)(uintptr_t)opts, 0xAA, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0 &&
+              g_ev_n == 0, "LinkAccount queued");
+        sr4_eos_core_service((uint32_t)GetTickCount());
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 0 && g_ev_cd[0] == 0xAAULL &&
+              get64(g_ev_info[0], 0x10) == (uint64_t)(uintptr_t)puid, "LinkAccount 0x18 layout, PUID@0x10");
+    }
+
+    /* ================= 15. Shutdown / Release / Platform_Create lifecycle ================= */
+    {
+        unsigned char opts[0x18], nopts[0x10];
+        void *det_out = NULL;
+
+        memset(opts, 0, sizeof(opts)); put32(opts, 0, 2);
+        memset(nopts, 0, sizeof(nopts)); put32(nopts, 0, 1); put64(nopts, 8, 0x55AAULL);
+
+        /* Arm session state on the current (READY, faked) instance */
+        CHECK(sr4_steam_state() == SR4_STEAM_READY && sr4_steam_test_teardown_latched() == 0, "pre-Shutdown: READY, not latched");
+        CHECK(sh_EOS_Sessions_AddNotifySessionInviteReceived(0, (sr4_u64)(uintptr_t)nopts, 0x11, 0x22, 0,0,0,0) != 0, "register invite-received notification");
+        CHECK(sr4_eos_sessions_test_notify_registered() == 1, "sessions notification registered");
+
+        /* (a) Shutdown without Release must tear down every module and drop Steam READY */
+        sh_EOS_Shutdown(0,0,0,0,0,0,0,0);
+        CHECK(sr4_steam_test_teardown_latched() == 1, "Shutdown latches steam teardown");
+        CHECK(sr4_steam_state() == SR4_STEAM_UNINIT && sr4_steam_local_id() == 0, "Shutdown drops stale READY + local id");
+        CHECK(sr4_eos_sessions_test_notify_registered() == 0, "Shutdown clears sessions notifications");
+        CHECK(sr4_eos_sessions_test_used_details() == 0, "Shutdown clears cached details handles");
+        CHECK(sh_EOS_Sessions_CopySessionHandleByUiEventId(0, (sr4_u64)(uintptr_t)nopts, (sr4_u64)(uintptr_t)&det_out, 0,0,0,0,0) == 9 && det_out == NULL,
+              "UiEventId lookup empty after Shutdown");
+
+        /* (b) Platform_Create after Shutdown re-arms the Steam layer; no zombie rc-0 completion */
+        CHECK(sh_EOS_Platform_Create(0,0,0,0,0,0,0,0) != 0, "Platform_Create after Shutdown");
+        CHECK(sr4_steam_test_teardown_latched() == 0, "Platform_Create clears the teardown latch");
+        CHECK(sr4_eos_sessions_test_notify_registered() == 0, "re-created platform has no stale notification registration");
+        rec_reset();
+        CHECK(sh_EOS_Auth_Login(0, (sr4_u64)(uintptr_t)opts, 0xAB, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0 && g_ev_n == 0, "Auth_Login queued after re-create");
+        sr4_eos_core_service((uint32_t)GetTickCount());
+        sr4_cb_drain();
+        CHECK(g_ev_n == 0, "no rc-0 completion against torn-down Steam state (zombie READY)");
+
+        /* (c) A new Steam READY on the new platform completes the pending op */
+        sr4_steam_test_set_local(SID_A);
+        sr4_eos_core_service((uint32_t)GetTickCount());
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 0 && g_ev_cd[0] == 0xABULL, "new platform READY completes pending op rc 0");
+
+        /* (d) Release -> Create round trip behaves identically */
+        sh_EOS_Platform_Release(0,0,0,0,0,0,0,0);
+        CHECK(sr4_steam_test_teardown_latched() == 1 && sr4_steam_state() == SR4_STEAM_UNINIT, "Release tears down + unlatches state");
+        CHECK(sh_EOS_Platform_Create(0,0,0,0,0,0,0,0) != 0 && sr4_steam_test_teardown_latched() == 0, "Platform_Create after Release re-arms");
+        /* the re-created platform re-opened the callback queue (section 13 closes it afterwards) */
+        CHECK(sr4_cb_push(rec_cb, nopts, 0x10) == 1, "callback queue open on re-created platform");
+        sr4_cb_drain();
     }
 
     /* ================= 13. closed queue ================= */

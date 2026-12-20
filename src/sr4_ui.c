@@ -328,6 +328,8 @@ typedef struct Sr4UiSteam {
     PFN_SteamAPI_ISteamFriends_InviteUserToGame fr_InviteUserToGame;
     PFN_SteamAPI_ISteamUser_BLoggedOn us_BLoggedOn;
     PFN_SteamAPI_ISteamUser_GetSteamID us_GetSteamID;
+    PFN_SteamAPI_SteamUtils_v010 SteamUtils_v010;          /* optional: AppID query */
+    PFN_SteamAPI_ISteamUtils_GetAppID ut_GetAppID;
 } Sr4UiSteam;
 
 static Sr4UiSteam g_ui_steam;
@@ -358,6 +360,9 @@ static int ui_steam_resolve_exports(Sr4UiSteam *s) {
     SR4_UI_STEAM_LOAD(fr_InviteUserToGame, PFN_SteamAPI_ISteamFriends_InviteUserToGame, "SteamAPI_ISteamFriends_InviteUserToGame");
     SR4_UI_STEAM_LOAD(us_BLoggedOn, PFN_SteamAPI_ISteamUser_BLoggedOn, "SteamAPI_ISteamUser_BLoggedOn");
     SR4_UI_STEAM_LOAD(us_GetSteamID, PFN_SteamAPI_ISteamUser_GetSteamID, "SteamAPI_ISteamUser_GetSteamID");
+    /* Optional (does not fail resolution): used only for the played-game AppID filter. */
+    s->SteamUtils_v010 = (PFN_SteamAPI_SteamUtils_v010)(void *)GetProcAddress(s->mod, "SteamAPI_SteamUtils_v010");
+    s->ut_GetAppID = (PFN_SteamAPI_ISteamUtils_GetAppID)(void *)GetProcAddress(s->mod, "SteamAPI_ISteamUtils_GetAppID");
     return ok;
 }
 #undef SR4_UI_STEAM_LOAD
@@ -435,6 +440,17 @@ static int __cdecl ui_lua_sr4fix_steam_friend_count(void *L) {
     return 1;
 }
 
+/* Current Steam AppID from ISteamUtils::GetAppID(), falling back to the Saints
+ * Row IV retail AppID when the optional exports/interface are unavailable. */
+static uint32_t ui_steam_appid(Sr4UiSteam *s) {
+    uint32_t appid = 0;
+    if (s && s->SteamUtils_v010 && s->ut_GetAppID) {
+        ISteamUtils *ut = s->SteamUtils_v010();
+        if (ut) appid = s->ut_GetAppID(ut);
+    }
+    return appid ? appid : SR4_UI_APPID;
+}
+
 static int __cdecl ui_lua_sr4fix_steam_friend(void *L) {
     Sr4UiSteam *s = ui_steam_exports();
     ISteamFriends *fr = NULL;
@@ -475,7 +491,7 @@ static int __cdecl ui_lua_sr4fix_steam_friend(void *L) {
     memset(&gi, 0, sizeof(gi));
     playing = 0;
     if (s->fr_GetFriendGamePlayed(fr, (CSteamID)fid, &gi) && gi.m_gameID != 0 &&
-        ((uint32_t)gi.m_gameID & 0xFFFFFFu) == SR4_UI_APPID) {
+        ((uint32_t)gi.m_gameID & 0xFFFFFFu) == ui_steam_appid(s)) {
         playing = 1;
     }
     connect[0] = 0;
@@ -892,5 +908,9 @@ int sr4_ui_test_parse_connect(const char *rp, unsigned long long *puid_out, int 
     if (puid_out) *puid_out = (unsigned long long)(uintptr_t)h;
     if (flag_out) *flag_out = flag;
     return 1;
+}
+
+int sr4_ui_test_gameid_matches(uint64_t gameid, uint32_t appid) {
+    return (gameid != 0 && ((uint32_t)gameid & 0xFFFFFFu) == appid) ? 1 : 0;
 }
 #endif /* SR4_SELFTEST */

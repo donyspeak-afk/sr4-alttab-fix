@@ -29,6 +29,7 @@ void sr4_ui_test_set_puid_funcs(void *(*from_string)(const char *), int (*is_val
 int sr4_ui_test_match(const char *chunkname);
 int sr4_ui_test_parse_tag(const char *s, unsigned long long *out);
 int sr4_ui_test_parse_connect(const char *rp, unsigned long long *puid_out, int *flag_out);
+int sr4_ui_test_gameid_matches(unsigned long long gameid, unsigned int appid);
 #endif
 
 #endif /* SR4_UI_H */

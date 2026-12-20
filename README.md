@@ -46,7 +46,7 @@ The archive contains:
 
 | File | Purpose |
 |---|---|
-| `dinput8.dll` | The loader/fix (x64), 465,920 bytes, SHA-256 `E915456453D259A13C00DA8FE09DAE0D08AB0FF03E8F473E43DB748914046CA1` |
+| `dinput8.dll` | The loader/fix (x64), 467,456 bytes, SHA-256 `972F33AE4E5A8210E912C953EC512695DFEB4FBA43A4A17B1C6B91AA317F8AB6` |
 | `README.txt` | Short install/verify/uninstall readme |
 | `SUPPORTED_BUILD.txt` | Exact supported game build identity, hashes and test notes |
 | `remove-fix.bat` | Drag-and-drop uninstaller (does not need to be copied into the game folder) |
@@ -167,7 +167,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1
 
 Output:
 
-- `dist\dinput8.dll` — loader (465,920 bytes, SHA-256 `E915456453D259A13C00DA8FE09DAE0D08AB0FF03E8F473E43DB748914046CA1` with the current MSVC toolchain);
+- `dist\dinput8.dll` — loader (467,456 bytes, SHA-256 `972F33AE4E5A8210E912C953EC512695DFEB4FBA43A4A17B1C6B91AA317F8AB6` with the current MSVC toolchain);
 - `dist\SR4_AltTab_Fix.zip` — ready-to-install package (`dinput8.dll`, `README.txt`, `SUPPORTED_BUILD.txt`, `remove-fix.bat`), about 180 KB.
 
 The script compiles every `src\*.c` (16 files, including the generated `src\sr4_ui_lua_data.c`) with `cl /nologo /utf-8 /O2 /MT /LD /D_CRT_SECURE_NO_WARNINGS /W4 ... /link /Brepro user32.lib dxgi.lib ole32.lib` in a temporary folder, removes intermediate `.obj/.lib/.exp` files, and packs the release zip. `/Brepro` makes the DLL reproducible for the same compiler toolchain (the exact hash may differ across MSVC versions; the byte-patch behaviour does not).
@@ -179,7 +179,7 @@ python tools\lua_ui\patch_lua.py          # rewrites src\sr4_ui_lua_data.c/.h + 
 $env:PYTHONPATH='<path to lupa 2.9 with Lua 5.1>'; python tools\lua_ui\test_ui_mock.py
 ```
 
-Offline tests (sources under `tests\`): `test_core` (config/backend/IAT helpers), `test_shim` (EOS shim + Steam layer, 158 checks), `test_ui` (UI helper/matching/parse tests, 90 checks). Build commands are plain `cl.exe` invocations like the one in the developer report.
+Offline tests (sources under `tests\`): `test_core` (config/backend/IAT helpers), `test_shim` (EOS shim + Steam layer, 190 checks), `test_ui` (UI helper/matching/parse tests, 95 checks). Build commands are plain `cl.exe` invocations like the one in the developer report.
 
 ### Verify a game executable
 
@@ -235,11 +235,11 @@ src/sr4_ui.c/.h               luaL_loadbuffer detour, sr4fix_* bridge, epicstore
 src/sr4_ui_lua_data.c/.h      generated embedded patched Lua scripts
 src/sr4_hooks.c/.h            inline-detour helper (available, unused in shipped features)
 tests/test_core.c             offline unit tests: config/online/IAT helpers
-tests/test_shim.c             offline unit tests: shim + Steam layer (158 checks)
-tests/test_ui.c               offline unit tests: UI helpers (90 checks)
+tests/test_shim.c             offline unit tests: shim + Steam layer (190 checks)
+tests/test_ui.c               offline unit tests: UI helpers (95 checks)
 tools/lua_ui/patch_lua.py     exact-once Lua UI patcher + data generator
 tools/lua_ui/mock_env.lua     Lua 5.1 mock game environment
-tools/lua_ui/test_ui_mock.lua mock UI scenarios (21 scenarios, 274 checks)
+tools/lua_ui/test_ui_mock.lua mock UI scenarios (21 scenarios, 282 checks)
 tools/lua_ui/test_ui_mock.py  lupa 5.1 runner
 tools/lua_ui/patched/*.lua    generated patched scripts (for review)
 build.ps1                     MSVC x64 build + release zip packer

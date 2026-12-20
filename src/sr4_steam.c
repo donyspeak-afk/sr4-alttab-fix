@@ -248,6 +248,22 @@ static void register_callbacks(void) {
     g_api.RegisterCallback(&g_cb_on_cb_rich_presence, k_iCallback_FriendRichPresenceUpdate_t);
 }
 
+/* Symmetric unregistration, used by teardown only while the Steam pipe is still
+ * valid (after SteamAPI_Shutdown the callbacks died with the client). */
+static void unregister_callbacks(void) {
+    g_api.UnregisterCallback(&g_cb_on_cb_lobby_enter);
+    g_api.UnregisterCallback(&g_cb_on_cb_lobby_data);
+    g_api.UnregisterCallback(&g_cb_on_cb_lobby_chat);
+    g_api.UnregisterCallback(&g_cb_on_cb_match_list);
+    g_api.UnregisterCallback(&g_cb_on_cb_kicked);
+    g_api.UnregisterCallback(&g_cb_on_cb_created);
+    g_api.UnregisterCallback(&g_cb_on_cb_conn_status);
+    g_api.UnregisterCallback(&g_cb_on_cb_relay_status);
+    g_api.UnregisterCallback(&g_cb_on_cb_persona_state);
+    g_api.UnregisterCallback(&g_cb_on_cb_join_requested);
+    g_api.UnregisterCallback(&g_cb_on_cb_rich_presence);
+}
+
 /* ------------------------------------------------------------------ cached data */
 
 static SRWLOCK g_data_lock = SRWLOCK_INIT;
@@ -535,6 +551,14 @@ static int opq_pop(Sr4Op *out) {
     }
     ReleaseSRWLockExclusive(&g_opq_lock);
     return ok;
+}
+
+static void opq_clear(void) {
+    AcquireSRWLockExclusive(&g_opq_lock);
+    g_opq_head = 0;
+    g_opq_cnt = 0;
+    ReleaseSRWLockExclusive(&g_opq_lock);
+    memset(&g_tick_op, 0, sizeof(g_tick_op));
 }
 
 static int make_op(int kind, void *token) {
@@ -2251,20 +2275,58 @@ void sr4_steam_teardown(void) {
         }
         if (g_poll_group) g_api.ns_DestroyPollGroup(g_ns, g_poll_group);
         if (g_listen_sock) g_api.ns_CloseListenSocket(g_ns, g_listen_sock);
+        if (g_callbacks_registered && g_api.UnregisterCallback) unregister_callbacks();
     } else {
         for (i = 0; i < SR4_PEER_MAX; i++) peer_free(i);
     }
     g_listen_sock = 0;
     g_poll_group = 0;
     p2pwq_clear();
+    clear_active();                              /* active flags + host kv/limit/joinable/pc_host_puid */
     AcquireSRWLockExclusive(&g_data_lock);
-    g_active_valid = 0;
     g_search_count = 0;
     g_friend_count = 0;
+    InterlockedExchange(&g_friends_dirty, 1);
     ReleaseSRWLockExclusive(&g_data_lock);
     discard_ring();
+    opq_clear();
+    memset(&g_pc, 0, sizeof(g_pc));
+    memset(&g_pj, 0, sizeof(g_pj));
+    memset(&g_ps, 0, sizeof(g_ps));
+    g_list_owner = LIST_NONE;
+    g_next_list_ms = 0;
+    g_create_backoff_ms = 0;
+    g_nat_type = 2;
+    g_wait_start_ms = 0;
+    g_login_wait_start_ms = 0;
+    g_wait_login = 0;
+    g_local_id = 0;
+    g_appid = 0;
+    g_server_time = 0;
+    g_persona[0] = 0;
+    g_country[0] = 0;
+    g_language[0] = 0;
+    memset(g_names, 0, sizeof(g_names));
+    g_callbacks_registered = 0;
+    g_ifaces_ok = 0;
+    g_mm = NULL; g_ns = NULL; g_nu = NULL; g_fr = NULL;
+    g_us = NULL; g_ut = NULL; g_ap = NULL;
+    set_state(SR4_STEAM_UNINIT);
     g_teardown = 1;
 }
+
+/* Called from EOS_Platform_Create: a platform created after a previous
+ * EOS_Shutdown / Platform_Release must be able to bring the Steam layer up again. */
+void sr4_steam_on_platform_create(void) {
+    if (g_teardown) {
+        g_teardown = 0;
+        set_state(SR4_STEAM_UNINIT);
+    }
+}
+
+#ifdef SR4_SELFTEST
+int sr4_steam_test_teardown_latched(void) { return g_teardown; }
+#endif
 
 /* ------------------------------------------------------------------ status getters */
 

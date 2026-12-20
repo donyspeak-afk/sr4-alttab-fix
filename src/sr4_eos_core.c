@@ -81,6 +81,11 @@ int sr4_cb_push(Sr4CbFn fn, const void *info, int size) {
         g_cb_ring[pos].fn = fn;
         g_cb_ring[pos].size = size;
         if (size > 0) memcpy(g_cb_ring[pos].info, info, (size_t)size);
+        /* The ring slot is reused; zero the tail so a handler never reads bytes
+         * from an unrelated earlier callback beyond the pushed struct size. */
+        if (size < SR4_CB_INFO_MAX) {
+            memset(g_cb_ring[pos].info + size, 0x00, (size_t)(SR4_CB_INFO_MAX - size));
+        }
         g_cb_cnt++;
         ok = 1;
     }
@@ -95,6 +100,16 @@ void sr4_cb_clear(void) {
     g_cb_closed = 1;
     ReleaseSRWLockExclusive(&g_cb_lock);
 }
+
+#ifdef SR4_SELFTEST
+int sr4_cb_test_head_size(void) {
+    int sz = -1;
+    AcquireSRWLockExclusive(&g_cb_lock);
+    if (g_cb_cnt > 0) sz = g_cb_ring[g_cb_head].size;
+    ReleaseSRWLockExclusive(&g_cb_lock);
+    return sz;
+}
+#endif
 
 static void sr4_cb_open(void) {
     AcquireSRWLockExclusive(&g_cb_lock);
@@ -150,6 +165,12 @@ static void (*g_log_cb)(const void *msg) = NULL;
 static int g_auth_exp_registered = 0;
 static void *g_auth_exp_cd = NULL;
 static void *g_auth_exp_cb = NULL;
+
+static void core_reset_auth_exp(void) {
+    g_auth_exp_registered = 0;
+    g_auth_exp_cd = NULL;
+    g_auth_exp_cb = NULL;
+}
 
 /* ------------------------------------------------------------------ pending async ops */
 
@@ -302,6 +323,10 @@ sr4_u64 sh_EOS_Shutdown(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a4,
     InterlockedExchange(&g_released, 1);
     sr4_cb_clear();
     pend_clear();
+    core_reset_auth_exp();
+    sr4_eos_sessions_teardown();
+    sr4_eos_social_teardown();
+    sr4_eos_p2p_teardown();
     sr4_steam_teardown();
     return 0;
 }
@@ -313,6 +338,8 @@ sr4_u64 sh_EOS_Platform_Create(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a4,
     InterlockedExchange(&g_released, 0);
     sr4_cb_open();
     pend_clear();
+    core_reset_auth_exp();
+    sr4_steam_on_platform_create();   /* clear the one-way g_teardown latch */
     sr4_log(SR4_LOG_DEBUG, "eos: Platform_Create");
     return (sr4_u64)(uintptr_t)&g_platform_token;
 }
@@ -324,6 +351,7 @@ sr4_u64 sh_EOS_Platform_Release(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a4,
     InterlockedExchange(&g_released, 1);
     sr4_cb_clear();
     pend_clear();
+    core_reset_auth_exp();
     sr4_eos_sessions_teardown();
     sr4_eos_social_teardown();
     sr4_eos_p2p_teardown();
@@ -518,11 +546,14 @@ sr4_u64 sh_EOS_Auth_LinkAccount(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a4,
 
 sr4_u64 sh_EOS_Auth_Logout(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a4,
                            sr4_u64 a5, sr4_u64 a6, sr4_u64 a7, sr4_u64 a8) {
-    unsigned char info[0x10];
+    unsigned char info[0x18];
+    void *epic = NULL;
     (void)a1; (void)a2; (void)a5; (void)a6; (void)a7; (void)a8;
     memset(info, 0, sizeof(info));
+    sr4_ident_local_ids(&epic, NULL);   /* EOS_Auth_LogoutCallbackInfo.LocalUserId @0x10 */
     sr4_wr64(info, 8, a3);
-    return push_cb_a4(a4, info, 0x10);
+    sr4_wr64(info, 0x10, (uint64_t)(uintptr_t)epic);
+    return push_cb_a4(a4, info, 0x18);
 }
 
 sr4_u64 sh_EOS_Auth_DeletePersistentAuth(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a4,
@@ -568,11 +599,14 @@ sr4_u64 sh_EOS_Connect_LinkAccount(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a
 
 sr4_u64 sh_EOS_Connect_UnlinkAccount(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a4,
                                      sr4_u64 a5, sr4_u64 a6, sr4_u64 a7, sr4_u64 a8) {
-    unsigned char info[0x10];
+    unsigned char info[0x18];
+    void *puid = NULL;
     (void)a1; (void)a2; (void)a5; (void)a6; (void)a7; (void)a8;
     memset(info, 0, sizeof(info));
+    sr4_ident_local_ids(NULL, &puid);   /* EOS_Connect_UnlinkAccountCallbackInfo.LocalUserId @0x10 */
     sr4_wr64(info, 8, a3);
-    return push_cb_a4(a4, info, 0x10);
+    sr4_wr64(info, 0x10, (uint64_t)(uintptr_t)puid);
+    return push_cb_a4(a4, info, 0x18);
 }
 
 static void *map_external_account(int type, const char *s) {

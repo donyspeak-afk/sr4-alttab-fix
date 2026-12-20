@@ -537,7 +537,28 @@ void sr4_eos_sessions_teardown(void) {
     memset(g_searches, 0, sizeof(g_searches));
     memset(g_ui_events, 0, sizeof(g_ui_events));
     memset(&g_host_seed, 0, sizeof(g_host_seed));
+    memset(&g_submit_mod, 0, sizeof(g_submit_mod));
+    memset(g_dets, 0, sizeof(g_dets));
+    g_det_next = 0;
+    g_ntf_inv_recv_reg = 0;
+    g_ntf_inv_acc_reg = 0;
+    g_ntf_join_acc_reg = 0;
+    g_ntf_inv_recv_cd = g_ntf_inv_acc_cd = g_ntf_join_acc_cd = NULL;
+    g_ntf_inv_recv_cb = g_ntf_inv_acc_cb = g_ntf_join_acc_cb = NULL;
+    g_ui_events_next = 0;
+    g_ui_event_seq = 0x55490000ULL;
 }
+
+#ifdef SR4_SELFTEST
+int sr4_eos_sessions_test_used_details(void) {
+    int i, n = 0;
+    for (i = 0; i < SR4_DET_CAP; i++) if (g_dets[i].used) n++;
+    return n;
+}
+int sr4_eos_sessions_test_notify_registered(void) {
+    return (g_ntf_inv_recv_reg || g_ntf_inv_acc_reg || g_ntf_join_acc_reg);
+}
+#endif
 
 /* ------------------------------------------------------------------ Sessions handlers */
 

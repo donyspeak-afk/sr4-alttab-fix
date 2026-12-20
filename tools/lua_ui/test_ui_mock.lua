@@ -782,6 +782,15 @@ function TESTS.lobby_invite_eos_merge()
 	ENV.call("game_lobby_button_a")
 	ENV.eq(#H.invites_native, 2, "lobby button_a invokes row on_select")
 	ENV.eq(H.invites_native[2], 0, "lobby button_a epic row index 0")
+	-- Regression: button_a on a Steam row must issue the Steam invite (Steam rows
+	-- appended by Sr4_append_steam_friend_rows carry no on_select).
+	local n_before = #H.steam_invites
+	select_row(3)                               -- "SPlay [Steam]", tag 9001
+	ENV.call("game_lobby_button_a")
+	ENV.eq(#H.steam_invites, n_before + 1, "lobby button_a on steam row issues an invite")
+	ENV.eq(H.steam_invites[#H.steam_invites], "9001", "lobby button_a steam row tag")
+	ENV.eq(last_dialog().title, "MP_INVITE_SENT_TITLE", "lobby button_a steam row sent dialog")
+	ENV.eq(last_dialog().body, "MP_INVITE_SENT_BODY|SPlay", "lobby button_a steam row body")
 end
 
 function TESTS.lobby_invite_steam_mode()
@@ -809,6 +818,13 @@ function TESTS.lobby_invite_steam_mode()
 	ENV.call("game_lobby_invite_friend")
 	ENV.eq(H.steam_invites[1], "9101", "lobby steam invite called")
 	ENV.eq(last_dialog().title, "MP_INVITE_SENT_TITLE", "lobby steam invite sent")
+	-- Steam-only mode: row 1 is a Steam row, and pressing A must issue the invite.
+	select_row(1)
+	ENV.call("game_lobby_button_a")
+	ENV.eq(#H.steam_invites, 2, "steam-only lobby button_a invokes Steam invite")
+	ENV.eq(H.steam_invites[2], "9101", "steam-only lobby button_a steam row tag")
+	ENV.eq(last_dialog().title, "MP_INVITE_SENT_TITLE", "steam-only lobby button_a sent dialog")
+	ENV.eq(last_dialog().body, "MP_INVITE_SENT_BODY|HostPal", "steam-only lobby button_a body")
 end
 
 function TESTS.lobby_invite_empty_placeholder()

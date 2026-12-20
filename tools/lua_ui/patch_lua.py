@@ -834,6 +834,42 @@ GAME_LOBBY_INVITE_FRIEND_NEW = r'''function game_lobby_invite_friend()
 	dialog_box_message("MP_INVITE_SENT_TITLE", body)
 end'''
 
+# Steam rows appended by Sr4_append_steam_friend_rows carry no on_select, and the
+# lobby list's button A only calls Data[current_index].on_select().  Route a
+# Steam-row activation to game_lobby_invite_friend() explicitly; native (Epic)
+# rows still go through their on_select.  Only this screen relies on on_select,
+# so the change stays local to game_lobby.lua.
+GAME_LOBBY_BUTTON_A_NEW = r'''function game_lobby_button_a(event, acceleration)
+	if Game_lobby_list:list_is_playing() == false then
+		local current_id = Game_lobby_list:get_id()
+		local current_index = Game_lobby_list:get_selection()
+
+		if Data[current_index] == nil then
+			return
+		end
+		
+		--Do something different on our toggle options...
+		if Data[current_index].type == TYPE_TOGGLE then
+			-- Move highlight right
+			Game_lobby_list:move_slider(1)
+			if Data[current_index].on_change ~= nil then
+				Data[current_index].on_change()
+			end
+			return
+		end
+		
+		if Data[current_index].on_select ~= nil then
+			if Data[current_index].set_back_callback ~= nil then
+				Back_callback = Data[current_index].set_back_callback
+			end
+			Data[current_index].on_select()
+		elseif Data[current_index].channel == "steam" then
+			-- Steam rows appended by Sr4_append_steam_friend_rows carry no on_select.
+			game_lobby_invite_friend()
+		end
+	end
+end'''
+
 DISPLAY_CAL_PATCHES = [
     (
         '''\t\t\tgame_main_menu_join_friend_in_progress(Join_friend_after_display);
@@ -971,6 +1007,7 @@ def patch_all(originals: dict[str, str]) -> dict[str, str]:
         s = _replace_once(s, old, new, f"game_lobby patch {i}")
     s = _replace_function(s, "game_lobby_invite_populate", GAME_LOBBY_POPULATE_NEW, "game_lobby invite_populate")
     s = _replace_function(s, "game_lobby_invite_friend", GAME_LOBBY_INVITE_FRIEND_NEW, "game_lobby invite_friend")
+    s = _replace_function(s, "game_lobby_button_a", GAME_LOBBY_BUTTON_A_NEW, "game_lobby button_a")
     out["game_lobby.lua"] = s
 
     # Every patched script carries the helper block so that each entry-point

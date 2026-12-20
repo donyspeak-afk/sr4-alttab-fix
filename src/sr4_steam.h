@@ -112,6 +112,10 @@ typedef struct Sr4SteamEvent {
 void sr4_steam_tick(void);
 void sr4_steam_poll(void);
 void sr4_steam_teardown(void);
+void sr4_steam_on_platform_create(void);
+#ifdef SR4_SELFTEST
+int sr4_steam_test_teardown_latched(void);
+#endif
 
 /* ---- thread-safe status getters ---- */
 int sr4_steam_state(void);

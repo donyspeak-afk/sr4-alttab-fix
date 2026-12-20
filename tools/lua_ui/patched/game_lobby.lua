@@ -939,6 +939,9 @@ function game_lobby_button_a(event, acceleration)
 				Back_callback = Data[current_index].set_back_callback
 			end
 			Data[current_index].on_select()
+		elseif Data[current_index].channel == "steam" then
+			-- Steam rows appended by Sr4_append_steam_friend_rows carry no on_select.
+			game_lobby_invite_friend()
 		end
 	end
 end

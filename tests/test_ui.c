@@ -3,7 +3,7 @@
  *
  * No game, no Lua runtime, no Steam: exercises the pure helpers exposed
  * under SR4_SELFTEST (chunkname matching, decimal SteamID parsing, connect
- * string parsing) and verifies that sr4_ui_install() fails safely (returns 0,
+ * string parsing, CGameID AppID mask) and verifies that sr4_ui_install() fails safely (returns 0,
  * leaves nothing installed) when the main module is not the build-locked
  * sr_hv.exe.
  */
@@ -169,6 +169,16 @@ static void test_parse_connect(void) {
     CHECK(sr4_ui_test_parse_connect(s, &got, &flag) == 0);
 }
 
+static void test_gameid_mask(void) {
+    /* CGameID low 24 bits are the AppID; compare like the bridge's playing check. */
+    const uint32_t appid = 206420u; /* 0x00032654 */
+    CHECK(sr4_ui_test_gameid_matches(0x0000000000032654ULL, appid) == 1);
+    CHECK(sr4_ui_test_gameid_matches(0xFFFFFFFF00032654ULL, appid) == 1);
+    CHECK(sr4_ui_test_gameid_matches(0x0000000000032654ULL, 12345u) == 0);
+    CHECK(sr4_ui_test_gameid_matches(0x0000000000032655ULL, appid) == 0);
+    CHECK(sr4_ui_test_gameid_matches(0, appid) == 0);
+}
+
 static void test_install_safe(void) {
     /* The test executable is not sr_hv.exe: install must fail cleanly. */
     g_sr4_backend = SR4_BACKEND_STEAM;
@@ -195,6 +205,7 @@ int main(void) {
     test_match();
     test_parse_tag();
     test_parse_connect();
+    test_gameid_mask();
     test_install_safe();
 
     printf("== test_ui: %d ok, %d failed ==\n", g_ok, g_fail);

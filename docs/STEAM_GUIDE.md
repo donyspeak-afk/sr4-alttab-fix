@@ -77,7 +77,7 @@ At startup the loader checks the SHA-256 of sr_hv.exe. On any other build (a Ste
 
 The archive contains:
 [list]
-[*][b]dinput8.dll[/b] — the fix (version 1.1.0, 465,920 bytes, SHA-256 E915456453D259A13C00DA8FE09DAE0D08AB0FF03E8F473E43DB748914046CA1)
+[*][b]dinput8.dll[/b] — the fix (version 1.1.0, 467,456 bytes, SHA-256 972F33AE4E5A8210E912C953EC512695DFEB4FBA43A4A17B1C6B91AA317F8AB6)
 [*][b]README.txt[/b] — installation, verification and uninstall notes
 [*][b]SUPPORTED_BUILD.txt[/b] — exact supported build identity and hashes
 [*][b]remove-fix.bat[/b] — optional uninstaller (drag the game folder onto it; no need to copy it into the game folder)

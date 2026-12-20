@@ -58,8 +58,8 @@ Original display.ini used during tests (3,541 bytes)
 Loader release 1.1.0
 --------------------
 DLL            : dinput8.dll (x64 proxy + loader + online shim + Lua UI layer)
-  Size         : 465,920 bytes
-  SHA-256      : E915456453D259A13C00DA8FE09DAE0D08AB0FF03E8F473E43DB748914046CA1
+  Size         : 467,456 bytes
+  SHA-256      : 972F33AE4E5A8210E912C953EC512695DFEB4FBA43A4A17B1C6B91AA317F8AB6
   Install path : <game folder>\dinput8.dll
   Optional cfg : <game folder>\sr4fix.ini ([online] mode=auto|steam|eos;
                  [patches] stability=1, loading=0, loading_async=0, diagnostics=0;
@@ -213,17 +213,18 @@ Tested 2026-12-20 (display fix 1.0.2, unchanged in 1.1.0):
 
 Verified offline 2026-12-21 (release 1.1.0; no live two-account co-op test was possible
 in this environment):
-  - all 16 src\*.c compile clean with MSVC x64 /W4 (link.cmd -> dinput8_test.dll 465,920 B;
-    build.ps1 -> dist\dinput8.dll 465,920 B SHA-256 E9154564...46CA1 + zip);
+  - all 16 src\*.c compile clean with MSVC x64 /W4 (link.cmd -> dinput8_test.dll 467,456 B;
+    build.ps1 -> dist\dinput8.dll 467,456 B SHA-256 972F33AE...F8AB6 + zip);
   - tools\verify_build.py on the installed sr_hv.exe: PASS for SHA-256/size/PE fields and
     all 19 patch sites (9 display + 4 stability + 3 loading + 3 loading_async), no range
     overlaps, no overlap with the EOS IAT (0x1400110..0x14003E8);
   - test_core.exe: RESULT: ALL OK (config/online/IAT helpers);
-  - test_shim.exe: RESULT: ALL OK (158 ok, 0 failed) — identity codec, callback queue,
-    async auth/connect, sessions/search/invites, presence, friends/userinfo, P2P, Steam layer;
-  - test_ui.exe: 90 ok, 0 failed — chunkname matching, strict SteamID decimal parsing,
+  - test_shim.exe: RESULT: ALL OK (190 ok, 0 failed) — identity codec, callback queue,
+    async auth/connect, sessions/search/invites, presence, friends/userinfo, P2P, Steam
+    layer, callback layouts + ring-tail zeroing, Shutdown/Release/Platform_Create lifecycle;
+  - test_ui.exe: 95 ok, 0 failed — chunkname matching, strict SteamID decimal parsing,
     connect-string parsing, safe install-failure path on a non-game module;
-  - tools\lua_ui\test_ui_mock.py (lupa Lua 5.1): ALL OK 21/21 scenarios, 274 checks —
+  - tools\lua_ui\test_ui_mock.py (lupa Lua 5.1): ALL OK 21/21 scenarios, 282 checks —
     top-menu Steam/Epic rows, tooltips, notices, friend list merge/sort, invite/join flows,
     lobby invite view, display_cal deferred join, pause co-op operation;
   - sim_extra_patches.py pass; 07_manifest_sim.py ALL CHECKS PASSED; embedded Lua data

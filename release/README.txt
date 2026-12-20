@@ -117,8 +117,8 @@ INSTALLATION
    contains sr_hv.exe). In Steam: Library -> right-click Saints Row IV ->
    Manage -> Browse local files.
    The folder should contain:
-     dinput8.dll        (fix 1.1.0, 465,920 bytes, SHA-256
-                         E915456453D259A13C00DA8FE09DAE0D08AB0FF03E8F473E43DB748914046CA1)
+     dinput8.dll        (fix 1.1.0, 467,456 bytes, SHA-256
+                         972F33AE4E5A8210E912C953EC512695DFEB4FBA43A4A17B1C6B91AA317F8AB6)
      sr4fix.ini         (optional configuration; see above)
      sr4_display_fix.log / sr4_fix.log  (created/appended when the game starts)
 3. Start the game through Steam (or through Epic on an Epic install). Open
@@ -149,8 +149,8 @@ Nothing else is changed.
 VERIFICATION STATUS / NOTES / LIMITATIONS
 -----------------------------------------
 - 1.1.0 is verified offline only: clean /W4 build, 19/19 patch sites verified by
-  tools/verify_build.py, unit tests (test_core, test_shim 158/158, test_ui 90/90),
-  Lua 5.1 mock UI suite (21/21 scenarios, 274 checks), patch simulations.
+  tools/verify_build.py, unit tests (test_core, test_shim 190/190, test_ui 95/95),
+  Lua 5.1 mock UI suite (21/21 scenarios, 282 checks), patch simulations.
 - Live two-account co-op testing (Steam<->Steam, Epic<->Epic, Steam mode=eos <->
   Epic crossplay, overlays Shift+Tab / Shift+F3, invites/joins, mission loading and
   disconnect behaviour) has NOT been performed in this environment and is still

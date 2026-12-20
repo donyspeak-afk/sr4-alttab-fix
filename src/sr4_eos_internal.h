@@ -64,6 +64,9 @@ enum {
     SR4_P_FRIENDS_QUERY
 };
 int sr4_pending_add(int kind, void *client_data, void *cb);
+#ifdef SR4_SELFTEST
+int sr4_cb_test_head_size(void);
+#endif
 
 /* ---- module hooks ---- */
 void sr4_eos_core_service(uint32_t now);
@@ -76,6 +79,10 @@ void sr4_eos_p2p_on_steam_event(const Sr4SteamEvent *ev);
 void sr4_eos_sessions_teardown(void);
 void sr4_eos_social_teardown(void);
 void sr4_eos_p2p_teardown(void);
+#ifdef SR4_SELFTEST
+int sr4_eos_sessions_test_used_details(void);
+int sr4_eos_sessions_test_notify_registered(void);
+#endif
 
 /* ---- generic option readers ---- */
 static __inline uint32_t sr4_rd32(const void *base, size_t off) {
