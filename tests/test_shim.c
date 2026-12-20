@@ -20,6 +20,12 @@
  *   7. DesktopCrossplayStatus reports rc 0 + status 0 (cross-play dialog skipped).
  *   8. Session modification / update callback queuing, invalid-handle errors.
  *   9. Social: QueryFriends completion, self CopyUserInfo fallback, opaque name.
+ *  10. Auth/Connect with Steam READY: logged-in account, token struct, pending
+ *      completions layouts (Auth_Login/Connect_Login/CreateUser), external
+ *      account mapping (sync + async array), ClientData preserved.
+ *  11. Presence: CopyPresence SDK 1.15 layout + joinable record, DeleteData
+ *      clears records; Friends_* zero snapshot + GetStatus.
+ *  12. Session search: create/set parameter/count/copy errors/release, async Find.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -72,6 +78,7 @@ static void rec_reset(void) { g_ev_n = 0; memset(g_ev_rc, 0, sizeof(g_ev_rc)); m
 
 static const uint64_t SID_A = 76561198000000001ULL;
 static const uint64_t SID_B = 76561198000000002ULL;
+static const uint64_t SID_C = 76561198000000003ULL; /* never a friend or P2P peer */
 
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -464,7 +471,196 @@ int main(void) {
         CHECK(sh_EOS_UserInfo_CopyUserInfo(0, (sr4_u64)(uintptr_t)uopts, (sr4_u64)(uintptr_t)&ui, 0,0,0,0,0) == 14 && ui == NULL, "CopyUserInfo unknown friend -> 14");
     }
 
-    /* ================= 10. closed queue ================= */
+    /* ================= 10. auth / connect basics (Steam READY with SID_A) ================= */
+    {
+        void *lu = sr4_ident_local_epic();
+        void *lp = sr4_ident_local_puid();
+        unsigned char opts[0x40];
+        void *tok = (void *)(uintptr_t)1;
+        char sidstr[32];
+        const char *ids[2];
+        uint64_t npuid = (uint64_t)(uintptr_t)sr4_ident_from_steamid(SID_A, SR4_ID_PUID);
+        uint64_t arrp;
+
+        snprintf(sidstr, sizeof(sidstr), "%llu", (unsigned long long)SID_A);
+        CHECK(sh_EOS_Auth_GetLoggedInAccountsCount(0, 0,0,0,0,0,0,0) == 1, "Auth logged-in count 1 when READY");
+        CHECK(sh_EOS_Auth_GetLoggedInAccountByIndex(0, 0, 0,0,0,0,0,0) == (sr4_u64)(uintptr_t)lu, "Auth account[0] = local EpicId");
+        CHECK(sh_EOS_Auth_GetLoggedInAccountByIndex(0, 1, 0,0,0,0,0,0) == 0, "Auth account[1] = 0");
+
+        /* CopyUserAuthToken: opts{Api=1, LocalUserId@8}; out ptr in a4. Never log the token. */
+        memset(opts, 0, sizeof(opts));
+        put32(opts, 0, 1);
+        put64(opts, 8, (uint64_t)(uintptr_t)lu);
+        CHECK(sh_EOS_Auth_CopyUserAuthToken(0, (sr4_u64)(uintptr_t)opts, 0, (sr4_u64)(uintptr_t)&tok, 0,0,0,0) == 0 && tok != NULL, "CopyUserAuthToken rc 0 + token");
+        CHECK(tok && get64(tok, 0x20) != 0 && strncmp((const char *)(uintptr_t)get64(tok, 0x20), "steam-ticket-", 13) == 0, "Token.Token @+0x20 is steam-ticket string");
+        tok = (void *)(uintptr_t)1;
+        put64(opts, 8, 0);
+        CHECK(sh_EOS_Auth_CopyUserAuthToken(0, (sr4_u64)(uintptr_t)opts, 0, (sr4_u64)(uintptr_t)&tok, 0,0,0,0) == 14 && tok == NULL, "CopyUserAuthToken invalid local -> 14, out NULL");
+
+        /* Auth_Login: pending until core service, then completion {rc, cd, LocalUserId@0x10, ContinuanceToken@0x20, AccountId@0x30} */
+        rec_reset();
+        memset(opts, 0, sizeof(opts));
+        put32(opts, 0, 2);
+        CHECK(sh_EOS_Auth_Login(0, (sr4_u64)(uintptr_t)opts, 0x55, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0 && g_ev_n == 0, "Auth_Login accepted, not inline");
+        sr4_eos_core_service((uint32_t)GetTickCount());
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 0 && g_ev_cd[0] == 0x55ULL, "Auth_Login completed rc 0 by core service");
+        CHECK(get64(g_ev_info[0], 0x10) == (uint64_t)(uintptr_t)lu && get64(g_ev_info[0], 0x30) == (uint64_t)(uintptr_t)lu, "Auth_Login LocalUserId@0x10 + AccountId@0x30 = local EpicId");
+
+        /* Connect_Login completion: PUID@0x10, ContinuanceToken@0x18 = 0 */
+        rec_reset();
+        CHECK(sh_EOS_Connect_Login(0, (sr4_u64)(uintptr_t)opts, 0x66, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0 && g_ev_n == 0, "Connect_Login accepted, not inline");
+        sr4_eos_core_service((uint32_t)GetTickCount());
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 0 && g_ev_cd[0] == 0x66ULL, "Connect_Login completed rc 0");
+        CHECK(get64(g_ev_info[0], 0x10) == (uint64_t)(uintptr_t)lp && get64(g_ev_info[0], 0x18) == 0, "Connect_Login PUID@0x10 = local PUID, token@0x18 = 0");
+
+        /* Connect_CreateUser completion: PUID@0x10 (size 0x18) */
+        rec_reset();
+        CHECK(sh_EOS_Connect_CreateUser(0, (sr4_u64)(uintptr_t)opts, 0x67, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0, "Connect_CreateUser accepted");
+        sr4_eos_core_service((uint32_t)GetTickCount());
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 0 && g_ev_cd[0] == 0x67ULL && get64(g_ev_info[0], 0x10) == (uint64_t)(uintptr_t)lp, "Connect_CreateUser cb rc 0 + PUID@0x10");
+
+        /* Sync external account mapping: type 1 decimal SteamID64 -> derived PUID */
+        memset(opts, 0, sizeof(opts));
+        put32(opts, 0, 1);
+        put64(opts, 8, (uint64_t)(uintptr_t)lp);
+        put32(opts, 0x10, 1);
+        put64(opts, 0x18, (uint64_t)(uintptr_t)sidstr);
+        CHECK(sh_EOS_Connect_GetExternalAccountMapping(0, (sr4_u64)(uintptr_t)opts, 0,0,0,0,0,0) == npuid, "GetExternalAccountMapping type 1 -> derived PUID");
+        put64(opts, 0x18, (uint64_t)(uintptr_t)"not-a-steamid");
+        CHECK(sh_EOS_Connect_GetExternalAccountMapping(0, (sr4_u64)(uintptr_t)opts, 0,0,0,0,0,0) == 0, "GetExternalAccountMapping bad string -> 0");
+        put32(opts, 0x10, 0);
+        put64(opts, 0x18, (uint64_t)(uintptr_t)sr4_ident_str(sr4_ident_from_steamid(SID_A, SR4_ID_EPIC)));
+        CHECK(sh_EOS_Connect_GetExternalAccountMapping(0, (sr4_u64)(uintptr_t)opts, 0,0,0,0,0,0) == npuid, "GetExternalAccountMapping type 0 derived EpicId -> PUID");
+
+        /* Async QueryExternalAccountMappings: results array ptr @0x10, count @0x18, queued */
+        rec_reset();
+        ids[0] = sidstr;
+        ids[1] = "garbage";
+        memset(opts, 0, sizeof(opts));
+        put32(opts, 0, 1);
+        put64(opts, 8, (uint64_t)(uintptr_t)lp);
+        put32(opts, 0x10, 1);
+        put64(opts, 0x18, (uint64_t)(uintptr_t)ids);
+        put32(opts, 0x20, 2);
+        CHECK(sh_EOS_Connect_QueryExternalAccountMappings(0, (sr4_u64)(uintptr_t)opts, 0x88, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0 && g_ev_n == 0, "QueryExternalAccountMappings accepted, queued");
+        sr4_cb_drain();
+        arrp = get64(g_ev_info[0], 0x10);
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 0 && g_ev_cd[0] == 0x88ULL, "QueryExternalAccountMappings cb rc 0");
+        CHECK(get32(g_ev_info[0], 0x18) == 2 && arrp != 0 && get64((const void *)(uintptr_t)arrp, 0) == npuid && get64((const void *)(uintptr_t)arrp, 8) == 0, "QueryExternalAccountMappings array: [derived PUID, NULL]");
+    }
+
+    /* ================= 11. presence / friends empty snapshot ================= */
+    {
+        void *lu = sr4_ident_local_epic();
+        void *other = sr4_ident_from_steamid(SID_C, SR4_ID_EPIC);
+        unsigned char opts[0x28], qopts[0x10];
+        void *info = NULL;
+        const unsigned char *rec;
+
+        memset(qopts, 0, sizeof(qopts));
+        put32(qopts, 0, 1);
+        put64(qopts, 8, (uint64_t)(uintptr_t)lu);
+        CHECK(sh_EOS_Friends_GetFriendsCount(0, (sr4_u64)(uintptr_t)qopts, 0,0,0,0,0,0) == 0, "Friends_GetFriendsCount empty snapshot = 0");
+        put64(qopts, 0x10, 0);
+        CHECK(sh_EOS_Friends_GetFriendAtIndex(0, (sr4_u64)(uintptr_t)qopts, 0,0,0,0,0,0) == 0, "Friends_GetFriendAtIndex(0) with no friends = 0");
+        put64(qopts, 0x10, 0);
+        memset(opts, 0, sizeof(opts));
+        put32(opts, 0, 1);
+        put64(opts, 8, (uint64_t)(uintptr_t)lu);
+        put64(opts, 0x10, (uint64_t)(uintptr_t)other);
+        CHECK(sh_EOS_Friends_GetStatus(0, (sr4_u64)(uintptr_t)opts, 0,0,0,0,0,0) == 0, "Friends_GetStatus non-friend = 0");
+
+        /* Self presence: joinable=1 was applied in section 6 */
+        memset(opts, 0, sizeof(opts));
+        put32(opts, 0, 3);
+        put64(opts, 8, (uint64_t)(uintptr_t)lu);
+        put64(opts, 0x10, (uint64_t)(uintptr_t)lu);
+        CHECK(sh_EOS_Presence_HasPresence(0, (sr4_u64)(uintptr_t)opts, 0,0,0,0,0,0) == 1, "HasPresence self = 1");
+        CHECK(sh_EOS_Presence_CopyPresence(0, (sr4_u64)(uintptr_t)opts, (sr4_u64)(uintptr_t)&info, 0,0,0,0,0) == 0 && info != NULL, "CopyPresence self rc 0 + info");
+        if (info) {
+            CHECK(get32(info, 4) != 0, "Presence Status@4 nonzero");
+            CHECK(get64(info, 8) == (uint64_t)(uintptr_t)lu, "Presence UserId@8 = target EpicId");
+            CHECK(get64(info, 0x10) != 0 && strcmp((const char *)(uintptr_t)get64(info, 0x10), SR4_EOS_PRODUCT_ID) == 0, "Presence ProductId@0x10 = SR4 product id");
+            CHECK(get32(info, 0x30) == 1 && get64(info, 0x38) != 0, "Presence RecordsCount@0x30 = 1 + records ptr@0x38");
+            rec = (const unsigned char *)(uintptr_t)get64(info, 0x38);
+            CHECK(rec && get64(rec, 8) != 0 && strcmp((const char *)(uintptr_t)get64(rec, 8), "joinable") == 0 &&
+                  get64(rec, 0x10) != 0 && strcmp((const char *)(uintptr_t)get64(rec, 0x10), "1") == 0, "Presence record {key@8=joinable, value@0x10=1}");
+        }
+        put64(opts, 0x10, (uint64_t)(uintptr_t)other);
+        CHECK(sh_EOS_Presence_HasPresence(0, (sr4_u64)(uintptr_t)opts, 0,0,0,0,0,0) == 0, "HasPresence non-friend = 0");
+        info = (void *)(uintptr_t)1;
+        CHECK(sh_EOS_Presence_CopyPresence(0, (sr4_u64)(uintptr_t)opts, (sr4_u64)(uintptr_t)&info, 0,0,0,0,0) == 14 && info == NULL, "CopyPresence non-friend -> 14, out NULL");
+
+        /* Clear self joinable via DeleteData (record stride 0x10: key@8) */
+        {
+            unsigned char delrec[0x10], dopts[0x10], setpres[0x18];
+            void *mod = NULL;
+            memset(opts, 0, sizeof(opts));
+            put32(opts, 0, 1);
+            put64(opts, 8, (uint64_t)(uintptr_t)lu);
+            CHECK(sh_EOS_Presence_CreatePresenceModification(0, (sr4_u64)(uintptr_t)opts, (sr4_u64)(uintptr_t)&mod, 0,0,0,0,0) == 0 && mod != NULL, "CreatePresenceModification rc 0");
+            memset(delrec, 0, sizeof(delrec));
+            put32(delrec, 0, 1);
+            put64(delrec, 8, (uint64_t)(uintptr_t)"joinable");
+            memset(dopts, 0, sizeof(dopts));
+            put32(dopts, 0, 1);
+            put32(dopts, 4, 1);
+            put64(dopts, 8, (uint64_t)(uintptr_t)delrec);
+            CHECK(sh_EOS_PresenceModification_DeleteData((sr4_u64)(uintptr_t)mod, (sr4_u64)(uintptr_t)dopts, 0,0,0,0,0,0) == 0, "DeleteData joinable rc 0");
+            rec_reset();
+            memset(setpres, 0, sizeof(setpres));
+            put32(setpres, 0, 1);
+            put64(setpres, 8, (uint64_t)(uintptr_t)lu);
+            put64(setpres, 0x10, (uint64_t)(uintptr_t)mod);
+            CHECK(sh_EOS_Presence_SetPresence(0, (sr4_u64)(uintptr_t)setpres, 0x99, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0, "SetPresence (clear joinable) accepted");
+            sr4_cb_drain();
+            CHECK(g_ev_n == 1 && g_ev_rc[0] == 0 && get64(g_ev_info[0], 0x10) == (uint64_t)(uintptr_t)lu, "SetPresence cb rc 0 + LocalUserId@0x10");
+            put64(opts, 0x10, (uint64_t)(uintptr_t)lu);
+            info = NULL;
+            CHECK(sh_EOS_Presence_CopyPresence(0, (sr4_u64)(uintptr_t)opts, (sr4_u64)(uintptr_t)&info, 0,0,0,0,0) == 0 && info && get32(info, 0x30) == 0 && get64(info, 0x38) == 0, "Presence after DeleteData: 0 records, NULL records ptr");
+            CHECK(sh_EOS_PresenceModification_DeleteData(0, (sr4_u64)(uintptr_t)dopts, 0,0,0,0,0,0) == 14, "DeleteData invalid modification -> 14");
+        }
+    }
+
+    /* ================= 12. session search basics ================= */
+    {
+        unsigned char opts[0x18], popts[0x18], aopts[0x10], attr[0x20];
+        void *search = NULL, *det = (void *)(uintptr_t)1;
+        uint32_t cnt = 0xFFFFFFFFu;
+        memset(opts, 0, sizeof(opts));
+        put32(opts, 0, 1);
+        put32(opts, 8, 0x14);
+        CHECK(sh_EOS_Sessions_CreateSessionSearch(0, (sr4_u64)(uintptr_t)opts, (sr4_u64)(uintptr_t)&search, 0,0,0,0,0) == 0 && search != NULL, "CreateSessionSearch rc 0 + handle");
+        CHECK(sh_EOS_Sessions_CreateSessionSearch(0, (sr4_u64)(uintptr_t)opts, 0, 0,0,0,0,0) == 14, "CreateSessionSearch NULL out -> 14");
+        memset(attr, 0, sizeof(attr));
+        put64(attr, 8, (uint64_t)(uintptr_t)"GAME_MODE");
+        put64(attr, 0x10, (uint64_t)(uintptr_t)"CAMPAIGN");
+        put32(attr, 0x18, 3);
+        memset(aopts, 0, sizeof(aopts));
+        put32(aopts, 0, 1);
+        put64(aopts, 8, (uint64_t)(uintptr_t)attr);
+        memset(popts, 0, sizeof(popts));
+        put32(popts, 0, 1);
+        put64(popts, 8, (uint64_t)(uintptr_t)attr);
+        put32(popts, 0x10, 0);
+        CHECK(sh_EOS_SessionSearch_SetParameter((sr4_u64)(uintptr_t)search, (sr4_u64)(uintptr_t)popts, 0,0,0,0,0,0) == 0, "SessionSearch_SetParameter rc 0");
+        CHECK(sh_EOS_SessionSearch_SetParameter(0, (sr4_u64)(uintptr_t)popts, 0,0,0,0,0,0) == 14, "SetParameter invalid search -> 14");
+        CHECK(sh_EOS_SessionSearch_GetSearchResultCount((sr4_u64)(uintptr_t)search, 0, (sr4_u64)(uintptr_t)&cnt, 0,0,0,0,0) == 0 && cnt == 0, "GetSearchResultCount empty = 0");
+        memset(opts, 0, sizeof(opts));
+        put32(opts, 0, 1);
+        put32(opts, 4, 0);
+        CHECK(sh_EOS_SessionSearch_CopySearchResultByIndex((sr4_u64)(uintptr_t)search, (sr4_u64)(uintptr_t)opts, (sr4_u64)(uintptr_t)&det, 0,0,0,0,0) == 14 && det == NULL, "CopySearchResultByIndex(0) empty -> 14, out NULL");
+        /* Find with valid search: queued op (no Steam tick here), completion is NOT queued inline */
+        rec_reset();
+        CHECK(sh_EOS_SessionSearch_Find((sr4_u64)(uintptr_t)search, 0, 0xAA, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0 && g_ev_n == 0, "SessionSearch_Find accepted, completion async");
+        CHECK(sh_EOS_SessionSearch_Release((sr4_u64)(uintptr_t)search, 0,0,0,0,0,0,0) == 0, "SessionSearch_Release rc 0");
+        CHECK(sh_EOS_SessionSearch_GetSearchResultCount((sr4_u64)(uintptr_t)search, 0, (sr4_u64)(uintptr_t)&cnt, 0,0,0,0,0) == 14, "released search rejected -> 14");
+    }
+
+    /* ================= 13. closed queue ================= */
     {
         unsigned char b[0x10];
         memset(b, 0, sizeof(b));
