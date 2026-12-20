@@ -1,0 +1,141 @@
+# Updating the Fix for a New Game Build
+
+The loader is locked to one exact `sr_hv.exe`. After a Steam update that replaces the executable, the existing DLL is **safe but inactive**: it logs `build check: UNSUPPORTED game build ...`, applies no patches, starts no hot-plug thread, and the game runs normally. This guide explains how to port the fix to the new executable and publish an updated release.
+
+Read [`REPORT.md`](REPORT.md) first for the full explanation of the game's display, windowing and hot-plug code.
+
+## 0. Quick checklist
+
+1. Confirm which file changed and record its identity (hash, size, PE timestamp).
+2. Run `tools/verify_build.py` to see which of the 9 patch signatures still match.
+3. Re-locate changed patch sites and hot-plug globals in the new `sr_hv.exe` with a disassembler.
+4. Update `src/sr4_display_fix.c` (signatures, patch table, RVAs/globals, `SR4_SUPPORTED_SHA256`, `SR4_BUILD_LABEL`, version).
+5. Update `tools/verify_build.py` (expected fingerprint and `PATCHES`), `SUPPORTED_BUILD.txt`, docs and changelog.
+6. Rebuild with `build.ps1`, verify the mismatch (disabled) path with a deliberately wrong hash, then verify all game scenarios on the real build.
+7. Commit, tag, create a GitHub release with the new `SR4_AltTab_Fix.zip`, update Nexus if applicable.
+
+## 1. Identify the new build
+
+1. Check `steamapps\appmanifest_206420.acf` (`buildid`, `TargetBuildID`, `LastUpdated`, depot manifest IDs) and `sr_hv.exe` properties.
+2. Record the new `sr_hv.exe`:
+
+```powershell
+$exe = "D:\Program Files\Steam\steamapps\common\Saints Row IV\sr_hv.exe"
+Get-Item $exe | Select-Object Length, LastWriteTime, @{n='Version';e={$_.VersionInfo.FileVersion}}
+Get-FileHash $exe -Algorithm SHA256
+```
+
+3. Run the verifier:
+
+```powershell
+python tools\verify_build.py "$exe"
+```
+
+It reports the actual SHA-256/size/PE fields and, for each of the 9 patches, whether the byte pattern still occurs exactly once and whether the original bytes are still at the patch offset. Typical outcomes:
+
+- All 9 patches still match, only the file hash/PE metadata changed (for example a minor repack): only the fingerprint constants need updating — but still run the full runtime test matrix.
+- Some patterns no longer match or match multiple times: follow sections 2–4 for each one.
+- `.text` layout changed: the hot-plug globals and renderer offsets in `src/sr4_display_fix.c` must also be re-derived (section 5), even if the 9 patches still match.
+
+Keep a copy/backup (or use Steam's depot options) of the old `sr_hv.exe` while working so you can compare old vs new binaries.
+
+## 2. Tools
+
+- Disassembler/decompiler: Ghidra (free), IDA Free, Binary Ninja, or x64dbg for live debugging. Load `sr_hv.exe` as x64, ImageBase `0x140000000`.
+- RVA = address shown by the disassembler minus ImageBase (e.g. `0x140E4F871` → RVA `0xE4F871`). All addresses in the source and docs are RVAs.
+- Python 3 (standard library) for `tools/verify_build.py` and `tools/probe_sr4.py`; `ctypes` in the probe reads process memory given the module base and RVA.
+- Pattern helper (quick iteration): you can copy the `PE`/search logic from `tools/verify_build.py` or write a small script that searches `.text` raw bytes for a hex pattern and prints every hit's RVA (RVA = `.text` VirtualAddress + offset). Remember the loader's `apply_one` also verifies the original bytes at `patch_offset`.
+
+## 3. Re-locating the 9 patches
+
+Each patch in the source has an entry in `g_patches` (array name, byte pattern `P_*`, `patch_offset`, original bytes, replacement bytes, replacement length). The table below gives the semantic target and how to find it in a new binary. The RVAs are from build 10919019 and will shift.
+
+| # | What it is | Current RVA / pattern | How to find it in a new build |
+|---|---|---|---|
+| 1 | `IDXGISwapChain::SetFullscreenState(TRUE, output)` in initial D3D11/swapchain init | `0xE4F871`; `8b d3 48 8b 01 ff 50 50 48 8b 8d 10 01 00 00 48 8b 01 ff 50 10` | Find the function that calls `CreateDXGIFactory` and `D3D11CreateDevice` (xrefs to those IAT entries; current `0xE4F1A0`). Locate `IDXGISwapChain` creation with `Windowed=1`, then the `call qword ptr [reg+0x50]` (`SetFullscreenState`, vtable slot 0x50) guarded by the Fullscreen byte from config (`params+0x11`). Pattern includes the preceding `mov edx,r8d/... mov rcx,[rcx]; call [rax+0x50]` and following `mov rcx,[rbp+0x110]; mov rax,[rcx]; call [rax+0x10]` (GetBuffer). Patch the 3-byte call (`ff 50 50`) to NOPs. |
+| 2 | Same call when swapchain resources are recreated on display-mode switch | `0xE4E890`; `48 8b 8f 18 01 00 00 ba 01 00 00 00 4c 8b 44 24 30 48 8b 01 ff 50 50` | Find the swapchain-resize/recreate function (current `0xE4E700`, called from display-manager apply `0xE4E2F0` via `0xE4FA80`). It calls `SetFullscreenState(TRUE, output)` near the end (`mov rcx,[rdi+0x118]; mov edx,1; mov r8,[rsp+0x30]; mov rax,[rcx]; call [rax+0x50]`). Patch the call. |
+| 3 | Fullscreen window initial exstyle (`mov r13d, 8`) | `0xC2B8B2`; `8b 7d b4 41 bd 08 00 00 00 e9` | Find the window-creation function (class string `"SRE4"`, calls `CreateWindowExW`; current `0xC2B760`). In the fullscreen branch the exstyle immediate 8 is loaded into a register for `WS_EX_TOPMOST`. Change `08` → `00`. |
+| 4 | Post-create `or eax, 8` adding `WS_EX_TOPMOST` | `0xC2B9D7`; `ba ec ff ff ff 83 c8 08 44 8b c0` | Same function after `CreateWindowExW`/`GetWindowLong`; the `or eax,8` feeding `SetWindowLongPtr(GWL_EXSTYLE)`. Change `08` → `00`. |
+| 5 | `SetWindowPos` z-order argument `HWND_TOPMOST (-1)` → `HWND_TOP (0)` | `0xC2BA03`; `89 44 24 20 48 8d 50 ff ff 15` | Same function: `lea rdx,[rax-1]` immediately before the `SetWindowPos` IAT call. The `ff` displacement byte turns `lea rdx,[rax-1]` into `lea rdx,[rax]` (rax=0 = `HWND_TOP`). |
+| 6 | Runtime display apply `or eax, 8` adding `WS_EX_TOPMOST` | `0xA0EBF3`; `41 8d 54 24 ec 49 8b cd 83 c8 08 44 8b c0` | Find the runtime display-mode apply function (current `0xA0EB40`; called from the queued display-change handler `0xA0EA70`, and calls the renderer vtable `+0x170`/`+0x178`). In the fullscreen branch (`modeStruct+4 == 1`) it ORs 8 into the exstyle. Change `08` → `00`. |
+| 7 | Runtime display apply `SetWindowPos` z-order `HWND_TOPMOST` → `HWND_TOP` | `0xA0EC09`; `c7 44 24 30 21 00 00 00 49 8d 54 24 ff 44 89 64 24 28` | Same function: `lea rdx,[r12-1]` before `SetWindowPos` (r12=0). Change `ff` → `00`. |
+| 8 | Focus-loss `WM_ACTIVATE`/`WM_ACTIVATEAPP` handler queues windowed+minimize while fullscreen | `0xA11FA2`; `75 14 e8 07 e4 ff ff 3c 01 75 0b 88 05` | Find the window message callback (current `0xA11E90`; handles `WM_SIZE`/`WM_ACTIVATE`/`WM_ACTIVATEAPP`/`WM_SYSKEYUP`/`WM_SYSCOMMAND`). On deactivation, it checks the pending-change byte, calls the renderer fullscreen getter (`0xA103B0`), sets byte `0x67F0A6F` to 1 and calls the toggle (`0xA13BB0`) to queue windowed mode. The `jne` over that block (`75 xx`) must become an unconditional short jump (`eb xx`) with the same displacement. Update both `P_NO_WINDOWED_ON_DEACT` and `O_7514`/`R_EB14` if the displacement changes. |
+| 9 | Startup `GetFullscreenState` consistency fallback calling the fullscreen toggle | `0xA128ED`; `84 c0 75 05 e8 ae 11 00 00 48 8b 5c 24 30` | Find renderer init (current `0xA12680`, called after copying display params to `0x1913020`). At the end it checks `Fullscreen == 1`, calls `IDXGISwapChain::GetFullscreenState` via the renderer object, and if false calls the toggle (`0xA13AA0`). Replace the 5-byte `call rel32` with five NOPs. Update `O_CALL_A13AA0` if the relative call bytes change (they depend on the call's position and target, so they almost certainly will). |
+
+Important details when adapting patterns:
+
+- Patterns must be **unique** in the mapped `.text` section of the new EXE. Extend the pattern with surrounding bytes (10–30 bytes is typical) until it matches exactly once.
+- `patch_offset` is the offset of the byte(s) to change inside the pattern; the bytes at that offset must equal the `O_*` original bytes or the patch is refused.
+- For patches 1, 2, 6, 7 the original bytes are `ff 50 50` / `08` / `ff`; `g_patches` entries 5 and 7 use `O_FF5050` as the expected-original array with patch length 1, so only the first byte (`ff`) is compared — keep that in mind if you edit the table.
+- If a call is longer/shorter or the compiler uses another register, adapt the replacement bytes accordingly; the goal is: skip `SetFullscreenState(TRUE)` calls, clear topmost bits, use `HWND_TOP`, skip the focus-loss queue, skip the startup fallback.
+- Update the RVA numbers in comments, log descriptions, `tools/verify_build.py`, `SUPPORTED_BUILD.txt` and this report.
+
+## 4. Updating the fingerprint and build lock
+
+In `src/sr4_display_fix.c`:
+
+```c
+#define SR4FIX_VERSION "1.0.3"   /* bump for a new game build */
+#define SR4_SUPPORTED_SHA256 "<lowercase sha256 of the new sr_hv.exe>"
+#define SR4_BUILD_LABEL "Saints Row IV Steam app 206420 build <new buildid>, sr_hv.exe <new version> (<size> B, PE <date>)"
+```
+
+`SR4_SUPPORTED_SHA256` must be lowercase hex (the loader compares with `lstrcmpiA`, but keep it consistent with `tools/verify_build.py`).
+
+In `tools/verify_build.py`:
+
+- update `EXPECTED_SHA256`, `EXPECTED_SIZE`, `EXPECTED_TIMESTAMP`, `EXPECTED_IMAGE_BASE`, `EXPECTED_SIZE_OF_IMAGE`, `SUPPORTED_LABEL`;
+- update the `PATCHES` table (name, full pattern hex, patch offset, original bytes, replacement bytes) to mirror `g_patches`.
+
+In `SUPPORTED_BUILD.txt`, `README.md`, `release/README.txt`, `CHANGELOG.md` and `docs/REPORT.md`: update the build identity, supported hash, loader version/DLL size/hash, test results, and any changed RVAs. Add a changelog entry.
+
+## 5. Re-deriving hot-plug globals and offsets (only if the binary layout changed)
+
+The hot-plug/placement thread is not signature based. It reads/writes game globals by RVA and reads renderer fields by fixed offsets. All of them are literal numbers in `src/sr4_display_fix.c`; search for them and verify each on the new binary:
+
+| Constant / field | Value in build 10919019 | Where to find it |
+|---|---|---|
+| Renderer/display-manager object pointer | `0x1B6FB50` | Global pointer used by renderer vtable calls (`mov rcx,[0x1B6FB50]; mov rax,[rcx]; call [rax+...]`) in display apply `0xA0EB40`, startup init `0xA12680`, display getters `0xA103B0`, etc. |
+| Renderer display index | `renderer+0xF0` | Set from `DisplayIndex` in D3D init; checked in display getters and display-manager apply. |
+| Renderer mode index | `renderer+0xF4` | Index into the selected output's mode list. |
+| Renderer current mode struct | `renderer+0xF8` (16 bytes: width, height, refresh num, refresh den) | Copied into the pending mode struct before display changes. |
+| Renderer fullscreen byte | `renderer+0xFC` | Read by `0xA103B0`; set from `Fullscreen`. |
+| Display count / table pointer / entry array | `0x7A69764` / `0x7A69768` / `0x7A69770` | Written in D3D init `0xE4F1A0` after enumerating DXGI outputs; read by the display-menu callbacks (`0xA10620` returns count from `[0x7A69764]`). |
+| MSAA array | `0x7A697F0` (4 dwords `{1,2,4,8}`) | Pointed to by each entry's `+0x08`. |
+| Mode descriptors | `0x7A698F0` | Pointed to by each entry's `+0x18`; 16-byte `DXGI_MODE_DESC`-like records copied from the DXGI mode list (count at entry `+0x10`). Total capacity 1000 modes / 4 displays (`HP_MAX_*`). |
+| Pending display index / mode index | `0x19131F0` / `0x19131EC` | Written by the toggle/queue function (`0xA13AA0`/`0xA13BB0`) and read by the frame-loop apply path (`0xA0EA70` → `0xA0EB40`). |
+| Pending mode struct | `0x67F0A88` (16 bytes, byte `+4` = fullscreen) | Filled by the toggle function; copied into the renderer on apply. |
+| Pending display-change flag | `0x67F0A6D` | Checked by focus-loss handler (`0xA11FA2`) and startup check (`0xA128CB`) to avoid overriding a pending change; set to 1 to request apply. |
+| Pending-change companion byte | `0x67F0A6E` | Cleared alongside setting `0x67F0A6D = 1` (matches what the toggle/queue function does). |
+
+Suggested approach: locate the functions listed in [`REPORT.md`](../docs/REPORT.md) section 6 via their signatures/strings, then trace their global operands. Cross-check the table/entry/mode layout by watching memory in x64dbg after the main menu loads (2 monitors → count=2, entries pointing into `0x7A698F0`). Verify renderer offsets by changing `DisplayIndex`/resolution in game and observing `renderer+0xF0/+0xF4/+0xF8/+0xFC`. If MSAA levels, entry size, mode descriptor layout or capacities changed, adapt `hp_rebuild_tables`/`apply_pending` in the source.
+
+## 6. Build and test
+
+1. Build: `powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1` (uses `dist\`, packs `dist\SR4_AltTab_Fix.zip`). Check the printed DLL and ZIP SHA-256.
+2. Verify patterns: `python tools\verify_build.py "<new sr_hv.exe>"` → all `PASS` and `RESULT: OK`.
+3. **Mismatch test (important):** make a temporary copy of the DLL with one character of `SR4_SUPPORTED_SHA256` changed in the binary (or temporarily compile with a wrong hash), install it in the game folder, start the game. Expected: `build check: UNSUPPORTED game build ...`, `loader disabled ...`, no patches, game opens its normal (unpatched) fullscreen. Stop the game. This proves a future game update will be left alone.
+4. Install the real new DLL in the game folder and start the game through Steam. Check `sr4_display_fix.log`:
+   - `build check: OK (...)`; `patches applied: 9/9`; `hotplug monitor thread: started`.
+5. Run the runtime test matrix (use `tools\probe_sr4.py` and the game's Display menu):
+   - startup on primary with `Fullscreen=true`: window `0,0..W×H`, style `0x94000000`, exstyle 0, no `D3DProxyWindow`, display mode unchanged;
+   - Alt+Tab/focus switch: foreground leaves and returns, game window rect/style/exstyle unchanged, not minimized, no flicker;
+   - Alt+Enter: borderless fullscreen ↔ bordered windowed, and back;
+   - mouse/DPI input in menu works;
+   - multi-monitor: `DisplayIndex=1` starts on secondary at its origin; `DisplaySwitch /internal` (or physically unplug) → fallback to primary, `display.ini` updated, log lines, `MONITOR` row gone; `DisplaySwitch /extend` → display table refreshed, game stays on primary, `MONITOR` row returns; optionally restart with `DisplayIndex=1` again;
+   - restore the original `display.ini` (byte-compare its SHA-256) and leave both monitors in the normal extended state; stop the game.
+6. Update `SUPPORTED_BUILD.txt` (new build identity, test environment/date, loader hash, new RVA table), `README.md`, `release/README.txt`, `docs/REPORT.md`, `CHANGELOG.md`, `docs/NEXUS.md` (mod version, supported version, changelog).
+
+## 7. Publish
+
+1. `git add -A && git commit -m "Support game build <buildid> (loader <version>)"`.
+2. `git tag v<version> && git push origin main --tags`.
+3. Rebuild the zip (`build.ps1`) and create a GitHub release for the tag; attach `dist\SR4_AltTab_Fix.zip`; release notes: supported Steam build, hashes (DLL and ZIP), changes, test summary.
+4. On Nexus Mods: upload the new `SR4_AltTab_Fix.zip`, update the mod version and the "Supported game version" section (Steam app 206420, buildid, `sr_hv.exe` FileVersion + SHA-256), add a changelog entry. The description text lives in `docs/NEXUS.md`.
+5. Never commit `dist/`, binaries, personal paths or game file dumps (`.gitignore` covers build artifacts). The release asset is the distribution channel.
+
+## 8. Optional improvements
+
+- If you re-derive offsets, consider moving the hot-plug RVAs into named `#define`/`enum` constants at the top of the source instead of inline literals to make the next update less error-prone.
+- A CI workflow could compile the DLL and run `verify_build.py` (against a user-provided executable; the repository does not ship any game files).
+- Any diagnostic tooling used during reverse engineering can be kept outside the repository or in a local `analysis/` folder; only stable, reusable tools belong in `tools/`.

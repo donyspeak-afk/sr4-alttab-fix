@@ -1,0 +1,8 @@
+dist/
+*.obj
+*.lib
+*.exp
+*.pdb
+*.log
+__pycache__/
+*.pyc
