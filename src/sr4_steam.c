@@ -2272,6 +2272,14 @@ uint64_t sr4_steam_local_id(void) {
     return sr4_steam_state() == SR4_STEAM_READY ? g_local_id : 0;
 }
 
+#ifdef SR4_SELFTEST
+void sr4_steam_test_set_local(uint64_t id) {
+    g_local_id = id;
+    g_appid = STEAM_APPID_SR4;
+    set_state(id ? SR4_STEAM_READY : SR4_STEAM_UNINIT);
+}
+#endif
+
 uint32_t sr4_steam_appid(void) {
     return sr4_steam_state() == SR4_STEAM_READY ? g_appid : 0;
 }

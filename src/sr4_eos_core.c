@@ -401,8 +401,12 @@ sr4_u64 sh_EOS_Platform_GetSessionsInterface(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3,
 
 sr4_u64 sh_EOS_Platform_GetDesktopCrossplayStatus(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a4,
                                                   sr4_u64 a5, sr4_u64 a6, sr4_u64 a7, sr4_u64 a8) {
+    /* Game timer 0x99A390 (cross-play invite dialog): skip the dialog when
+     * rc==0 && *OutStatus==0; any other combination opens it.  In Steam shim
+     * mode there is no real EOS invite stream; invites arrive via the Steam
+     * overlay path (SessionInviteAccepted), so report "no dialog". */
     (void)a1; (void)a2; (void)a4; (void)a5; (void)a6; (void)a7; (void)a8;
-    if (a3) sr4_wr32((void *)(uintptr_t)a3, 0, 1);
+    if (a3) sr4_wr32((void *)(uintptr_t)a3, 0, 0);
     return SR4_EOS_OK;
 }
 

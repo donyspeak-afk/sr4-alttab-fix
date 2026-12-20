@@ -17,7 +17,9 @@
  *      with *out=0 when empty, oversized drop), SendPacket option parsing,
  *      request/closed notifications (callback struct layouts), known-peer set.
  *   6. Presence: modification SetData/SetPresence completion callback.
- *   7. DesktopCrossplayStatus reports non-zero status.
+ *   7. DesktopCrossplayStatus reports rc 0 + status 0 (cross-play dialog skipped).
+ *   8. Session modification / update callback queuing, invalid-handle errors.
+ *   9. Social: QueryFriends completion, self CopyUserInfo fallback, opaque name.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -143,7 +145,8 @@ int main(void) {
     {
         uint32_t status = 0;
         CHECK(sh_EOS_Platform_Create(0,0,0,0,0,0,0,0) != 0, "Platform_Create returns handle");
-        CHECK(sh_EOS_Platform_GetDesktopCrossplayStatus(0, 0, (sr4_u64)(uintptr_t)&status, 0,0,0,0,0) == 0 && status != 0, "DesktopCrossplayStatus non-zero status");
+        status = 0xFFFFFFFFu;
+        CHECK(sh_EOS_Platform_GetDesktopCrossplayStatus(0, 0, (sr4_u64)(uintptr_t)&status, 0,0,0,0,0) == 0 && status == 0, "DesktopCrossplayStatus rc 0 + status 0 (dialog skipped)");
     }
 
     /* ================= 2. callback queue ================= */
@@ -354,7 +357,114 @@ int main(void) {
         CHECK(sh_EOS_Sessions_CopySessionHandleByUiEventId(0, (sr4_u64)(uintptr_t)opts, (sr4_u64)(uintptr_t)&det, 0,0,0,0,0) == 9 && det == NULL, "unknown UiEventId -> ENOTFOUND, out NULL");
     }
 
-    /* ================= 8. closed queue ================= */
+    /* ================= 8. sessions: modification / update / errors ================= */
+    {
+        void *puid = sr4_ident_from_steamid(SID_A, SR4_ID_PUID);
+        unsigned char opts[0x40], aopts[0x10], attr[0x20];
+        void *mod = NULL, *det = (void *)(uintptr_t)0x1;
+        unsigned char upopts[0x20];
+
+        /* CreateSessionModification: Api@0, SessionName@8, Bucket@0x10,
+         * MaxPlayers@0x18, bPresenceEnabled@0x1c, LocalUserId@0x20 */
+        memset(opts, 0, sizeof(opts));
+        put32(opts, 0, 1);
+        put64(opts, 8, (uint64_t)(uintptr_t)"LocalEpicSession");
+        put64(opts, 0x10, (uint64_t)(uintptr_t)"bucket");
+        put32(opts, 0x18, 4);
+        put32(opts, 0x1c, 1);
+        put64(opts, 0x20, (uint64_t)(uintptr_t)puid);
+        CHECK(sh_EOS_Sessions_CreateSessionModification(0, (sr4_u64)(uintptr_t)opts, (sr4_u64)(uintptr_t)&mod, 0,0,0,0,0) == 0 && mod != NULL, "CreateSessionModification rc 0 + handle");
+        CHECK(sh_EOS_Sessions_CreateSessionModification(0, (sr4_u64)(uintptr_t)opts, 0, 0,0,0,0,0) == 14, "CreateSessionModification NULL out -> 14");
+
+        /* AddAttribute: opts{Api, Attribute*} + record{key@8,value@0x10,type@0x18} */
+        memset(attr, 0, sizeof(attr));
+        put64(attr, 8, (uint64_t)(uintptr_t)"GAME_MODE");
+        put64(attr, 0x10, (uint64_t)(uintptr_t)"CAMPAIGN");
+        put32(attr, 0x18, 3);
+        memset(aopts, 0, sizeof(aopts));
+        put32(aopts, 0, 1);
+        put64(aopts, 8, (uint64_t)(uintptr_t)attr);
+        CHECK(sh_EOS_SessionModification_AddAttribute((sr4_u64)(uintptr_t)mod, (sr4_u64)(uintptr_t)aopts, 0,0,0,0,0,0) == 0, "SessionModification_AddAttribute rc 0");
+        CHECK(sh_EOS_SessionModification_AddAttribute(0, (sr4_u64)(uintptr_t)aopts, 0,0,0,0,0,0) == 14, "AddAttribute bad handle -> 14");
+
+        /* UpdateSession with NULL mod handle: callback must be queued, not inline */
+        rec_reset();
+        memset(upopts, 0, sizeof(upopts));
+        put32(upopts, 0, 1);
+        put64(upopts, 8, (uint64_t)(uintptr_t)"LocalEpicSession");
+        put64(upopts, 0x10, 0);
+        CHECK(sh_EOS_Sessions_UpdateSession(0, (sr4_u64)(uintptr_t)upopts, 0xABCD, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0, "UpdateSession bad mod accepted (async)");
+        CHECK(g_ev_n == 0, "UpdateSession completion queued, not inline");
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 14 && g_ev_cd[0] == 0xABCDULL, "UpdateSession bad mod -> rc 14 + ClientData");
+        CHECK(strcmp((const char *)(uintptr_t)get64(g_ev_info[0], 0x10), "LocalEpicSession") == 0, "UpdateSession cb session name@0x10");
+        rec_reset();
+        CHECK(sh_EOS_Sessions_UpdateSession(0, 0, 0x1, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0, "UpdateSession NULL opts accepted");
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 14, "UpdateSession NULL opts -> rc 14");
+
+        /* JoinSession with bad details handle -> queued rc 14 */
+        rec_reset();
+        memset(upopts, 0, sizeof(upopts));
+        put32(upopts, 0, 1);
+        put64(upopts, 0x10, 0);
+        CHECK(sh_EOS_Sessions_JoinSession(0, (sr4_u64)(uintptr_t)upopts, 0x77, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0, "JoinSession bad details accepted (async)");
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 14 && g_ev_cd[0] == 0x77ULL, "JoinSession bad details -> rc 14");
+
+        /* SessionDetails invalid handle / empty details */
+        CHECK(sh_EOS_SessionDetails_CopyInfo(0, 0, (sr4_u64)(uintptr_t)&det, 0,0,0,0,0) == 14 && det == NULL, "CopyInfo invalid handle -> 14, out NULL");
+        CHECK(sh_EOS_SessionDetails_GetSessionAttributeCount(0, 0, 0,0,0,0,0,0) == 0, "GetSessionAttributeCount invalid handle -> 0");
+        CHECK(sh_EOS_Sessions_CopySessionHandleByUiEventId(0, (sr4_u64)(uintptr_t)upopts, (sr4_u64)(uintptr_t)&det, 0,0,0,0,0) == 9, "CopySessionHandleByUiEventId unknown -> 9");
+        CHECK(sh_EOS_SessionModification_Release((sr4_u64)(uintptr_t)mod, 0,0,0,0,0,0,0) == 0, "SessionModification_Release rc 0");
+        CHECK(sh_EOS_SessionModification_AddAttribute((sr4_u64)(uintptr_t)mod, (sr4_u64)(uintptr_t)aopts, 0,0,0,0,0,0) == 14, "released SessionModification rejected");
+    }
+
+    /* ================= 9. social: friends / userinfo ================= */
+    {
+        unsigned char qopts[0x10], uopts[0x20];
+        void *local_epic;
+        sr4_steam_test_set_local(SID_A); /* READY with SID_A as local user */
+        local_epic = sr4_ident_local_epic();
+        void *opaque_epic = (void *)(uintptr_t)sh_EOS_EpicAccountId_FromString((sr4_u64)(uintptr_t)"opaque-epic-1", 0,0,0,0,0,0,0);
+        void *ui = NULL;
+        const char *name;
+
+        rec_reset();
+        memset(qopts, 0, sizeof(qopts));
+        put32(qopts, 0, 1);
+        put64(qopts, 8, 0);
+        CHECK(sh_EOS_Friends_QueryFriends(0, (sr4_u64)(uintptr_t)qopts, 0x2468, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0, "QueryFriends accepted");
+        CHECK(g_ev_n == 0, "QueryFriends completion queued");
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 0 && g_ev_cd[0] == 0x2468ULL, "QueryFriends rc 0 + ClientData");
+        CHECK(local_epic != NULL && get64(g_ev_info[0], 0x10) == (uint64_t)(uintptr_t)local_epic, "QueryFriends LocalUserId@0x10 = local EpicId");
+
+        /* Self CopyUserInfo always succeeds; without Steam callbacks the fallback name is "Player". */
+        CHECK(local_epic != NULL, "local EpicId known after READY event");
+        memset(uopts, 0, sizeof(uopts));
+        put32(uopts, 0, 3);
+        put64(uopts, 8, (uint64_t)(uintptr_t)local_epic);
+        put64(uopts, 0x10, (uint64_t)(uintptr_t)local_epic);
+        CHECK(sh_EOS_UserInfo_CopyUserInfo(0, (sr4_u64)(uintptr_t)uopts, (sr4_u64)(uintptr_t)&ui, 0,0,0,0,0) == 0 && ui != NULL, "CopyUserInfo self rc 0");
+        name = ui ? (const char *)(uintptr_t)get64(ui, 0x18) : NULL;
+        CHECK(name && strcmp(name, "Player") == 0, "CopyUserInfo self fallback name Player");
+
+        /* Non-self opaque EpicId succeeds through generic display name. */
+        ui = NULL;
+        put64(uopts, 8, (uint64_t)(uintptr_t)local_epic);
+        put64(uopts, 0x10, (uint64_t)(uintptr_t)opaque_epic);
+        CHECK(sh_EOS_UserInfo_CopyUserInfo(0, (sr4_u64)(uintptr_t)uopts, (sr4_u64)(uintptr_t)&ui, 0,0,0,0,0) == 0 && ui != NULL, "CopyUserInfo opaque target rc 0");
+        name = ui ? (const char *)(uintptr_t)get64(ui, 0x18) : NULL;
+        CHECK(name && strcmp(name, "Player") == 0, "CopyUserInfo opaque target name Player");
+
+        /* Unknown SteamID-derived user has no cached name -> 14. */
+        ui = NULL;
+        put64(uopts, 0x10, (uint64_t)(uintptr_t)sr4_ident_from_steamid(SID_B, SR4_ID_EPIC));
+        CHECK(sh_EOS_UserInfo_CopyUserInfo(0, (sr4_u64)(uintptr_t)uopts, (sr4_u64)(uintptr_t)&ui, 0,0,0,0,0) == 14 && ui == NULL, "CopyUserInfo unknown friend -> 14");
+    }
+
+    /* ================= 10. closed queue ================= */
     {
         unsigned char b[0x10];
         memset(b, 0, sizeof(b));

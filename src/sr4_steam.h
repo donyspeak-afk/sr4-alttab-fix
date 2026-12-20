@@ -117,6 +117,10 @@ void sr4_steam_teardown(void);
 int sr4_steam_state(void);
 int sr4_steam_ready(void);
 uint64_t sr4_steam_local_id(void);
+#ifdef SR4_SELFTEST
+/* Test-only: mark the Steam layer READY with a synthetic local id (no Steam calls). */
+void sr4_steam_test_set_local(uint64_t id);
+#endif
 uint32_t sr4_steam_appid(void);
 uint32_t sr4_steam_server_time(void);
 
