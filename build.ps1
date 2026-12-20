@@ -41,11 +41,13 @@ if (-not $vcvars) {
     throw 'Visual Studio C++ x64 toolchain (vcvars64.bat) not found. Install Visual Studio Build Tools with the C++ workload.'
 }
 
-$src = Join-Path $root 'src\sr4_display_fix.c'
+$srcDir = Join-Path $root 'src'
+$srcFiles = @(Get-ChildItem -LiteralPath $srcDir -Filter '*.c' -File | Sort-Object Name | ForEach-Object { $_.FullName })
+if ($srcFiles.Count -eq 0) { throw ('Sources not found in: ' + $srcDir) }
+$srcArgs = ($srcFiles | ForEach-Object { '"' + $_ + '"' }) -join ' '
 $dist = Join-Path $root 'dist'
 $out = Join-Path $dist 'dinput8.dll'
 $zip = Join-Path $dist 'SR4_AltTab_Fix.zip'
-if (-not (Test-Path -LiteralPath $src)) { throw ('Source not found: ' + $src) }
 if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
 
@@ -58,7 +60,7 @@ try {
         ('call "' + $vcvars + '" >nul 2>&1'),
         'if errorlevel 1 exit /b 90',
         ('cd /d "' + $tmp + '"'),
-        ('cl.exe /nologo /utf-8 /O2 /MT /LD /D_CRT_SECURE_NO_WARNINGS /W3 "' + $src + '" /Fe:"' + $out + '" /link /Brepro user32.lib dxgi.lib ole32.lib'),
+        ('cl.exe /nologo /utf-8 /O2 /MT /LD /D_CRT_SECURE_NO_WARNINGS /W4 /I"' + $srcDir + '" ' + $srcArgs + ' /Fe:"' + $out + '" /link /Brepro user32.lib dxgi.lib ole32.lib'),
         'if errorlevel 1 exit /b 91',
         'exit /b 0'
     )

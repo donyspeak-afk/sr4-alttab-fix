@@ -30,8 +30,13 @@
 #include <dxgi.h>
 #include <stdarg.h>
 #include <stddef.h>
+#include "sr4_log.h"
+#include "sr4_config.h"
+#include "sr4_online.h"
+#include "sr4_extra_patches.h"
+#include "sr4_eos_shim.h"
 
-#define SR4FIX_VERSION "1.0.2"
+#define SR4FIX_VERSION "1.1.0"
 
 /* Supported game build lock. The loader is allowed to patch memory / run the
    hotplug thread only when the main EXE matches this exact build. On any other
@@ -908,7 +913,6 @@ static DWORD WINAPI hotplug_thread(LPVOID param) {
             Sleep(800);
         }
     }
-    return 0;
 }
 
 /* ---------- DirectInput8Create proxy ---------- */
@@ -947,6 +951,13 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         DisableThreadLibraryCalls(hinst);
         g_log_len = 0;
         g_log[0] = 0;
+        sr4_log_open();
+        sr4_config_load();
+        sr4_log_set_verbose(g_sr4_cfg.verbose);
+        sr4_log_banner("SR4 Alt+Tab + Online Fix loader", SR4FIX_VERSION);
+        sr4_log(SR4_LOG_INFO, "config: file_loaded=%d mode=%s stability=%d loading=%d loading_async=%d diagnostics=%d verbose=%d",
+                g_sr4_cfg.loaded, sr4_config_online_mode_name(g_sr4_cfg.online_mode),
+                g_sr4_cfg.stability, g_sr4_cfg.loading, g_sr4_cfg.loading_async, g_sr4_cfg.diagnostics, g_sr4_cfg.verbose);
         init_dpi_awareness();
         apply_all_patches();
         if (g_build_ok && g_patches_ok) {
@@ -959,6 +970,25 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
             log_append("hotplug monitor thread: disabled (unsupported build or incomplete patches)");
             log_flush();
         }
+        /* ---- extended features (1.1.0): extra patches + online backend ---- */
+        if (g_build_ok) {
+            sr4_log(SR4_LOG_INFO, "display patches: %s (hotplug thread %s)",
+                    g_patches_ok ? "all applied" : "INCOMPLETE", (g_build_ok && g_patches_ok) ? "started" : "disabled");
+            sr4_extra_patches_apply(g_sr4_cfg.stability, g_sr4_cfg.loading, g_sr4_cfg.loading_async);
+            if (sr4_online_select_backend() == SR4_BACKEND_STEAM) {
+                if (sr4_eos_shim_install()) {
+                    sr4_log(SR4_LOG_INFO, "online: Steam-native shim active (Steam lobbies + Steam P2P); Epic cross-play requires mode=eos");
+                } else {
+                    sr4_log(SR4_LOG_INFO, "online: Steam shim unavailable (incomplete EOS IAT hook); switching to real EOS passthrough");
+                    InterlockedExchange(&g_sr4_backend, SR4_BACKEND_PASSTHROUGH);
+                }
+            } else {
+                sr4_log(SR4_LOG_INFO, "online: real EOS passthrough (EOS IAT untouched)");
+            }
+        } else {
+            sr4_log(SR4_LOG_INFO, "build lock failed: extra patches and online hooks disabled; game runs unmodified");
+        }
+        sr4_log(SR4_LOG_INFO, "loader init complete");
     }
     return TRUE;
 }

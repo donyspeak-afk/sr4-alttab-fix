@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Verify that a sr_hv.exe matches the build supported by SR4 Alt+Tab Fix 1.0.2.
+"""Verify that a sr_hv.exe matches the build supported by SR4 Alt+Tab + Online Fix 1.1.0.
 
 Checks:
   - file SHA-256 and size (the loader's build lock)
   - PE TimeDateStamp, x64 ImageBase/SizeOfImage
   - all 9 Alt+Tab/fullscreen patch signatures match exactly once in .text
     and the original bytes at each patch site are the expected ones
+  - the extra signature patch groups (stability, loading, loading_async) match
+    exactly once and have the expected original bytes, simulated in the same
+    order as the loader (9 display patches applied first, then each extra group
+    verified on the patched image and written verify-all-then-write)
+  - no patch byte range overlaps another patch or the 92 EOS IAT slots
 
 Usage:
   python tools/verify_build.py [path\\to\\sr_hv.exe]
@@ -20,6 +25,7 @@ import re
 import struct
 import sys
 
+LOADER_VERSION = "1.1.0"
 EXPECTED_SHA256 = "3528a583c78fc6586ef121c15d7a0136b80c1a8c18f7003b68abaa0f1e3df20b"
 EXPECTED_SIZE = 28780032
 EXPECTED_TIMESTAMP = 0x642AD908          # 2023-04-03T13:47:52Z
@@ -48,6 +54,41 @@ PATCHES = [
     ("9 no startup windowed fallback when swapchain stays windowed",
      "84 c0 75 05 e8 ae 11 00 00 48 8b 5c 24 30", 4, "e8 ae 11 00 00", "90 90 90 90 90"),
 ]
+
+# Extra patch groups (must mirror src/sr4_extra_patches.c).
+# name, pattern (hex), patch offset inside pattern, original bytes, replacement bytes, target RVA (sanity check)
+EXTRA_PATCHES = {
+    "stability": [
+        ("watchdog_a_timeout_120s",
+         "85 c0 0f 84 2c 01 00 00 05 20 4e 00 00 3b 05 49", 9, "20 4e 00 00", "c0 d4 01 00", 0x5B3651),
+        ("watchdog_b_timeout_120s",
+         "85 c0 0f 84 33 01 00 00 05 20 4e 00 00 3b 05 f8", 9, "20 4e 00 00", "c0 d4 01 00", 0x5BA2A2),
+        ("presence_timer_1000ms",
+         "79 93 25 00 84 c0 74 6b ba b8 0b 00 00 48 8d 0d", 9, "b8 0b", "e8 03", 0x99C76C),
+        ("connect_retry_10000ms",
+         "ff 48 8d 0d 2e 73 f7 00 ba 20 4e 00 00 0f 95 05", 9, "20 4e 00 00", "10 27 00 00", 0x99A197),
+    ],
+    "loading": [
+        ("scheduler_poll_sleep0",
+         "0f b6 43 01 84 c0 75 13 b9 01 00 00 00 ff 15 fc", 9, "01", "00", 0xC2A972),
+        ("scheduler_join_sleep0",
+         "0b 7d 00 40 84 f6 75 4b b9 02 00 00 00 ff 15 4a", 9, "02", "00", 0xC2FB24),
+        ("thread_join_sleep0",
+         "08 7d 00 40 84 f6 75 4a b9 02 00 00 00 ff 15 0b", 9, "02", "00", 0xC2FE63),
+    ],
+    "loading_async": [
+        ("cf_open_overlapped_flag",
+         "45 33 c9 48 89 5c 24 30 c7 44 24 28 80 00 00 00", 15, "00", "40", 0xC09676),
+        ("cf_open_overlapped_mirror",
+         "00 00 00 8b d5 49 8b cf c7 47 08 80 00 00 00 89", 14, "00", "40", 0xC09682),
+        ("cf_read_pool_force_pool",
+         "00 33 ed 41 f6 40 0c 01 0f 84 0f 03 00 00 48 8b", 8, "0f 84 0f 03 00 00", "90 90 90 90 90 90", 0xC09917),
+    ],
+}
+
+# 92 EOS SDK import slots (IAT RVAs 0x1400110..0x14003E8), from src/sr4_eos_imports.h (generated from the PE).
+EOS_IAT_RVA_MIN = 0x1400110
+EOS_IAT_RVA_MAX = 0x14003E8
 
 
 def hx(s):
@@ -114,6 +155,18 @@ class PE:
         return self.text_rva + off
 
 
+def scan_unique(buf, pat):
+    hits = []
+    start = 0
+    while True:
+        i = buf.find(pat, start)
+        if i < 0:
+            break
+        hits.append(i)
+        start = i + 1
+    return hits
+
+
 def main():
     path = sys.argv[1] if len(sys.argv) > 1 else find_steam_sr4()
     if not path or not os.path.isfile(path):
@@ -144,31 +197,80 @@ def main():
     if pe.image_base != EXPECTED_IMAGE_BASE or pe.size_of_image != EXPECTED_SIZE_OF_IMAGE:
         print("FAIL: ImageBase/SizeOfImage mismatch (expected 0x%X / 0x%X)" % (EXPECTED_IMAGE_BASE, EXPECTED_SIZE_OF_IMAGE)); ok = False
 
+    # Simulated in-memory .text image exactly as the loader sees it:
+    # the display patches are applied sequentially (apply_one rescans the
+    # already-patched image), the extra groups are verified on that image and
+    # then written verify-all-then-write.
+    sim = bytearray(pe.text)
+    ranges = []   # (start_rva, end_rva, name)
+
+    def rva_hx(rva):
+        return "0x%X" % rva
+
     for name, pat_hex, off, orig_hex, repl_hex in PATCHES:
         pat = hx(pat_hex); orig = hx(orig_hex); repl = hx(repl_hex)
-        hits = []
-        start = 0
-        while True:
-            i = pe.text.find(pat, start)
-            if i < 0:
-                break
-            hits.append(i)
-            start = i + 1
+        hits = scan_unique(sim, pat)
         if len(hits) != 1:
             print("FAIL: patch '%s': pattern matches=%d (expected 1)" % (name, len(hits))); ok = False
             continue
         site = hits[0] + off
-        got = pe.text[site:site + len(orig)]
+        got = bytes(sim[site:site + len(orig)])
         if got != orig:
             print("FAIL: patch '%s': at RVA 0x%X expected %s, found %s" % (name, pe.rva_of_text_offset(site), orig.hex(), got.hex())); ok = False
-        else:
-            print("PASS: patch '%s': RVA 0x%X %s -> %s" % (name, pe.rva_of_text_offset(site), orig.hex(), repl.hex()))
+            continue
+        print("PASS: patch '%s': RVA 0x%X %s -> %s" % (name, pe.rva_of_text_offset(site), orig.hex(), repl.hex()))
+        sim[site:site + len(repl)] = repl
+        ranges.append((pe.rva_of_text_offset(site), pe.rva_of_text_offset(site) + len(repl), name))
+
+    for group, entries in EXTRA_PATCHES.items():
+        sites = []
+        group_ok = True
+        for name, pat_hex, off, orig_hex, repl_hex, expect_rva in entries:
+            pat = hx(pat_hex); orig = hx(orig_hex); repl = hx(repl_hex)
+            hits = scan_unique(sim, pat)
+            if len(hits) != 1:
+                print("FAIL: patch [%s] '%s': pattern matches=%d (expected 1)" % (group, name, len(hits))); ok = False; group_ok = False
+                continue
+            site = hits[0] + off
+            rva = pe.rva_of_text_offset(site)
+            got = bytes(sim[site:site + len(orig)])
+            if got != orig:
+                print("FAIL: patch [%s] '%s': at RVA 0x%X expected %s, found %s" % (group, name, rva, orig.hex(), got.hex())); ok = False; group_ok = False
+                continue
+            if rva != expect_rva:
+                print("FAIL: patch [%s] '%s': RVA 0x%X != expected 0x%X" % (group, name, rva, expect_rva)); ok = False; group_ok = False
+                continue
+            sites.append((name, site, rva, orig, repl))
+        if not group_ok:
+            print("FAIL: patch group '%s' would be disabled (incomplete verification)" % group)
+            continue
+        for name, site, rva, orig, repl in sites:
+            sim[site:site + len(repl)] = repl
+            ranges.append((rva, rva + len(repl), name))
+            print("PASS: patch [%s] '%s': RVA 0x%X %s -> %s" % (group, name, rva, orig.hex(), repl.hex()))
+        print("PASS: patch group '%s': %d/%d patches verified" % (group, len(sites), len(entries)))
+
+    # Overlap analysis between all patch byte ranges and the EOS IAT slots.
+    ranges.sort()
+    overlaps = 0
+    for i in range(len(ranges)):
+        a0, a1, an = ranges[i]
+        if a1 > a0 and a0 <= EOS_IAT_RVA_MAX and a1 > EOS_IAT_RVA_MIN:
+            print("FAIL: patch '%s' overlaps the EOS IAT range" % an); ok = False; overlaps += 1
+        for j in range(i + 1, len(ranges)):
+            b0, b1, bn = ranges[j]
+            if b0 >= a1:
+                break
+            print("NOTE: patch '%s' (0x%X..0x%X) overlaps patch '%s' (0x%X..0x%X)" % (an, a0, a1, bn, b0, b1))
+            overlaps += 1
+    if overlaps == 0:
+        print("PASS: no patch byte range overlaps another patch (%d ranges) or the EOS IAT" % len(ranges))
 
     print("")
     if ok:
-        print("RESULT: OK - this sr_hv.exe matches SR4 Alt+Tab Fix loader 1.0.2; all 9 patch sites found.")
+        print("RESULT: OK - this sr_hv.exe matches SR4 Alt+Tab + Online Fix loader %s; all %d patch sites verified." % (LOADER_VERSION, len(ranges)))
         return 0
-    print("RESULT: NOT SUPPORTED - loader will log 'build check: UNSUPPORTED' and stay disabled for this exe.")
+    print("RESULT: NOT SUPPORTED - loader will log 'build check: UNSUPPORTED' (or a group will be disabled) for this exe.")
     return 1
 
 

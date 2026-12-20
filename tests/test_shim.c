@@ -1,0 +1,371 @@
+/*
+ * test_shim.c - offline unit test for the EOS-shim layer (no game, no Steam).
+ *
+ * Links sr4_eos_ident.c, sr4_eos_core.c, sr4_eos_sessions.c, sr4_eos_social.c,
+ * sr4_eos_p2p.c, sr4_eos_shim.c, sr4_steam.c and sr4_log.c into a console exe
+ * and drives the sh_* handlers directly.
+ *
+ * Verifies:
+ *   1. Identity codec: opaque intern/round-trip, >32/empty rejection, SteamID64
+ *      encode/decode, tag separation (PUID vs EPIC), tamper -> opaque.
+ *   2. Callback queue: FIFO order, payload copy, non-recursive drain (callbacks
+ *      queued inside a callback run on the next drain), clear/closed behaviour.
+ *   3. Pending async Auth/Connect: timeout -> rc 14, SR4_SEV_READY -> rc 0,
+ *      ClientData preserved, delegate invoked only from drain.
+ *   4. ByteArray_ToString: sizing on short buffer, lowercase hex output.
+ *   5. P2P: inbound packet queue (channel filter, FIFO by channel, ENOTFOUND
+ *      with *out=0 when empty, oversized drop), SendPacket option parsing,
+ *      request/closed notifications (callback struct layouts), known-peer set.
+ *   6. Presence: modification SetData/SetPresence completion callback.
+ *   7. DesktopCrossplayStatus reports non-zero status.
+ */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "../src/sr4_eos_internal.h"
+#include "../src/sr4_eos_handlers.h"
+#include "../src/sr4_log.h"
+
+/* ---- tiny test framework ---- */
+static int g_fail = 0, g_ok = 0;
+#define CHECK(cond, msg) do { \
+    if (!(cond)) { printf("FAIL: %s (line %d)\n", msg, __LINE__); g_fail++; } \
+    else { printf("ok: %s\n", msg); g_ok++; } \
+} while (0)
+
+static void put32(void *b, size_t off, uint32_t v) { memcpy((unsigned char *)b + off, &v, 4); }
+static void put64(void *b, size_t off, uint64_t v) { memcpy((unsigned char *)b + off, &v, 8); }
+static uint32_t get32(const void *b, size_t off) { uint32_t v; memcpy(&v, (const unsigned char *)b + off, 4); return v; }
+static uint64_t get64(const void *b, size_t off) { uint64_t v; memcpy(&v, (const unsigned char *)b + off, 8); return v; }
+
+/* ---- callback recorder ---- */
+#define MAX_EV 16
+static int g_ev_n = 0;
+static int g_ev_rc[MAX_EV];
+static uint64_t g_ev_cd[MAX_EV];
+static unsigned char g_ev_info[MAX_EV][0x38];
+static int g_ev_push_again = 0;
+
+static void rec_cb(void *info) {
+    const unsigned char *p = (const unsigned char *)info;
+    if (g_ev_n < MAX_EV) {
+        memcpy(g_ev_info[g_ev_n], p, 0x38);
+        g_ev_rc[g_ev_n] = (int)get32(p, 0);
+        g_ev_cd[g_ev_n] = get64(p, 8);
+        g_ev_n++;
+    }
+    if (g_ev_push_again) {
+        unsigned char b[0x10];
+        g_ev_push_again = 0;
+        memset(b, 0, sizeof(b));
+        put32(b, 0, 0);
+        put64(b, 8, 0xC0FFEEULL);
+        sr4_cb_push(rec_cb, b, 0x10);
+    }
+}
+
+static void rec_reset(void) { g_ev_n = 0; memset(g_ev_rc, 0, sizeof(g_ev_rc)); memset(g_ev_cd, 0, sizeof(g_ev_cd)); }
+
+static const uint64_t SID_A = 76561198000000001ULL;
+static const uint64_t SID_B = 76561198000000002ULL;
+
+int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    printf("== test_shim start ==\n");
+    sr4_log_open();
+    printf("== log opened ==\n");
+
+    /* ================= 1. identity codec ================= */
+    {
+        const char *str32 = "0123456789abcdef0123456789abcdef";
+        const char *str33 = "0123456789abcdef0123456789abcdefX";
+        char buf[64];
+        uint32_t sz;
+        uint64_t h_ok;
+
+        CHECK(sh_EOS_ProductUserId_FromString((sr4_u64)(uintptr_t)"friend-123", 0,0,0,0,0,0,0) != 0, "opaque PUID <=32 accepted");
+        h_ok = sh_EOS_ProductUserId_FromString((sr4_u64)(uintptr_t)str32, 0,0,0,0,0,0,0);
+        CHECK(h_ok != 0 && sr4_ident_is_valid((void *)(uintptr_t)h_ok, SR4_ID_PUID), "32-char opaque PUID accepted");
+        CHECK(sr4_ident_steamid((void *)(uintptr_t)h_ok) == 0, "opaque PUID has no steamid");
+        CHECK(sh_EOS_ProductUserId_FromString((sr4_u64)(uintptr_t)str33, 0,0,0,0,0,0,0) == 0, "33-char PUID rejected");
+        CHECK(sh_EOS_ProductUserId_FromString(0, 0,0,0,0,0,0,0) == 0, "NULL PUID string rejected");
+        CHECK(sh_EOS_ProductUserId_FromString((sr4_u64)(uintptr_t)"", 0,0,0,0,0,0,0) == 0, "empty PUID string rejected");
+
+        /* ToString round-trip + sizing */
+        sz = 4;
+        CHECK(sh_EOS_ProductUserId_ToString(h_ok, (sr4_u64)(uintptr_t)buf, (sr4_u64)(uintptr_t)&sz, 0,0,0,0,0) == 14, "ToString small buffer -> 14");
+        CHECK(sz == (uint32_t)strlen(str32) + 1, "ToString reports needed size");
+        sz = sizeof(buf);
+        CHECK(sh_EOS_ProductUserId_ToString(h_ok, (sr4_u64)(uintptr_t)buf, (sr4_u64)(uintptr_t)&sz, 0,0,0,0,0) == 0, "ToString succeeds");
+        CHECK(strcmp(buf, str32) == 0 && sz == 33, "ToString round-trip exact");
+
+        /* SteamID64-derived PUID */
+        {
+            uint64_t sid = 76561198000000001ULL;
+            void *puid = sr4_ident_from_steamid(sid, SR4_ID_PUID);
+            void *epic = sr4_ident_from_steamid(sid, SR4_ID_EPIC);
+            const char *ps, *es;
+            char tampered[33];
+            uint64_t h2;
+            CHECK(puid != NULL && epic != NULL && puid != epic, "PUID/EPIC handles distinct");
+            ps = sr4_ident_str(puid);
+            es = sr4_ident_str(epic);
+            CHECK(ps && es && strlen(ps) == 32 && strlen(es) == 32, "encoded IDs are 32 chars");
+            CHECK(ps && strcmp(ps, es) != 0, "PUID and EPIC strings differ for same steamid");
+            CHECK(sr4_ident_steamid(puid) == sid && sr4_ident_steamid(epic) == sid, "decode yields original steamid");
+            CHECK(sh_EOS_ProductUserId_FromString((sr4_u64)(uintptr_t)ps, 0,0,0,0,0,0,0) == (sr4_u64)(uintptr_t)puid, "FromString(PUID) returns interned handle");
+            CHECK(sh_EOS_EpicAccountId_FromString((sr4_u64)(uintptr_t)es, 0,0,0,0,0,0,0) == (sr4_u64)(uintptr_t)epic, "EpicAccountId_FromString round-trip");
+            CHECK(sr4_ident_is_valid(puid, SR4_ID_PUID) && !sr4_ident_is_valid(puid, SR4_ID_EPIC), "kind check rejected across kinds");
+            /* cross-kind parse -> opaque (tag mismatch) */
+            h2 = sh_EOS_ProductUserId_FromString((sr4_u64)(uintptr_t)es, 0,0,0,0,0,0,0);
+            CHECK(h2 != 0 && (void *)(uintptr_t)h2 != puid && sr4_ident_steamid((void *)(uintptr_t)h2) == 0, "EPIC string parsed as PUID is opaque");
+            /* tamper one hex digit -> opaque */
+            memcpy(tampered, ps, 33);
+            tampered[0] = (tampered[0] == '0') ? '1' : '0';
+            h2 = sh_EOS_ProductUserId_FromString((sr4_u64)(uintptr_t)tampered, 0,0,0,0,0,0,0);
+            CHECK(h2 != 0 && (void *)(uintptr_t)h2 != puid && sr4_ident_steamid((void *)(uintptr_t)h2) == 0, "tampered ID falls back to opaque");
+            CHECK(sr4_ident_is_valid(NULL, 0) == 0, "NULL handle invalid");
+            CHECK(sr4_ident_is_valid((void *)(uintptr_t)0x1234, 0) == 0, "bogus pointer invalid");
+        }
+        /* steamid validation rules */
+        CHECK(sr4_ident_steamid_valid(SID_A), "SID_A valid");
+        CHECK(!sr4_ident_steamid_valid(0), "steamid 0 invalid");
+        CHECK(!sr4_ident_steamid_valid(0x0110000100000000ULL), "accountid 0 invalid");
+        CHECK(!sr4_ident_steamid_valid(0x0010000100000001ULL), "universe 0 invalid");
+        CHECK(!sr4_ident_steamid_valid(0x0B10000100000001ULL), "universe 11 invalid");
+        CHECK(!sr4_ident_steamid_valid(0x0100000100000001ULL), "type 0 invalid");
+        CHECK(!sr4_ident_steamid_valid(0x0150000100000001ULL), "type 5 invalid");
+    }
+
+    /* ================= platform create + crossplay status ================= */
+    {
+        uint32_t status = 0;
+        CHECK(sh_EOS_Platform_Create(0,0,0,0,0,0,0,0) != 0, "Platform_Create returns handle");
+        CHECK(sh_EOS_Platform_GetDesktopCrossplayStatus(0, 0, (sr4_u64)(uintptr_t)&status, 0,0,0,0,0) == 0 && status != 0, "DesktopCrossplayStatus non-zero status");
+    }
+
+    /* ================= 2. callback queue ================= */
+    {
+        unsigned char b[0x18];
+        rec_reset();
+        memset(b, 0, sizeof(b));
+        put32(b, 0, 0); put64(b, 8, 0xAAAAULL);
+        CHECK(sr4_cb_push(rec_cb, b, 0x10) == 1, "cb_push A");
+        put64(b, 8, 0xBBBBULL);
+        CHECK(sr4_cb_push(rec_cb, b, 0x10) == 1, "cb_push B");
+        CHECK(g_ev_n == 0, "queue does not invoke inline");
+        g_ev_push_again = 1;
+        sr4_cb_drain();
+        CHECK(g_ev_n == 2, "drain invoked A and B only");
+        CHECK(get64(g_ev_info[0], 8) == 0xAAAAULL && get64(g_ev_info[1], 8) == 0xBBBBULL, "FIFO order + payload copied");
+        rec_reset();
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && get64(g_ev_info[0], 8) == 0xC0FFEEULL, "callback queued inside callback runs next drain");
+        rec_reset();
+        sr4_cb_drain();
+        CHECK(g_ev_n == 0, "queue empty after drains");
+    }
+
+    /* ================= 3. pending Auth/Connect ================= */
+    {
+        uint32_t now = GetTickCount();
+        rec_reset();
+        CHECK(sh_EOS_Auth_Login(0, 0, 0x1234, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0, "Auth_Login accepted");
+        sr4_eos_core_service(now);
+        CHECK(g_ev_n == 0, "no completion while waiting");
+        sr4_eos_core_service(now + 11000);
+        CHECK(g_ev_n == 0, "completion only queued during service");
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 14 && g_ev_cd[0] == 0x1234ULL, "Auth_Login timeout -> rc 14, ClientData kept");
+        CHECK(get32(g_ev_info[0], 0x30) == 0, "Auth_Login info AccountId@0x30 null when not ready");
+
+        rec_reset();
+        CHECK(sh_EOS_Connect_Login(0, 0, 0x5678, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0, "Connect_Login accepted");
+        {
+            Sr4SteamEvent ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.type = SR4_SEV_READY;
+            ev.u0 = SID_A;
+            sr4_eos_steam_event(&ev);
+        }
+        CHECK(g_ev_n == 0, "READY event queues completion, not inline");
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 0 && g_ev_cd[0] == 0x5678ULL, "Connect_Login completes rc 0 on READY event");
+        CHECK(get64(g_ev_info[0], 0x18) == 0, "Connect_Login ContinuanceToken@0x18 null on success");
+
+        rec_reset();
+        CHECK(sh_EOS_Connect_CreateUser(0, 0, 0x9999, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0, "Connect_CreateUser accepted");
+        sr4_eos_core_service(GetTickCount() + 11000);
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 14 && g_ev_cd[0] == 0x9999ULL, "Connect_CreateUser timeout -> rc 14");
+    }
+
+    /* ================= 4. ByteArray_ToString ================= */
+    {
+        unsigned char bytes[2] = { 0xAB, 0x01 };
+        char out[8];
+        uint32_t sz = 2;
+        CHECK(sh_EOS_ByteArray_ToString((sr4_u64)(uintptr_t)bytes, 2, (sr4_u64)(uintptr_t)out, (sr4_u64)(uintptr_t)&sz, 0,0,0,0) == 14, "ByteArray small buffer -> 14");
+        CHECK(sz == 5, "ByteArray reports needed size 5");
+        sz = sizeof(out);
+        CHECK(sh_EOS_ByteArray_ToString((sr4_u64)(uintptr_t)bytes, 2, (sr4_u64)(uintptr_t)out, (sr4_u64)(uintptr_t)&sz, 0,0,0,0) == 0, "ByteArray succeeds");
+        CHECK(strcmp(out, "ab01") == 0 && sz == 5, "ByteArray lowercase hex + NUL");
+    }
+
+    /* ================= 5. P2P queue / notifications ================= */
+    {
+        void *puid = sr4_ident_from_steamid(SID_A, SR4_ID_PUID);
+        void *epuid = sr4_ident_from_steamid(SID_A, SR4_ID_EPIC);
+        unsigned char opts[0x40];
+        uint32_t out = 0;
+        unsigned char sockbuf[0x28];
+        void *peer = NULL;
+        unsigned char ch = 0, data[32];
+        uint32_t written = 0;
+        Sr4SteamEvent ev;
+
+        CHECK(sh_EOS_P2P_GetNextReceivedPacketSize(0, 0, (sr4_u64)(uintptr_t)&out, 0,0,0,0,0) == 9 && out == 0, "empty queue -> rc 9, size 0");
+
+        sr4_eos_steam_packet(SID_A, 3, "hello", 5);
+        sr4_eos_steam_packet(SID_A, 5, "world", 5);
+        sr4_eos_steam_packet(SID_A, 0, "x", 0x401); /* oversized: dropped */
+
+        memset(opts, 0, sizeof(opts));
+        put32(opts, 0, 2);
+        put32(opts, 0x10, 5);    /* RequestedChannel=5 */
+        out = 0;
+        CHECK(sh_EOS_P2P_GetNextReceivedPacketSize(0, (sr4_u64)(uintptr_t)opts, (sr4_u64)(uintptr_t)&out, 0,0,0,0,0) == 0 && out == 5, "channel 5 packet has size 5");
+
+        /* ReceivePacket opts: MaxDataSizeBytes@0x10, RequestedChannel@0x14 */
+        memset(opts, 0, sizeof(opts));
+        put32(opts, 0, 2);
+        put32(opts, 0x10, sizeof(data));
+        put32(opts, 0x14, 5);
+        memset(sockbuf, 0xAA, sizeof(sockbuf));
+        memset(data, 0, sizeof(data));
+        CHECK(sh_EOS_P2P_ReceivePacket(0, (sr4_u64)(uintptr_t)opts, (sr4_u64)(uintptr_t)&peer,
+            (sr4_u64)(uintptr_t)sockbuf, (sr4_u64)(uintptr_t)&ch, (sr4_u64)(uintptr_t)data,
+            (sr4_u64)(uintptr_t)&written, 0) == 0, "ReceivePacket channel 5 ok");
+        CHECK(written == 5 && memcmp(data, "world", 5) == 0, "ReceivePacket payload world");
+        CHECK(ch == 5, "ReceivePacket OutChannel=5");
+        CHECK(peer == puid && sr4_ident_steamid(peer) == SID_A, "ReceivePacket OutPeerId is sender PUID");
+        CHECK(get32(sockbuf, 0) == 1 && strcmp((const char *)sockbuf + 4, "CHAT") == 0, "ReceivePacket OutSocketId Api=1 CHAT@+4");
+
+        memset(opts, 0, sizeof(opts));
+        put32(opts, 0x10, sizeof(data));
+        put32(opts, 0x14, 0); /* any channel -> skips channel 3? ch3 was queued before ch5 but ch5 already consumed; next is ch3 */
+        written = 0; ch = 0; peer = NULL;
+        CHECK(sh_EOS_P2P_ReceivePacket(0, (sr4_u64)(uintptr_t)opts, (sr4_u64)(uintptr_t)&peer,
+            (sr4_u64)(uintptr_t)sockbuf, (sr4_u64)(uintptr_t)&ch, (sr4_u64)(uintptr_t)data,
+            (sr4_u64)(uintptr_t)&written, 0) == 0, "ReceivePacket channel 3 ok");
+        CHECK(written == 5 && memcmp(data, "hello", 5) == 0 && ch == 3, "ReceivePacket payload hello ch3");
+        CHECK(sh_EOS_P2P_GetNextReceivedPacketSize(0, (sr4_u64)(uintptr_t)opts, (sr4_u64)(uintptr_t)&out, 0,0,0,0,0) == 9 && out == 0, "queue drained -> rc 9");
+
+        /* Request notification */
+        rec_reset();
+        CHECK(sh_EOS_P2P_AddNotifyPeerConnectionRequest(0, 0, 0x2222, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) != 0, "AddNotifyPeerConnectionRequest returns id");
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SR4_SEV_P2P_REQUEST;
+        ev.u0 = SID_B;
+        strcpy(ev.s0, "CHAT");
+        sr4_eos_steam_event(&ev);
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 0 && g_ev_cd[0] == 0x2222ULL, "P2P request cb fired");
+        CHECK(get64(g_ev_info[0], 0x10) == (uint64_t)(uintptr_t)sr4_ident_from_steamid(SID_B, SR4_ID_PUID), "P2P request RemoteUserId@0x10");
+        { void *sp = (void *)(uintptr_t)get64(g_ev_info[0], 0x18);
+          CHECK(sp && get32(sp, 0) == 1 && strcmp((const char *)sp + 4, "CHAT") == 0, "P2P request SocketName*@0x18 valid"); }
+
+        /* Closed notification + known peer cleanup */
+        rec_reset();
+        CHECK(sh_EOS_P2P_AddNotifyPeerConnectionClosed(0, 0, 0x3333, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) != 0, "AddNotifyPeerConnectionClosed returns id");
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SR4_SEV_P2P_CONNECTED;
+        ev.u0 = SID_A;
+        sr4_eos_steam_event(&ev);
+        CHECK(sr4_eos_p2p_known(SID_A) == 1, "P2P connected marks peer known");
+        sr4_eos_steam_packet(SID_A, 0, "queued", 6);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SR4_SEV_P2P_CLOSED;
+        ev.u0 = SID_A;
+        ev.i0 = 1; ev.i1 = 4;
+        sr4_eos_steam_event(&ev);
+        CHECK(sr4_eos_p2p_known(SID_A) == 0, "P2P closed clears known peer");
+        CHECK(sh_EOS_P2P_GetNextReceivedPacketSize(0, 0, (sr4_u64)(uintptr_t)&out, 0,0,0,0,0) == 9 && out == 0, "P2P closed purges peer queue");
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 0 && g_ev_cd[0] == 0x3333ULL, "P2P closed cb fired");
+        CHECK(get64(g_ev_info[0], 0x18) == (uint64_t)(uintptr_t)sr4_ident_from_steamid(SID_A, SR4_ID_PUID), "P2P closed RemoteUserId@0x18");
+        { void *sp = (void *)(uintptr_t)get64(g_ev_info[0], 0x20);
+          CHECK(sp && get32(sp, 0) == 1 && strcmp((const char *)sp + 4, "CHAT") == 0, "P2P closed SocketId*@0x20 CHAT"); }
+
+        /* SendPacket option parsing */
+        memset(opts, 0, sizeof(opts));
+        put32(opts, 0, 2);
+        put64(opts, 8, (uint64_t)(uintptr_t)puid);
+        put64(opts, 0x10, (uint64_t)(uintptr_t)sr4_ident_from_steamid(SID_B, SR4_ID_PUID));
+        put64(opts, 0x18, (uint64_t)(uintptr_t)sockbuf);
+        put32(opts, 0x20, 0);
+        put32(opts, 0x24, 4);
+        put64(opts, 0x28, (uint64_t)(uintptr_t)"ping");
+        strcpy((char *)sockbuf + 4, "CHAT");
+        put32(sockbuf, 0, 1);
+        CHECK(sh_EOS_P2P_SendPacket(0, (sr4_u64)(uintptr_t)opts, 0,0,0,0,0,0) == 0, "SendPacket valid returns 0");
+        put64(opts, 0x10, (uint64_t)(uintptr_t)epuid); /* EpicId is not a PUID */
+        CHECK(sh_EOS_P2P_SendPacket(0, (sr4_u64)(uintptr_t)opts, 0,0,0,0,0,0) == 14, "SendPacket rejects non-PUID remote");
+    }
+
+    /* ================= 6. presence ================= */
+    {
+        unsigned char opts[0x30];
+        void *mod = NULL;
+        unsigned char dataopts[0x18], setrec[0x18], setpres[0x20];
+        memset(opts, 0, sizeof(opts));
+        put32(opts, 0, 1);
+        CHECK(sh_EOS_Presence_CreatePresenceModification(0, (sr4_u64)(uintptr_t)opts, (sr4_u64)(uintptr_t)&mod, 0,0,0,0,0) == 0 && mod != NULL, "CreatePresenceModification ok");
+        memset(setrec, 0, sizeof(setrec));
+        put32(setrec, 0, 1);
+        put64(setrec, 8, (uint64_t)(uintptr_t)"joinable");
+        put64(setrec, 0x10, (uint64_t)(uintptr_t)"1");
+        memset(dataopts, 0, sizeof(dataopts));
+        put32(dataopts, 0, 1);
+        put32(dataopts, 4, 1);
+        put64(dataopts, 8, (uint64_t)(uintptr_t)&setrec); /* single 0x18 record */
+        CHECK(sh_EOS_PresenceModification_SetData((sr4_u64)(uintptr_t)mod, (sr4_u64)(uintptr_t)dataopts, 0,0,0,0,0,0) == 0, "PresenceModification_SetData joinable=1");
+        rec_reset();
+        memset(setpres, 0, sizeof(setpres));
+        put32(setpres, 0, 1);
+        put64(setpres, 8, 0);
+        put64(setpres, 0x10, (uint64_t)(uintptr_t)mod);
+        CHECK(sh_EOS_Presence_SetPresence(0, (sr4_u64)(uintptr_t)setpres, 0xBEEF, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0, "SetPresence accepted");
+        sr4_cb_drain();
+        CHECK(g_ev_n == 1 && g_ev_rc[0] == 0 && g_ev_cd[0] == 0xBEEFULL, "SetPresence cb rc 0 + ClientData");
+        CHECK(sh_EOS_PresenceModification_Release((sr4_u64)(uintptr_t)mod, 0,0,0,0,0,0,0) == 0, "PresenceModification_Release ok");
+        CHECK(sh_EOS_PresenceModification_SetData((sr4_u64)(uintptr_t)mod, (sr4_u64)(uintptr_t)dataopts, 0,0,0,0,0,0) == 14, "Released modification rejected");
+    }
+
+    /* ================= 7. sessions / unknown UI event ================= */
+    {
+        unsigned char opts[0x10];
+        void *det = (void *)(uintptr_t)0x1;
+        memset(opts, 0, sizeof(opts));
+        put32(opts, 0, 1);
+        put64(opts, 8, 0x12345678ULL);
+        CHECK(sh_EOS_Sessions_CopySessionHandleByUiEventId(0, (sr4_u64)(uintptr_t)opts, (sr4_u64)(uintptr_t)&det, 0,0,0,0,0) == 9 && det == NULL, "unknown UiEventId -> ENOTFOUND, out NULL");
+    }
+
+    /* ================= 8. closed queue ================= */
+    {
+        unsigned char b[0x10];
+        memset(b, 0, sizeof(b));
+        sr4_cb_clear();
+        CHECK(sr4_cb_push(rec_cb, b, 0x10) == 0, "push after clear is rejected");
+        rec_reset();
+        sr4_cb_drain();
+        CHECK(g_ev_n == 0, "no callback after clear");
+    }
+
+    sr4_log_close();
+    printf("RESULT: %s (%d ok, %d failed)\n", g_fail ? "FAILURES" : "ALL OK", g_ok, g_fail);
+    return g_fail ? 1 : 0;
+}
