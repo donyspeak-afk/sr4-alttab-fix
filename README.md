@@ -139,6 +139,7 @@ Everything needed is preserved in the repository:
 - [`SUPPORTED_BUILD.txt`](SUPPORTED_BUILD.txt) — exact identity of the supported build and test environment.
 - [`CHANGELOG.md`](CHANGELOG.md) — version history.
 - [`docs/NEXUS.md`](docs/NEXUS.md) — ready-to-paste Nexus Mods description.
+- [`docs/STEAM_GUIDE.md`](docs/STEAM_GUIDE.md) — ready-to-paste Steam Community guide (not a Workshop item; Steam Guides → Modding or Configuration).
 
 ## Repository layout
 
@@ -153,6 +154,7 @@ tools/probe_sr4.py           runtime window/display/global probe for testing
 docs/REPORT.md               reverse-engineering and fix report
 docs/UPDATING_FOR_NEW_GAME_BUILD.md  guide for future game updates
 docs/NEXUS.md                Nexus Mods description
+docs/STEAM_GUIDE.md          Steam Community guide text
 CHANGELOG.md                 version history
 LICENSE                      MIT
 ```
