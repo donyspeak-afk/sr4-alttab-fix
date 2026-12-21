@@ -120,9 +120,17 @@ function pause_invite_friends_init()
 		Header_obj:set_text("MULTI_JOIN_FRIEND", List_width)
 	end
 
-	-- SR4 Fix: open the matching friends overlay when an invite list opens.
+	-- SR4 Fix: refresh the EOS friends cache for Epic lists, then open the matching overlay.
 	if Coop_connect_operation == COOP_INVITE_LIST then
-		Sr4_open_overlay_for_channel(Sr4_invite_channel())
+		local invite_channel = Sr4_invite_channel()
+		if invite_channel == "epic" and Sr4_epic_available() then
+			Sr4_epic_refresh()
+		end
+		Sr4_open_overlay_for_channel(invite_channel)
+	elseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+		if Sr4_epic_available() then
+			Sr4_epic_refresh()
+		end
 	end
 
 	-- Subscribe to the button presses we need
@@ -304,6 +312,7 @@ function pause_invite_friends_get_list()
 
 	Num_friends = 0
 	build_hint_bar(true)
+	local epic_wait_ticks = 0
 
 	delay(.5) -- Make sure we show that "Searching" message for at least half a second.
 
@@ -312,21 +321,36 @@ function pause_invite_friends_get_list()
 		
 		Num_friends = 0
 		Data = {}
-		local use_native_list = (Coop_connect_operation == COOP_SYSLINK_JOIN_LIST) or (game_is_pc_epicstore() == true)
+		local use_native_list = (Coop_connect_operation == COOP_SYSLINK_JOIN_LIST)
 		local invite_channel = ""
+		local epic_direct = (not Sr4_is_steam_mode()) and Sr4_epic_available()
+		local epic_wait = false
 		if Coop_connect_operation == COOP_INVITE_LIST then
 			invite_channel = Sr4_invite_channel()
-			if invite_channel ~= "epic" then
-				use_native_list = false
+			use_native_list = (invite_channel == "epic") and (not epic_direct) and (game_is_pc_epicstore() == true)
+			if invite_channel == "epic" and epic_direct then
+				epic_wait = (Sr4_epic_refresh() ~= 1)
+			end
+		elseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+			use_native_list = (not epic_direct) and (game_is_pc_epicstore() == true)
+			if epic_direct then
+				epic_wait = (Sr4_epic_refresh() ~= 1)
 			end
 		end
 		if use_native_list then
 			vint_dataresponder_request("coop_list_responder", "pause_invite_friends_populate", 0, Coop_connect_operation)
 		end
 		if Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+			if epic_direct then
+				Num_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "join")
+			end
 			Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "join", true)
-		elseif Coop_connect_operation == COOP_INVITE_LIST and invite_channel == "steam" then
-			Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite", false)
+		elseif Coop_connect_operation == COOP_INVITE_LIST then
+			if invite_channel == "epic" and epic_direct then
+				Num_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "invite")
+			elseif invite_channel == "steam" then
+				Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite", false)
+			end
 		end
 		
 		if Invite_friends_error ~= 0 then
@@ -341,7 +365,9 @@ function pause_invite_friends_get_list()
 		end
 
 		if Num_friends == 0 then
-			if Coop_connect_operation == COOP_INVITE_LIST then
+			if epic_wait then
+				Data = { [1] = SEARCHING_OPTION }
+			elseif Coop_connect_operation == COOP_INVITE_LIST then
 				Data = { [1] = NO_FRIENDS_FOUND_OPTION }
 			else
 				Data = { [1] = NO_GAMES_FOUND_OPTION }
@@ -363,8 +389,13 @@ function pause_invite_friends_get_list()
 		end
 	
 		if game_get_platform() == "PC" and (game_get_sub_platform() ~= "PCGP") then -- Only search once on PC
-			Search_thread = -1
-			break
+			if epic_wait and epic_wait_ticks < 24 then
+				epic_wait_ticks = epic_wait_ticks + 1
+				delay(0.15)
+			else
+				Search_thread = -1
+				break
+			end
 		end
 	
 		if game_get_platform() == "XBOX3" or (game_get_sub_platform() == "PCGP") then -- HVS_ASL[PRINCE] 05-14-2014: Since it takes a while to do, don't update the list so quickly on the Xbox One
@@ -404,27 +435,45 @@ end
 --HVS_JPM[KING] 12/11/2014: added invite_flags from XBOX3 version to differentiate between friends online playing the game and ones just online
 function pause_invite_friends_populate(name, id, invite_tag, invite_flags)
 	Num_friends = Num_friends + 1
-	Data[Num_friends] = { type = TYPE_BUTTON, label = Sr4_make_label(name), raw_label = name, id = Num_friends, invite_tag = invite_tag, invite_flags = invite_flags, channel = "epic", epic_index = (Num_friends - 1) }
+	local label_suffix = ""
+	if Coop_connect_operation ~= COOP_SYSLINK_JOIN_LIST then
+		label_suffix = " (Epic)"
+	end
+	Data[Num_friends] = { type = TYPE_BUTTON, label = Sr4_make_label(name, label_suffix), raw_label = name, id = Num_friends, invite_tag = invite_tag, invite_flags = invite_flags, channel = "epic", epic_index = (Num_friends - 1) }
 end
 
 function pause_invite_friends_do_responder()
 	Num_friends = 0
 	Data = { }
-	local use_native_list = (Coop_connect_operation == COOP_SYSLINK_JOIN_LIST) or (game_is_pc_epicstore() == true)
+	local use_native_list = (Coop_connect_operation == COOP_SYSLINK_JOIN_LIST)
 	local invite_channel = ""
+	local epic_direct = (not Sr4_is_steam_mode()) and Sr4_epic_available()
 	if Coop_connect_operation == COOP_INVITE_LIST then
 		invite_channel = Sr4_invite_channel()
-		if invite_channel ~= "epic" then
-			use_native_list = false
+		use_native_list = (invite_channel == "epic") and (not epic_direct) and (game_is_pc_epicstore() == true)
+		if invite_channel == "epic" and epic_direct then
+			Sr4_epic_refresh()
+		end
+	elseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+		use_native_list = (not epic_direct) and (game_is_pc_epicstore() == true)
+		if epic_direct then
+			Sr4_epic_refresh()
 		end
 	end
 	if use_native_list then
 		vint_dataresponder_request("coop_list_responder", "pause_invite_friends_populate", 0, Coop_connect_operation)
 	end
 	if Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+		if epic_direct then
+			Num_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "join")
+		end
 		Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "join", true)
-	elseif Coop_connect_operation == COOP_INVITE_LIST and invite_channel == "steam" then
-		Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite", false)
+	elseif Coop_connect_operation == COOP_INVITE_LIST then
+		if invite_channel == "epic" and epic_direct then
+			Num_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "invite")
+		elseif invite_channel == "steam" then
+			Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite", false)
+		end
 	end
 
 	if Num_friends == 0 then
@@ -605,6 +654,14 @@ function pause_invite_friends_button_a(event, acceleration)
 					local body = vint_insert_values_in_string("MP_INVITE_SENT_BODY", insert_values)
 					dialog_box_message("MP_INVITE_SENT_TITLE", body)
 				end
+			elseif row.epic_remote == true then
+				if game_is_joinable() == false or sr4fix_epic_invite == nil or sr4fix_epic_invite(row.epic_id) == false then
+					local body = vint_insert_values_in_string("INVITE_FAILED_BODY", insert_values)
+					dialog_box_message("INVITE_FAILED_TITLE", body)
+				else
+					local body = vint_insert_values_in_string("MP_INVITE_SENT_BODY", insert_values)
+					dialog_box_message("MP_INVITE_SENT_TITLE", body)
+				end
 			else
 				local epic_index = row.epic_index
 				if epic_index == nil then
@@ -650,6 +707,24 @@ function pause_invite_friends_button_a(event, acceleration)
 				else
 					Sr4_state.pending_join_kind = "steam"
 					Sr4_state.pending_join_tag = row.tag
+					Join_friend_after_display = List:get_selection() - 1
+					push_screen("pause_options_display_cal")
+				end
+			elseif row.epic_remote == true then
+				if sr4fix_epic_can_join == nil or sr4fix_epic_can_join(row.epic_id) == false then
+					local body = vint_insert_values_in_string("INVITE_FAILED_BODY", insert_values)
+					dialog_box_message("INVITE_FAILED_TITLE", body)
+					return
+				end
+				local has_seen_cal_screen = pause_menu_has_seen_display_cal_screen()
+				if has_seen_cal_screen then
+					pause_invite_friends_lock_input(true)
+					Sr4_state.pending_join_kind = ""
+					Sr4_state.pending_join_tag = ""
+					Sr4_join_epic_friend(row.epic_id)
+				else
+					Sr4_state.pending_join_kind = "epic"
+					Sr4_state.pending_join_tag = row.epic_id
 					Join_friend_after_display = List:get_selection() - 1
 					push_screen("pause_options_display_cal")
 				end
@@ -1026,6 +1101,34 @@ local function Sr4_sort_steam_rows(rows)
 	end
 end
 
+function Sr4_epic_available()
+	if Sr4_is_steam_mode() then
+		return false
+	end
+	if sr4fix_epic_available == nil then
+		return false
+	end
+	return sr4fix_epic_available() == true
+end
+
+-- Kicks a (throttled) EOS friends refresh and returns the bridge status:
+-- 0 = unavailable, 1 = ready (friends list + display names resolved), 2 = pending.
+-- On PC the list loop draws once, so pending lists keep looping briefly (0.15s
+-- steps) until the first EOS query and display names have arrived.
+function Sr4_epic_refresh()
+	if Sr4_is_steam_mode() then
+		return 0
+	end
+	if sr4fix_epic_refresh == nil then
+		return 0
+	end
+	local status = sr4fix_epic_refresh()
+	if type(status) ~= "number" then
+		return 0
+	end
+	return status
+end
+
 function Sr4_append_steam_friend_rows(data, count, list_kind, merge_labels)
 	if data == nil then
 		data = {}
@@ -1053,7 +1156,7 @@ function Sr4_append_steam_friend_rows(data, count, list_kind, merge_labels)
 			if keep then
 				local row = {
 					type = TYPE_BUTTON,
-					label = Sr4_make_label(name),
+					label = Sr4_make_label(name, " (Steam)"),
 					raw_label = name,
 					invite_tag = name,
 					channel = "steam",
@@ -1071,34 +1174,68 @@ function Sr4_append_steam_friend_rows(data, count, list_kind, merge_labels)
 		end
 	end
 	Sr4_sort_steam_rows(rows)
-	local old_count = count
-	local added = 0
 	for i = 1, #rows do
 		local row = rows[i]
 		count = count + 1
 		row.id = count
 		data[count] = row
-		added = added + 1
 	end
-	if added > 0 and merge_labels == true then
-		local epic_count = 0
-		for i = 1, old_count do
-			if data[i] ~= nil and data[i].channel == "epic" then
-				epic_count = epic_count + 1
+	return count
+end
+
+function Sr4_append_epic_friend_rows(data, count, list_kind)
+	if data == nil then
+		data = {}
+	end
+	if count == nil then
+		count = 0
+		while data[count + 1] ~= nil do
+			count = count + 1
+		end
+	end
+	if not Sr4_epic_available() or sr4fix_epic_friend_count == nil or sr4fix_epic_friend == nil then
+		return count
+	end
+	local friend_count = sr4fix_epic_friend_count()
+	if type(friend_count) ~= "number" then
+		friend_count = 0
+	end
+	local rows = {}
+	for i = 1, friend_count do
+		local name, epic_id, online, playing, joinable = sr4fix_epic_friend(i)
+		if name ~= nil and epic_id ~= nil then
+			local keep = false
+			if list_kind == "join" then
+				keep = (joinable == true)
+			else
+				keep = (online == true) or (playing == true) or (joinable == true)
+			end
+			if keep then
+				local row = {
+					type = TYPE_BUTTON,
+					label = Sr4_make_label(name, " (Epic)"),
+					raw_label = name,
+					invite_tag = name,
+					channel = "epic",
+					epic_remote = true,
+					tag = epic_id,
+					epic_id = epic_id,
+					online = online == true,
+					playing = playing == true,
+					joinable = joinable == true,
+				}
+				row.rank = Sr4_steam_friend_rank(row, list_kind)
+				row.invite_flags = Sr4_steam_friend_invite_flags(row)
+				rows[#rows + 1] = row
 			end
 		end
-		if epic_count > 0 then
-			for i = 1, old_count do
-				if data[i] ~= nil and data[i].channel == "epic" then
-					data[i].label = Sr4_make_label(data[i].raw_label or data[i].label, " (Epic)")
-				end
-			end
-			for i = old_count + 1, count do
-				if data[i] ~= nil then
-					data[i].label = Sr4_make_label(data[i].raw_label or data[i].label, " (Steam)")
-				end
-			end
-		end
+	end
+	Sr4_sort_steam_rows(rows)
+	for i = 1, #rows do
+		local row = rows[i]
+		count = count + 1
+		row.id = count
+		data[count] = row
 	end
 	return count
 end
@@ -1111,6 +1248,22 @@ function Sr4_join_steam_friend(tag)
 	if not ok then
 		pause_invite_friends_lock_input(false)
 		dialog_box_message("MENU_TITLE_WARNING", "Could not join the Steam friend. Make sure the friend is hosting a joinable co-op game and try again.")
+	end
+	return ok
+end
+
+function Sr4_join_epic_friend(epic_id)
+	local ok = false
+	if epic_id ~= nil and epic_id ~= "" then
+		if sr4fix_epic_can_join == nil or sr4fix_epic_can_join(epic_id) == true then
+			if sr4fix_epic_join ~= nil then
+				ok = sr4fix_epic_join(epic_id) == true
+			end
+		end
+	end
+	if not ok then
+		pause_invite_friends_lock_input(false)
+		dialog_box_message("MENU_TITLE_WARNING", "Could not join the Epic friend. Make sure the friend is hosting a joinable co-op game and try again.")
 	end
 	return ok
 end

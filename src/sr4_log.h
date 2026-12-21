@@ -12,6 +12,10 @@
 #define SR4_LOG_INFO  0
 #define SR4_LOG_DEBUG 1
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Opens/creates <exe dir>\sr4_fix.log. Safe to call from DllMain. */
 void sr4_log_open(void);
 void sr4_log_close(void);
@@ -22,5 +26,9 @@ void sr4_log(int level, const char *fmt, ...);
 
 /* Writes a divider so several launches in one file are easy to tell apart. */
 void sr4_log_banner(const char *what, const char *version);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* SR4_LOG_H */

@@ -42,7 +42,7 @@ if (-not $vcvars) {
 }
 
 $srcDir = Join-Path $root 'src'
-$srcFiles = @(Get-ChildItem -LiteralPath $srcDir -Filter '*.c' -File | Sort-Object Name | ForEach-Object { $_.FullName })
+$srcFiles = @(Get-ChildItem -LiteralPath $srcDir -File | Where-Object { $_.Extension -in '.c', '.cpp' } | Sort-Object Name | ForEach-Object { $_.FullName })
 if ($srcFiles.Count -eq 0) { throw ('Sources not found in: ' + $srcDir) }
 $srcArgs = ($srcFiles | ForEach-Object { '"' + $_ + '"' }) -join ' '
 $dist = Join-Path $root 'dist'

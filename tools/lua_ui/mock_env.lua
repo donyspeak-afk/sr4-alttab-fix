@@ -120,6 +120,7 @@ H = {}
 CFG = {}
 FRIENDS = {}
 EPIC_FRIENDS = {}
+EPIC_REMOTE = {}
 
 function ENV.default_conf()
 	return {
@@ -144,6 +145,8 @@ function ENV.default_conf()
 		syslink = false,
 		online_privilege = true,
 		native_responder = false,
+		epic_available = false,
+		epic_refresh_status = 1,
 	}
 end
 
@@ -168,6 +171,8 @@ function ENV.clear_events()
 		joiner_in_progress = {}, audio = {}, misc = {}, props = {}, respawn = {},
 		epic_join_calls = {}, acceptor = {}, lobby_invite_calls = {},
 		overlay = { steam = 0, epic = 0 }, cfg_sets = {}, label_calls = {},
+		epic_invites = {}, epic_joins = {}, epic_refresh_calls = 0,
+		epic_refresh_last = nil,
 	}
 end
 
@@ -176,8 +181,10 @@ function ENV.reset()
 	CFG = ENV.default_cfg()
 	FRIENDS = {}
 	EPIC_FRIENDS = {}
+	EPIC_REMOTE = {}
 	ENV.delay_stop = false
 	ENV.delay_stop_value = nil
+	ENV.delay_stop_after = nil
 	ENV.clear_events()
 	_rawset(_G, "Online_validator_result", 0)
 end
@@ -442,6 +449,75 @@ function sr4fix_label(s, suffix)
 	return _tostring(s) .. suffix
 end
 
+-- EOS-direct Epic friends bridge (1.1.2): real Epic friends queried/pushed by
+-- sr4_ui.c via EOSSDK exports. EPIC_REMOTE holds { name, epic_id, online,
+-- playing, joinable, invite_ok, can_join_ok, join_ok }. CONF.epic_available
+-- toggles whether the bridge is active (false = native EOS list fallback);
+-- CONF.epic_refresh_status / CONF.epic_refresh_statuses control 0/1/2 status.
+local function find_epic_remote(epic_id)
+	for _, f in _ipairs(EPIC_REMOTE) do
+		if f.epic_id == epic_id or f.name == epic_id then return f end
+	end
+	return nil
+end
+
+function sr4fix_epic_available()
+	return CONF.epic_available == true and CONF.steam_mode ~= true
+end
+
+function sr4fix_epic_refresh()
+	H.epic_refresh_calls = H.epic_refresh_calls + 1
+	local seq = CONF.epic_refresh_statuses
+	local status
+	if _type(seq) == "table" and #seq > 0 then
+		if #seq > 1 then
+			status = table.remove(seq, 1)
+		else
+			status = seq[1]
+		end
+	else
+		status = CONF.epic_refresh_status
+	end
+	if _type(status) ~= "number" then status = 0 end
+	H.epic_refresh_last = status
+	return status
+end
+
+function sr4fix_epic_friend_count()
+	return #EPIC_REMOTE
+end
+
+function sr4fix_epic_friend(i)
+	local f = EPIC_REMOTE[i]
+	if not f then return nil end
+	local eid = f.epic_id
+	if eid == nil then eid = f.tag end
+	if eid == nil then eid = f.name end
+	return f.name, eid, f.online == true, f.playing == true, f.joinable == true
+end
+
+function sr4fix_epic_invite(epic_id)
+	H.epic_invites[#H.epic_invites + 1] = epic_id
+	local f = find_epic_remote(epic_id)
+	if not f then return false end
+	if f.invite_ok ~= nil then return f.invite_ok == true end
+	return true
+end
+
+function sr4fix_epic_can_join(epic_id)
+	local f = find_epic_remote(epic_id)
+	if not f then return false end
+	if f.can_join_ok ~= nil then return f.can_join_ok == true end
+	return f.joinable == true
+end
+
+function sr4fix_epic_join(epic_id)
+	H.epic_joins[#H.epic_joins + 1] = epic_id
+	local f = find_epic_remote(epic_id)
+	if f and f.join_ok == false then return false end
+	return true
+end
+
 -- Platform / game state
 function game_get_platform() return CONF.platform end
 function game_get_sub_platform() return CONF.sub_platform end
@@ -529,7 +605,12 @@ function thread_kill(id) H.killed_threads[#H.killed_threads + 1] = id end
 function thread_yield() end
 function delay(d)
 	H.delays[#H.delays + 1] = d
-	if ENV.delay_stop or (ENV.delay_stop_value ~= nil and d == ENV.delay_stop_value) then
+	local hit = (ENV.delay_stop_value ~= nil and d == ENV.delay_stop_value)
+	if hit and ENV.delay_stop_after ~= nil then
+		ENV.delay_stop_after = ENV.delay_stop_after - 1
+		if ENV.delay_stop_after > 0 then hit = false end
+	end
+	if ENV.delay_stop or hit then
 		_error("SR4_TEST_DELAY_STOP", 0)
 	end
 end

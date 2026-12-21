@@ -54,7 +54,7 @@ $shimSrc = @((Join-Path $tests 'test_shim.c')) +
             ($shimCommon | ForEach-Object { Join-Path $src $_ }) +
             @((Join-Path $src 'sr4_steam.c'))
 $uiSrc = @((Join-Path $tests 'test_ui.c')) +
-          (@('sr4_ui.c', 'sr4_ui_lua_data.c', 'sr4_iat.c', 'sr4_log.c', 'sr4_config.c') | ForEach-Object { Join-Path $src $_ })
+          (@('sr4_ui.c', 'sr4_unicode.cpp', 'sr4_ui_lua_data.c', 'sr4_iat.c', 'sr4_log.c', 'sr4_config.c') | ForEach-Object { Join-Path $src $_ })
 
 $coreExe = Build-TestExe -Name 'test_core' -Sources $coreSrc -Flags @() -Libs @('user32.lib')
 $shimExe = Build-TestExe -Name 'test_shim' -Sources $shimSrc -Flags @('/W4', '/DSR4_SELFTEST') -Libs @('user32.lib', 'ole32.lib')

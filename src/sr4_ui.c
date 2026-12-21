@@ -80,6 +80,7 @@
 #include "sr4_online.h"
 #include "sr4_iat.h"
 #include "sr4_config.h"
+#include "sr4_unicode.h"
 #include "sr4_log.h"
 
 #pragma warning(push)
@@ -106,9 +107,11 @@
 #define SR4_UI_RVA_PENDING_JOIN    0x999AE0u  /* pending-join / synthetic snapshot helper */
 #define SR4_UI_RVA_LOCAL_PUID      0x63CB6C0u /* g_local_puid (EOS_ProductUserId) */
 #define SR4_UI_RVA_EOS_UI_HANDLE   0x67E5F88u /* g_EOS_HUI (EOS_HUI, passthrough init) */
+#define SR4_UI_RVA_EOS_PLATFORM    0x6710A10u /* g_EOSPlatform (EOS_HPlatform) */
 #define SR4_UI_RVA_EPIC_ACCOUNT    0x63CB6B8u /* local EOS_EpicAccountId (passthrough auth) */
 
 #define SR4_UI_APPID               206420u    /* Saints Row IV Steam AppID */
+#define SR4_UI_EOS_PRODUCT_ID      "e23e8f23ec064c6d8b1640167606fac5" /* SR4 EOS product id */
 #define SR4_LUA_GLOBALSINDEX       (-10002)
 #define SR4_LUA_TFUNCTION          6
 #define SR4_UI_SCRIPT_MAX          8
@@ -422,6 +425,514 @@ static int ui_steam_ctx(Sr4UiSteam *s, ISteamFriends **fr_out, ISteamUser **us_o
     return 1;
 }
 
+/* ============================================================ EOS-direct friends (Epic passthrough)
+ *
+ * In EOS passthrough mode the game keeps calling legacy Steam friend paths
+ * for its native invite/join responder (the native pool ends up holding the
+ * local Steam friends, not Epic friends).  Instead of relying on that, the
+ * bridge below talks to the real EOSSDK-Win64-Shipping.dll loaded by the game
+ * (Epic backend only; in STEAM shim mode there is no real EOS module and
+ * sr4fix_epic_available() reports false, so Lua falls back to its native
+ * path).  Verified layouts/signatures are documented in
+ * D:\sr4-re\reports\eos_shim_spec.md and IMPL_NOTES.md. */
+
+typedef struct Sr4EosOptsFriends {
+    int32_t ApiVersion; int32_t _pad;
+    void *LocalUserId;
+} Sr4EosOptsFriends;
+
+typedef struct Sr4EosOptsFriendIndex {
+    int32_t ApiVersion; int32_t _pad;
+    void *LocalUserId;
+    int32_t Index; int32_t _pad2;
+} Sr4EosOptsFriendIndex;
+
+typedef struct Sr4EosOptsTarget {
+    int32_t ApiVersion; int32_t _pad;
+    void *LocalUserId;
+    void *TargetUserId;
+} Sr4EosOptsTarget;
+
+typedef struct Sr4EosOptsExtMapping {
+    int32_t ApiVersion; int32_t _pad;
+    void *LocalUserId;
+    int32_t AccountIdType; int32_t _pad2;
+    const char *AccountId;
+} Sr4EosOptsExtMapping;
+
+typedef struct Sr4EosOptsQueryExtMappings {
+    int32_t ApiVersion; int32_t _pad;
+    void *LocalUserId;
+    int32_t AccountIdType; int32_t _pad2;
+    const char *const *AccountIds;
+    uint32_t Count; uint32_t _pad3;
+} Sr4EosOptsQueryExtMappings;
+
+typedef struct Sr4EosOptsSendInvite {
+    int32_t ApiVersion; int32_t _pad;
+    const char *SessionName;
+    void *LocalUserId;
+    void *TargetUserId;
+} Sr4EosOptsSendInvite;
+
+typedef void (__cdecl *fn_eos_simple_cb)(const void *info);
+typedef int32_t (__cdecl *fn_eos_query_friends)(void *h, const Sr4EosOptsFriends *opts, void *cd, fn_eos_simple_cb cb);
+typedef int32_t (__cdecl *fn_eos_get_friends_count)(void *h, const Sr4EosOptsFriends *opts);
+typedef void *(__cdecl *fn_eos_get_friend_at_index)(void *h, const Sr4EosOptsFriendIndex *opts);
+typedef int32_t (__cdecl *fn_eos_get_friend_status)(void *h, const Sr4EosOptsTarget *opts);
+typedef int32_t (__cdecl *fn_eos_query_user_info)(void *h, const Sr4EosOptsTarget *opts, void *cd, fn_eos_simple_cb cb);
+typedef int32_t (__cdecl *fn_eos_copy_user_info)(void *h, const Sr4EosOptsTarget *opts, void **out_info);
+typedef void (__cdecl *fn_eos_info_release)(void *info);
+typedef int32_t (__cdecl *fn_eos_has_presence)(void *h, const Sr4EosOptsTarget *opts);
+typedef int32_t (__cdecl *fn_eos_copy_presence)(void *h, const Sr4EosOptsTarget *opts, void **out_info);
+typedef void *(__cdecl *fn_eos_get_ext_mapping)(void *h, const Sr4EosOptsExtMapping *opts);
+typedef int32_t (__cdecl *fn_eos_query_ext_mappings)(void *h, const Sr4EosOptsQueryExtMappings *opts, void *cd, fn_eos_simple_cb cb);
+typedef int32_t (__cdecl *fn_eos_send_invite)(void *h, const Sr4EosOptsSendInvite *opts, void *cd, fn_eos_simple_cb cb);
+typedef int32_t (__cdecl *fn_eos_id_to_string)(void *id, char *out, int32_t *len);
+typedef int32_t (__cdecl *fn_eos_id_is_valid)(void *id);
+typedef void *(__cdecl *fn_eos_id_from_string)(const char *s);
+typedef void *(__cdecl *fn_eos_get_iface)(void *platform);
+
+#define UI_EOS_NAME_CACHE   128
+#define UI_EOS_NAME_LEN     128
+#define UI_EOS_MAPPING_MAX  100
+
+typedef struct UiEosNameEntry {
+    char id[40];
+    char name[UI_EOS_NAME_LEN];
+    ULONGLONG info_tick;   /* last QueryUserInfo request (ms) */
+} UiEosNameEntry;
+
+typedef struct Sr4UiEos {
+    LONG state;            /* 0 = unresolved, 1 = exports ok, 2 = resolve failed */
+    HMODULE mod;
+    fn_eos_get_iface GetFriendsIface;
+    fn_eos_get_iface GetUserInfoIface;
+    fn_eos_get_iface GetPresenceIface;
+    fn_eos_get_iface GetConnectIface;
+    fn_eos_get_iface GetSessionsIface;
+    fn_eos_query_friends QueryFriends;
+    fn_eos_get_friends_count GetFriendsCount;
+    fn_eos_get_friend_at_index GetFriendAtIndex;
+    fn_eos_get_friend_status GetStatus;
+    fn_eos_query_user_info QueryUserInfo;
+    fn_eos_copy_user_info CopyUserInfo;
+    fn_eos_info_release UserInfoRelease;
+    fn_eos_has_presence HasPresence;
+    fn_eos_copy_presence CopyPresence;
+    fn_eos_info_release PresenceInfoRelease;
+    fn_eos_get_ext_mapping GetExternalAccountMapping;
+    fn_eos_query_ext_mappings QueryExternalAccountMappings;
+    fn_eos_send_invite SendInvite;
+    fn_eos_id_to_string EpicIdToString;
+    fn_eos_id_is_valid EpicIdIsValid;
+    fn_eos_id_from_string EpicIdFromString;
+    int friends_updated;   /* QueryFriends callback fired; defer follow-up queries */
+    int friends_queried;   /* at least one QueryFriends callback succeeded */
+    int names_pending;     /* display names still missing for some EOS friends */
+    ULONGLONG last_query;
+    ULONGLONG last_followup;
+    ULONGLONG last_mapping_query;
+    ULONGLONG names_wait_start;
+    int name_count;
+    UiEosNameEntry names[UI_EOS_NAME_CACHE];
+} Sr4UiEos;
+
+typedef struct Sr4UiEosCtx {
+    void *platform;
+    void *account;   /* local EOS_EpicAccountId */
+    void *puid;      /* local EOS_ProductUserId */
+    void *friends;
+    void *userinfo;
+    void *presence;
+    void *connect;
+    void *sessions;
+} Sr4UiEosCtx;
+
+static Sr4UiEos g_ui_eos;
+static SRWLOCK g_ui_eos_lock = SRWLOCK_INIT;
+
+static int32_t ui_read_i32(const unsigned char *p) {
+    int32_t v = 0;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static const char *ui_read_strptr(const unsigned char *p) {
+    const char *v = NULL;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+#define SR4_UI_EOS_LOAD(field, type, name) \
+    do { \
+        s->field = (type)(void *)GetProcAddress(s->mod, name); \
+        if (!s->field) { \
+            sr4_log(SR4_LOG_DEBUG, "ui: EOSSDK missing export %s", name); \
+            ok = 0; \
+        } \
+    } while (0)
+
+static int ui_eos_resolve_exports(Sr4UiEos *s) {
+    int ok = 1;
+    memset(s, 0, sizeof(*s));
+    s->mod = GetModuleHandleA("EOSSDK-Win64-Shipping.dll");
+    if (!s->mod) return 0;
+    SR4_UI_EOS_LOAD(GetFriendsIface, fn_eos_get_iface, "EOS_Platform_GetFriendsInterface");
+    SR4_UI_EOS_LOAD(GetUserInfoIface, fn_eos_get_iface, "EOS_Platform_GetUserInfoInterface");
+    SR4_UI_EOS_LOAD(GetPresenceIface, fn_eos_get_iface, "EOS_Platform_GetPresenceInterface");
+    SR4_UI_EOS_LOAD(GetConnectIface, fn_eos_get_iface, "EOS_Platform_GetConnectInterface");
+    SR4_UI_EOS_LOAD(GetSessionsIface, fn_eos_get_iface, "EOS_Platform_GetSessionsInterface");
+    SR4_UI_EOS_LOAD(QueryFriends, fn_eos_query_friends, "EOS_Friends_QueryFriends");
+    SR4_UI_EOS_LOAD(GetFriendsCount, fn_eos_get_friends_count, "EOS_Friends_GetFriendsCount");
+    SR4_UI_EOS_LOAD(GetFriendAtIndex, fn_eos_get_friend_at_index, "EOS_Friends_GetFriendAtIndex");
+    SR4_UI_EOS_LOAD(GetStatus, fn_eos_get_friend_status, "EOS_Friends_GetStatus");
+    SR4_UI_EOS_LOAD(QueryUserInfo, fn_eos_query_user_info, "EOS_UserInfo_QueryUserInfo");
+    SR4_UI_EOS_LOAD(CopyUserInfo, fn_eos_copy_user_info, "EOS_UserInfo_CopyUserInfo");
+    SR4_UI_EOS_LOAD(UserInfoRelease, fn_eos_info_release, "EOS_UserInfo_Release");
+    SR4_UI_EOS_LOAD(HasPresence, fn_eos_has_presence, "EOS_Presence_HasPresence");
+    SR4_UI_EOS_LOAD(CopyPresence, fn_eos_copy_presence, "EOS_Presence_CopyPresence");
+    SR4_UI_EOS_LOAD(PresenceInfoRelease, fn_eos_info_release, "EOS_Presence_Info_Release");
+    SR4_UI_EOS_LOAD(GetExternalAccountMapping, fn_eos_get_ext_mapping, "EOS_Connect_GetExternalAccountMapping");
+    SR4_UI_EOS_LOAD(QueryExternalAccountMappings, fn_eos_query_ext_mappings, "EOS_Connect_QueryExternalAccountMappings");
+    SR4_UI_EOS_LOAD(SendInvite, fn_eos_send_invite, "EOS_Sessions_SendInvite");
+    SR4_UI_EOS_LOAD(EpicIdToString, fn_eos_id_to_string, "EOS_EpicAccountId_ToString");
+    SR4_UI_EOS_LOAD(EpicIdIsValid, fn_eos_id_is_valid, "EOS_EpicAccountId_IsValid");
+    SR4_UI_EOS_LOAD(EpicIdFromString, fn_eos_id_from_string, "EOS_EpicAccountId_FromString");
+    return ok;
+}
+#undef SR4_UI_EOS_LOAD
+
+static Sr4UiEos *ui_eos_exports(void) {
+    Sr4UiEos *s = &g_ui_eos;
+    int ok;
+    AcquireSRWLockExclusive(&g_ui_eos_lock);
+    if (s->state == 0) {
+        s->state = ui_eos_resolve_exports(s) ? 1 : 2;
+        if (s->state == 2) {
+            sr4_log(SR4_LOG_DEBUG, "ui: EOSSDK-Win64-Shipping.dll export resolution failed; Epic friend bridge disabled");
+        }
+    }
+    ok = (s->state == 1);
+    ReleaseSRWLockExclusive(&g_ui_eos_lock);
+    return ok ? s : NULL;
+}
+
+static int ui_eos_ctx(Sr4UiEos *s, Sr4UiEosCtx *ctx) {
+    void *platform, *account, *puid;
+    static LONG warned;
+    if (!s || !ctx || !g_ui.base || g_ui.steam_mode) return 0;
+    platform = *(void * volatile *)(g_ui.base + SR4_UI_RVA_EOS_PLATFORM);
+    account = *(void * volatile *)(g_ui.base + SR4_UI_RVA_EPIC_ACCOUNT);
+    puid = *(void * volatile *)(g_ui.base + SR4_UI_RVA_LOCAL_PUID);
+    if (!platform || !account || !puid) {
+        if (InterlockedCompareExchange(&warned, 1, 0) == 0) {
+            sr4_log(SR4_LOG_DEBUG, "ui: EOS bridge context not ready (platform=%08x account=%08x puid=%08x)",
+                    (unsigned)((uintptr_t)platform & 0xFFFFFFFFu),
+                    (unsigned)((uintptr_t)account & 0xFFFFFFFFu),
+                    (unsigned)((uintptr_t)puid & 0xFFFFFFFFu));
+        }
+        return 0;
+    }
+    if (!s->EpicIdIsValid(account)) return 0;
+    if (!ui_eos_puid_is_valid(puid)) return 0;
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->platform = platform;
+    ctx->account = account;
+    ctx->puid = puid;
+    ctx->friends = s->GetFriendsIface(platform);
+    ctx->userinfo = s->GetUserInfoIface(platform);
+    ctx->presence = s->GetPresenceIface(platform);
+    ctx->connect = s->GetConnectIface(platform);
+    ctx->sessions = s->GetSessionsIface(platform);
+    if (!ctx->friends || !ctx->userinfo || !ctx->presence || !ctx->connect || !ctx->sessions) return 0;
+    return 1;
+}
+
+static int ui_eos_id_to_cstr(Sr4UiEos *s, void *id, char *buf, int cap) {
+    int32_t len;
+    if (!s || !id || !buf || cap <= 0) return 0;
+    buf[0] = 0;
+    len = (int32_t)cap;
+    if (s->EpicIdToString(id, buf, &len) != 0) {
+        buf[0] = 0;
+        return 0;
+    }
+    buf[cap - 1] = 0;
+    return buf[0] ? 1 : 0;
+}
+
+static UiEosNameEntry *ui_eos_cache_find(Sr4UiEos *s, const char *id) {
+    int i;
+    if (!s || !id) return NULL;
+    for (i = 0; i < s->name_count; i++) {
+        if (strcmp(s->names[i].id, id) == 0) return &s->names[i];
+    }
+    return NULL;
+}
+
+static UiEosNameEntry *ui_eos_cache_add(Sr4UiEos *s, const char *id) {
+    UiEosNameEntry *e = ui_eos_cache_find(s, id);
+    if (e) return e;
+    if (s->name_count >= UI_EOS_NAME_CACHE || strlen(id) >= sizeof(s->names[0].id)) return NULL;
+    e = &s->names[s->name_count++];
+    memset(e, 0, sizeof(*e));
+    strncpy(e->id, id, sizeof(e->id) - 1);
+    return e;
+}
+
+static void __cdecl ui_eos_friends_query_done(const void *info) {
+    int32_t rc = info ? ui_read_i32((const unsigned char *)info) : -1;
+    if (rc == 0) {
+        g_ui_eos.friends_updated = 1;
+        g_ui_eos.friends_queried = 1;
+    }
+    sr4_log(SR4_LOG_DEBUG, "ui: EOS_Friends_QueryFriends completed (result=%d)", (int)rc);
+}
+
+static void __cdecl ui_eos_user_info_done(const void *info) {
+    int32_t rc = info ? ui_read_i32((const unsigned char *)info) : -1;
+    if (rc != 0) {
+        sr4_log(SR4_LOG_DEBUG, "ui: EOS_UserInfo_QueryUserInfo completed with error (result=%d)", (int)rc);
+    }
+}
+
+static void __cdecl ui_eos_ext_mappings_done(const void *info) {
+    int32_t rc = info ? ui_read_i32((const unsigned char *)info) : -1;
+    sr4_log(SR4_LOG_DEBUG, "ui: EOS_Connect_QueryExternalAccountMappings completed (result=%d)", (int)rc);
+}
+
+static void __cdecl ui_eos_send_invite_done(const void *info) {
+    int32_t rc = info ? ui_read_i32((const unsigned char *)info) : -1;
+    sr4_log(SR4_LOG_INFO, "ui: EOS_Sessions_SendInvite completed (result=%d)", (int)rc);
+}
+
+static void ui_eos_request_query(Sr4UiEos *s, Sr4UiEosCtx *ctx, int force) {
+    ULONGLONG now = GetTickCount64();
+    Sr4EosOptsFriends opts;
+    int32_t rc;
+    if (!force && g_ui_eos.last_query != 0 && now - g_ui_eos.last_query < 4000) return;
+    g_ui_eos.last_query = now;
+    opts.ApiVersion = 1;
+    opts._pad = 0;
+    opts.LocalUserId = ctx->account;
+    rc = s->QueryFriends(ctx->friends, &opts, NULL, ui_eos_friends_query_done);
+    sr4_log(SR4_LOG_DEBUG, "ui: EOS_Friends_QueryFriends requested (rc=%d)", (int)rc);
+}
+
+static void ui_eos_request_user_info(Sr4UiEos *s, Sr4UiEosCtx *ctx, void *target, const char *id) {
+    UiEosNameEntry *e;
+    ULONGLONG now = GetTickCount64();
+    Sr4EosOptsTarget opts;
+    if (!target || !id || !id[0]) return;
+    e = ui_eos_cache_add(s, id);
+    if (e && e->info_tick != 0 && now - e->info_tick < 15000) return;
+    if (e) e->info_tick = now ? now : 1;
+    opts.ApiVersion = 1;
+    opts._pad = 0;
+    opts.LocalUserId = ctx->account;
+    opts.TargetUserId = target;
+    (void)s->QueryUserInfo(ctx->userinfo, &opts, NULL, ui_eos_user_info_done);
+}
+
+/* Fills out with the display name. Returns 1 when a real name was found (and
+ * refreshes the cache); returns 0 and queues QueryUserInfo on a cache miss. */
+static int ui_eos_get_display_name(Sr4UiEos *s, Sr4UiEosCtx *ctx, void *target, const char *id,
+                                   char *out, int cap) {
+    void *info = NULL;
+    Sr4EosOptsTarget opts;
+    UiEosNameEntry *e;
+    const char *dn;
+    out[0] = 0;
+    opts.ApiVersion = 3;
+    opts._pad = 0;
+    opts.LocalUserId = ctx->account;
+    opts.TargetUserId = target;
+    if (s->CopyUserInfo(ctx->userinfo, &opts, &info) == 0 && info) {
+        dn = ui_read_strptr((const unsigned char *)info + 0x18);
+        if (dn && dn[0]) {
+            strncpy(out, dn, (size_t)cap - 1);
+            out[cap - 1] = 0;
+        }
+        s->UserInfoRelease(info);
+    }
+    if (out[0]) {
+        e = ui_eos_cache_add(s, id);
+        if (e) {
+            strncpy(e->name, out, sizeof(e->name) - 1);
+            e->name[sizeof(e->name) - 1] = 0;
+        }
+        return 1;
+    }
+    e = ui_eos_cache_find(s, id);
+    if (e && e->name[0]) {
+        strncpy(out, e->name, (size_t)cap - 1);
+        out[cap - 1] = 0;
+        return 1;
+    }
+    ui_eos_request_user_info(s, ctx, target, id);
+    return 0;
+}
+
+/* Reads presence for one Epic friend. online = presence Status != 0;
+ * playing = presence belongs to SR4 (ProductId match); joinable = SR4
+ * presence carries the "joinable" record with a non-zero value. */
+static void ui_eos_get_presence(Sr4UiEos *s, Sr4UiEosCtx *ctx, void *target,
+                                int *online, int *playing, int *joinable) {
+    Sr4EosOptsTarget opts;
+    int32_t has;
+    void *info = NULL;
+    *online = 0;
+    *playing = 0;
+    *joinable = 0;
+    opts.ApiVersion = 1;
+    opts._pad = 0;
+    opts.LocalUserId = ctx->account;
+    opts.TargetUserId = target;
+    has = s->HasPresence(ctx->presence, &opts);
+    if (!has) return;
+    opts.ApiVersion = 3;
+    if (s->CopyPresence(ctx->presence, &opts, &info) != 0 || !info) return;
+    if (ui_read_i32((const unsigned char *)info + 4) != 0) {
+        const char *pid = ui_read_strptr((const unsigned char *)info + 0x10);
+        *online = 1;
+        if (pid && strcmp(pid, SR4_UI_EOS_PRODUCT_ID) == 0) {
+            int32_t count = ui_read_i32((const unsigned char *)info + 0x30);
+            const char *records = ui_read_strptr((const unsigned char *)info + 0x38);
+            int i;
+            *playing = 1;
+            if (records && count > 0 && count <= 128) {
+                for (i = 0; i < count; i++) {
+                    const unsigned char *rec = (const unsigned char *)records + (size_t)i * 0x18u;
+                    const char *key = ui_read_strptr(rec + 8);
+                    const char *val = ui_read_strptr(rec + 0x10);
+                    if (key && _stricmp(key, "joinable") == 0) {
+                        if (val && val[0] && strcmp(val, "0") != 0) *joinable = 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    s->PresenceInfoRelease(info);
+}
+
+/* Queries PUID mappings for the current EOS friends (async, throttled) so a
+ * later invite/join can resolve the friend's ProductUserId synchronously. */
+static void ui_eos_request_mappings(Sr4UiEos *s, Sr4UiEosCtx *ctx, int force) {
+    static char ids[UI_EOS_MAPPING_MAX][40];
+    static const char *ptrs[UI_EOS_MAPPING_MAX];
+    ULONGLONG now = GetTickCount64();
+    Sr4EosOptsFriends fopts;
+    Sr4EosOptsQueryExtMappings qopts;
+    int32_t count, i, n = 0;
+    if (!ctx->connect || g_ui.base == NULL) return;
+    if (!force && g_ui_eos.last_mapping_query != 0 && now - g_ui_eos.last_mapping_query < 10000) return;
+    g_ui_eos.last_mapping_query = now ? now : 1;
+    fopts.ApiVersion = 1;
+    fopts._pad = 0;
+    fopts.LocalUserId = ctx->account;
+    count = s->GetFriendsCount(ctx->friends, &fopts);
+    if (count <= 0) return;
+    if (count > UI_EOS_MAPPING_MAX) count = UI_EOS_MAPPING_MAX;
+    for (i = 0; i < count; i++) {
+        Sr4EosOptsFriendIndex fopts2;
+        void *target;
+        fopts2.ApiVersion = 1;
+        fopts2._pad = 0;
+        fopts2.LocalUserId = ctx->account;
+        fopts2.Index = i;
+        fopts2._pad2 = 0;
+        target = s->GetFriendAtIndex(ctx->friends, &fopts2);
+        if (!target || !s->EpicIdIsValid(target)) continue;
+        if (!ui_eos_id_to_cstr(s, target, ids[n], (int)sizeof(ids[n]))) continue;
+        ptrs[n] = ids[n];
+        n++;
+    }
+    if (n <= 0) return;
+    qopts.ApiVersion = 1;
+    qopts._pad = 0;
+    qopts.LocalUserId = ctx->puid;
+    qopts.AccountIdType = 0; /* Epic account id -> ProductUserId */
+    qopts._pad2 = 0;
+    qopts.AccountIds = ptrs;
+    qopts.Count = (uint32_t)n;
+    qopts._pad3 = 0;
+    (void)s->QueryExternalAccountMappings(ctx->connect, &qopts, NULL, ui_eos_ext_mappings_done);
+    sr4_log(SR4_LOG_DEBUG, "ui: EOS external account mapping query requested for %d friends", (int)n);
+}
+
+static void ui_eos_followups(Sr4UiEos *s, Sr4UiEosCtx *ctx) {
+    Sr4EosOptsFriends fopts;
+    int32_t count, i;
+    int pending = 0;
+    fopts.ApiVersion = 1;
+    fopts._pad = 0;
+    fopts.LocalUserId = ctx->account;
+    count = s->GetFriendsCount(ctx->friends, &fopts);
+    if (count > UI_EOS_NAME_CACHE) count = UI_EOS_NAME_CACHE;
+    for (i = 0; i < count; i++) {
+        Sr4EosOptsFriendIndex fopts2;
+        char id[40];
+        char name[UI_EOS_NAME_LEN];
+        void *target;
+        fopts2.ApiVersion = 1;
+        fopts2._pad = 0;
+        fopts2.LocalUserId = ctx->account;
+        fopts2.Index = i;
+        fopts2._pad2 = 0;
+        target = s->GetFriendAtIndex(ctx->friends, &fopts2);
+        if (!target || !s->EpicIdIsValid(target)) continue;
+        if (!ui_eos_id_to_cstr(s, target, id, (int)sizeof(id))) continue;
+        if (!ui_eos_get_display_name(s, ctx, target, id, name, (int)sizeof(name))) pending++;
+    }
+    if (pending > 0) {
+        if (g_ui_eos.names_pending == 0 || g_ui_eos.names_wait_start == 0)
+            g_ui_eos.names_wait_start = GetTickCount64();
+    } else {
+        g_ui_eos.names_wait_start = 0;
+    }
+    g_ui_eos.names_pending = pending;
+    ui_eos_request_mappings(s, ctx, 0);
+}
+
+/* 1 = friends list queried and display names settled (or waited long enough),
+ * 0 = first QueryFriends still in flight / names still loading. */
+static int ui_eos_ready_state(ULONGLONG now) {
+    if (!g_ui_eos.friends_queried) return 0;
+    if (g_ui_eos.names_pending > 0) {
+        if (g_ui_eos.names_wait_start == 0 || now - g_ui_eos.names_wait_start < 4000) return 0;
+    }
+    return 1;
+}
+
+/* Resolves an EpicAccountId string to the mapped ProductUserId handle.
+ * Returns NULL when the mapping is not cached yet (and queues a query). */
+static void *ui_eos_lookup_puid(Sr4UiEos *s, Sr4UiEosCtx *ctx, const char *epic_id) {
+    Sr4EosOptsExtMapping opts;
+    void *puid;
+    if (!ctx->connect) return NULL;
+    opts.ApiVersion = 1;
+    opts._pad = 0;
+    opts.LocalUserId = ctx->puid;
+    opts.AccountIdType = 0; /* Epic account id */
+    opts._pad2 = 0;
+    opts.AccountId = epic_id;
+    puid = s->GetExternalAccountMapping(ctx->connect, &opts);
+    if (puid && ui_eos_puid_is_valid(puid)) return puid;
+    return NULL;
+}
+
+static int ui_eos_valid_epic_id_arg(const char *s, size_t len) {
+    size_t i;
+    if (!s || len == 0 || len > 39 || strlen(s) != len) return 0;
+    for (i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return 0;
+    }
+    return 1;
+}
+
 /* ============================================================ bridge functions */
 
 static int ui_push_bool(void *L, int v) {
@@ -617,6 +1128,237 @@ static int __cdecl ui_lua_sr4fix_steam_join(void *L) {
     return ui_push_bool(L, ok);
 }
 
+/* ============================================================ EOS-direct Lua bridge */
+
+static int ui_eos_parse_epic_id_arg(void *L, int arg, char *out, int cap) {
+    size_t len = 0;
+    const char *s = g_ui.tolstring(L, arg, &len);
+    if (!s || len == 0 || len >= (size_t)cap) return 0;
+    if (!ui_eos_valid_epic_id_arg(s, len)) return 0;
+    memcpy(out, s, len);
+    out[len] = 0;
+    return 1;
+}
+
+static int ui_eos_count_friends(Sr4UiEos *s, Sr4UiEosCtx *ctx) {
+    Sr4EosOptsFriends opts;
+    int32_t count, i;
+    int n = 0;
+    opts.ApiVersion = 1;
+    opts._pad = 0;
+    opts.LocalUserId = ctx->account;
+    count = s->GetFriendsCount(ctx->friends, &opts);
+    if (count <= 0) return 0;
+    if (count > 512) count = 512;
+    for (i = 0; i < count; i++) {
+        Sr4EosOptsFriendIndex idx;
+        Sr4EosOptsTarget st;
+        void *target;
+        idx.ApiVersion = 1;
+        idx._pad = 0;
+        idx.LocalUserId = ctx->account;
+        idx.Index = i;
+        idx._pad2 = 0;
+        target = s->GetFriendAtIndex(ctx->friends, &idx);
+        if (!target || !s->EpicIdIsValid(target)) continue;
+        st.ApiVersion = 1;
+        st._pad = 0;
+        st.LocalUserId = ctx->account;
+        st.TargetUserId = target;
+        if (s->GetStatus(ctx->friends, &st) == 3) n++; /* EOS_FS_Friends */
+    }
+    return n;
+}
+
+static int __cdecl ui_lua_sr4fix_epic_available(void *L) {
+    Sr4UiEos *s = ui_eos_exports();
+    Sr4UiEosCtx ctx;
+    return ui_push_bool(L, (s && ui_eos_ctx(s, &ctx)) ? 1 : 0);
+}
+
+/* Kicks a throttled EOS friends query, runs name/mapping follow-ups when data
+ * changes (or every 0.5 s), and reports: 0 = unavailable, 1 = ready,
+ * 2 = first query / display names still pending. */
+static int __cdecl ui_lua_sr4fix_epic_refresh(void *L) {
+    Sr4UiEos *s = ui_eos_exports();
+    Sr4UiEosCtx ctx;
+    ULONGLONG now;
+    int status;
+    if (!s || !ui_eos_ctx(s, &ctx)) {
+        g_ui.pushinteger(L, 0);
+        return 1;
+    }
+    now = GetTickCount64();
+    ui_eos_request_query(s, &ctx, 0);
+    if (g_ui_eos.friends_updated || g_ui_eos.last_followup == 0 || now - g_ui_eos.last_followup >= 500) {
+        g_ui_eos.friends_updated = 0;
+        g_ui_eos.last_followup = now ? now : 1;
+        ui_eos_followups(s, &ctx);
+    }
+    status = ui_eos_ready_state(now) ? 1 : 2;
+    g_ui.pushinteger(L, (ptrdiff_t)status);
+    return 1;
+}
+
+static int __cdecl ui_lua_sr4fix_epic_friend_count(void *L) {
+    Sr4UiEos *s = ui_eos_exports();
+    Sr4UiEosCtx ctx;
+    int n = 0;
+    if (s && ui_eos_ctx(s, &ctx)) n = ui_eos_count_friends(s, &ctx);
+    g_ui.pushinteger(L, (ptrdiff_t)n);
+    return 1;
+}
+
+static int __cdecl ui_lua_sr4fix_epic_friend(void *L) {
+    Sr4UiEos *s = ui_eos_exports();
+    Sr4UiEosCtx ctx;
+    size_t arglen = 0;
+    const char *args;
+    uint64_t idx64 = 0;
+    Sr4EosOptsFriends opts;
+    int32_t count, i, seen = 0;
+    void *target = NULL;
+    char id[40];
+    char name[UI_EOS_NAME_LEN];
+    int online = 0, playing = 0, joinable = 0;
+
+    args = g_ui.tolstring(L, 1, &arglen);
+    if (!args || !ui_parse_u64_dec(args, arglen, &idx64)) return 0;
+    if (idx64 < 1 || idx64 > 512) return 0;
+    if (!s || !ui_eos_ctx(s, &ctx)) return 0;
+
+    opts.ApiVersion = 1;
+    opts._pad = 0;
+    opts.LocalUserId = ctx.account;
+    count = s->GetFriendsCount(ctx.friends, &opts);
+    if (count > 512) count = 512;
+    for (i = 0; i < count; i++) {
+        Sr4EosOptsFriendIndex idx;
+        Sr4EosOptsTarget st;
+        void *cand;
+        idx.ApiVersion = 1;
+        idx._pad = 0;
+        idx.LocalUserId = ctx.account;
+        idx.Index = i;
+        idx._pad2 = 0;
+        cand = s->GetFriendAtIndex(ctx.friends, &idx);
+        if (!cand || !s->EpicIdIsValid(cand)) continue;
+        st.ApiVersion = 1;
+        st._pad = 0;
+        st.LocalUserId = ctx.account;
+        st.TargetUserId = cand;
+        if (s->GetStatus(ctx.friends, &st) != 3) continue;
+        seen++;
+        if ((uint64_t)seen == idx64) {
+            target = cand;
+            break;
+        }
+    }
+    if (!target) return 0;
+    if (!ui_eos_id_to_cstr(s, target, id, (int)sizeof(id))) return 0;
+
+    name[0] = 0;
+    if (!ui_eos_get_display_name(s, &ctx, target, id, name, (int)sizeof(name)) || name[0] == 0) {
+        strncpy(name, id, sizeof(name) - 1);
+        name[sizeof(name) - 1] = 0;
+    }
+    ui_eos_get_presence(s, &ctx, target, &online, &playing, &joinable);
+
+    g_ui.pushstring(L, name);
+    g_ui.pushstring(L, id);
+    g_ui.pushboolean(L, online);
+    g_ui.pushboolean(L, playing);
+    g_ui.pushboolean(L, joinable);
+    return 5;
+}
+
+static int __cdecl ui_lua_sr4fix_epic_can_join(void *L) {
+    char id[40];
+    Sr4UiEos *s;
+    Sr4UiEosCtx ctx;
+    void *target;
+    int online = 0, playing = 0, joinable = 0;
+    if (!ui_eos_parse_epic_id_arg(L, 1, id, (int)sizeof(id))) return ui_push_bool(L, 0);
+    s = ui_eos_exports();
+    if (!s || !ui_eos_ctx(s, &ctx)) return ui_push_bool(L, 0);
+    target = s->EpicIdFromString(id);
+    if (!target || !s->EpicIdIsValid(target)) return ui_push_bool(L, 0);
+    ui_eos_get_presence(s, &ctx, target, &online, &playing, &joinable);
+    return ui_push_bool(L, joinable);
+}
+
+static int __cdecl ui_lua_sr4fix_epic_invite(void *L) {
+    char id[40];
+    Sr4UiEos *s;
+    Sr4UiEosCtx ctx;
+    void *puid;
+    Sr4EosOptsSendInvite opts;
+    int32_t rc;
+
+    if (!ui_eos_parse_epic_id_arg(L, 1, id, (int)sizeof(id))) {
+        sr4_log(SR4_LOG_INFO, "ui: Epic invite FAILED (bad Epic account id)");
+        return ui_push_bool(L, 0);
+    }
+    s = ui_eos_exports();
+    if (!s || !ui_eos_ctx(s, &ctx)) {
+        sr4_log(SR4_LOG_INFO, "ui: Epic invite FAILED (EOS unavailable)");
+        return ui_push_bool(L, 0);
+    }
+    puid = ui_eos_lookup_puid(s, &ctx, id);
+    if (!puid) {
+        ui_eos_request_mappings(s, &ctx, 0);
+        sr4_log(SR4_LOG_INFO, "ui: Epic invite %s FAILED (ProductUserId mapping not ready; retry shortly)", id);
+        return ui_push_bool(L, 0);
+    }
+    memset(&opts, 0, sizeof(opts));
+    opts.ApiVersion = 1;
+    opts.SessionName = "LocalEpicSession";
+    opts.LocalUserId = ctx.puid;
+    opts.TargetUserId = puid;
+    rc = s->SendInvite(ctx.sessions, &opts, NULL, ui_eos_send_invite_done);
+    sr4_log(SR4_LOG_INFO, "ui: Epic invite %s -> %s (rc=%d)", id, rc == 0 ? "sent" : "FAILED", (int)rc);
+    return ui_push_bool(L, rc == 0);
+}
+
+static int __cdecl ui_lua_sr4fix_epic_join(void *L) {
+    char id[40];
+    Sr4UiEos *s;
+    Sr4UiEosCtx ctx;
+    void *target, *puid;
+    int online = 0, playing = 0, joinable = 0;
+    fn_pending_join join_fn;
+
+    if (!ui_eos_parse_epic_id_arg(L, 1, id, (int)sizeof(id))) {
+        sr4_log(SR4_LOG_INFO, "ui: Epic join FAILED (bad Epic account id)");
+        return ui_push_bool(L, 0);
+    }
+    s = ui_eos_exports();
+    if (!s || !ui_eos_ctx(s, &ctx) || !g_ui.base) {
+        sr4_log(SR4_LOG_INFO, "ui: Epic join FAILED (EOS unavailable)");
+        return ui_push_bool(L, 0);
+    }
+    target = s->EpicIdFromString(id);
+    if (!target || !s->EpicIdIsValid(target)) {
+        sr4_log(SR4_LOG_INFO, "ui: Epic join %s FAILED (invalid Epic account id)", id);
+        return ui_push_bool(L, 0);
+    }
+    ui_eos_get_presence(s, &ctx, target, &online, &playing, &joinable);
+    if (!joinable) {
+        sr4_log(SR4_LOG_INFO, "ui: Epic join %s FAILED (friend is not hosting a joinable co-op game)", id);
+        return ui_push_bool(L, 0);
+    }
+    puid = ui_eos_lookup_puid(s, &ctx, id);
+    if (!puid) {
+        ui_eos_request_mappings(s, &ctx, 0);
+        sr4_log(SR4_LOG_INFO, "ui: Epic join %s FAILED (ProductUserId mapping not ready; retry shortly)", id);
+        return ui_push_bool(L, 0);
+    }
+    join_fn = (fn_pending_join)(g_ui.base + SR4_UI_RVA_PENDING_JOIN);
+    join_fn(target, puid, 0);
+    sr4_log(SR4_LOG_INFO, "ui: Epic join requested for %s (joinable=1)", id);
+    return ui_push_bool(L, 1);
+}
+
 /* ============================================================ overlays */
 
 static int __cdecl ui_lua_sr4fix_open_steam_overlay(void *L) {
@@ -703,8 +1445,9 @@ static int __cdecl ui_lua_sr4fix_cfg_set(void *L) {
 
 /* ============================================================ VINT label encoding */
 
-#define UI_LABEL_MAX_WCHARS 300
-#define UI_LABEL_OUT_CAP    1024
+#define UI_LABEL_MAX_WCHARS 300   /* output cap in UTF-16 units */
+#define UI_LABEL_WORK_MAX    2048  /* raw-byte / pre-sanitize work buffer */
+#define UI_LABEL_OUT_CAP     1024
 
 /* Decodes the game's compact-wide VINT blob (0x81 + {flag,lo,hi}* + 0x80 0x00)
  * into UTF-16 code units. Returns 1 on a well-formed blob. */
@@ -763,10 +1506,10 @@ static int ui_utf8_next(const unsigned char *s, int n, int *used, uint32_t *cp) 
  * that were widened 1:1 by the game's "C"-locale %hs/mbstowcs conversions (and
  * raw UTF-8 bytes widened 1:1 by the renderer fallback). */
 static int ui_label_unmojibake(uint16_t *wide, int *n, int cap) {
-    uint16_t tmp[UI_LABEL_MAX_WCHARS];
-    unsigned char bytes[UI_LABEL_MAX_WCHARS];
+    uint16_t tmp[UI_LABEL_WORK_MAX];
+    unsigned char bytes[UI_LABEL_WORK_MAX];
     int i, m = 0, pos = 0, saw_multibyte = 0;
-    if (*n <= 0 || *n > cap || *n > UI_LABEL_MAX_WCHARS) return 0;
+    if (*n <= 0 || *n > cap || *n > UI_LABEL_WORK_MAX) return 0;
     for (i = 0; i < *n; i++) {
         if (wide[i] > 0xFFu) return 0;
         bytes[i] = (unsigned char)wide[i];
@@ -791,6 +1534,106 @@ static int ui_label_unmojibake(uint16_t *wide, int *n, int cap) {
     for (i = 0; i < m; i++) wide[i] = tmp[i];
     *n = m;
     return 1;
+}
+
+/* ------------------------------------------------ Unicode pass-through
+ * 1.1.2: nicknames are no longer folded into the shipped VF3 bitmap font
+ * repertoire. Every printable Unicode code point (BMP and valid supplementary
+ * surrogate pairs) is passed through untouched. sr4_unicode.cpp hooks the
+ * engine VINT text draw callback and renders any run containing code points
+ * >= U+0080 with a Direct2D/DirectWrite overlay using Windows system font
+ * fallback (Latin/Cyrillic/Greek/CJK/hieroglyphs/symbols/...).
+ * Only code points that would break rendering are handled here:
+ *   - emoji (optional per spec) become a visible '?'
+ *   - zero-width formatting, bidi controls, variation selectors, BOM, soft
+ *     hyphen and C0/C1 controls are dropped
+ *   - unpaired surrogates become '?'
+ */
+
+/* Emoji_Presentation BMP code points (folded to '?'; supplementary emoji are
+ * covered by the U+1F000..U+1FAFF range check). */
+static int ui_label_is_bmp_emoji(uint32_t cp) {
+    if (cp >= 0x231Au && cp <= 0x231Bu) return 1;
+    if (cp >= 0x23E9u && cp <= 0x23ECu) return 1;
+    if (cp == 0x23F0u || cp == 0x23F3u) return 1;
+    if (cp >= 0x25FDu && cp <= 0x25FEu) return 1;
+    if (cp >= 0x2614u && cp <= 0x2615u) return 1;
+    if (cp >= 0x2648u && cp <= 0x2653u) return 1;
+    if (cp == 0x267Fu || cp == 0x2693u || cp == 0x26A1u) return 1;
+    if (cp >= 0x26AAu && cp <= 0x26ABu) return 1;
+    if (cp >= 0x26BDu && cp <= 0x26BEu) return 1;
+    if (cp >= 0x26C4u && cp <= 0x26C5u) return 1;
+    if (cp == 0x26CEu || cp == 0x26D4u || cp == 0x26EAu) return 1;
+    if (cp >= 0x26F2u && cp <= 0x26F3u) return 1;
+    if (cp == 0x26F5u || cp == 0x26FAu || cp == 0x26FDu) return 1;
+    if (cp == 0x2705u || (cp >= 0x270Au && cp <= 0x270Bu)) return 1;
+    if (cp == 0x2728u || cp == 0x274Cu || cp == 0x274Eu) return 1;
+    if (cp >= 0x2753u && cp <= 0x2755u) return 1;
+    if (cp == 0x2757u) return 1;
+    if (cp >= 0x2795u && cp <= 0x2797u) return 1;
+    if (cp == 0x27B0u || cp == 0x27BFu) return 1;
+    if (cp >= 0x2B1Bu && cp <= 0x2B1Cu) return 1;
+    if (cp == 0x2B50u || cp == 0x2B55u) return 1;
+    return 0;
+}
+
+/* Format/control code points that are invisible and dropped from labels. */
+static int ui_label_is_dropped_cp(uint32_t cp) {
+    if (cp < 0x20u || (cp >= 0x7Fu && cp <= 0x9Fu)) return 1; /* C0/C1 + DEL */
+    if (cp == 0xADu || cp == 0xFEFFu) return 1;                /* soft hyphen, BOM */
+    if (cp >= 0x200Bu && cp <= 0x200Fu) return 1;              /* ZWSP/ZWNJ/ZWJ/LRM/RLM */
+    if (cp >= 0x202Au && cp <= 0x202Eu) return 1;              /* bidi embeddings/overrides */
+    if (cp >= 0x2060u && cp <= 0x2064u) return 1;              /* word joiner/invisible ops */
+    if (cp >= 0x2066u && cp <= 0x2069u) return 1;              /* bidi isolates */
+    if (cp == 0x20E3u) return 1;                               /* combining keycap */
+    if (cp >= 0xFE00u && cp <= 0xFE0Fu) return 1;              /* variation selectors */
+    if (cp >= 0xE0000u && cp <= 0xE007Fu) return 1;            /* tag characters */
+    if (cp >= 0xE0100u && cp <= 0xE01EFu) return 1;            /* variation selectors suppl. */
+    if (cp >= 0x1F3FBu && cp <= 0x1F3FFu) return 1;            /* emoji skin-tone modifiers */
+    if (cp >= 0xFDD0u && cp <= 0xFDEFu) return 1;              /* noncharacters */
+    if ((cp & 0xFFFEu) == 0xFFFEu && cp <= 0x10FFFFu) return 1;
+    return 0;
+}
+
+/* Rewrites wide[0..*n) in place: drops invisible format characters, folds
+ * emoji and invalid code units to '?', and passes every other code point
+ * (including valid supplementary surrogate pairs) through unchanged. */
+static void ui_label_sanitize(uint16_t *wide, int *n) {
+    uint16_t tmp[UI_LABEL_MAX_WCHARS];
+    int i = 0, m = 0, count = *n;
+    while (i < count && m < UI_LABEL_MAX_WCHARS) {
+        uint32_t cp = wide[i];
+        int used = 1;
+        if (cp >= 0xD800u && cp <= 0xDBFFu) {
+            if (i + 1 < count && wide[i + 1] >= 0xDC00u && wide[i + 1] <= 0xDFFFu) {
+                cp = 0x10000u + ((cp - 0xD800u) << 10) + (uint32_t)(wide[i + 1] - 0xDC00u);
+                used = 2;
+            } else {
+                tmp[m++] = '?'; /* unpaired high surrogate */
+                i++;
+                continue;
+            }
+        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+            tmp[m++] = '?'; /* unpaired low surrogate */
+            i++;
+            continue;
+        }
+        i += used;
+        if (ui_label_is_dropped_cp(cp)) continue;
+        if (ui_label_is_bmp_emoji(cp) || (cp >= 0x1F000u && cp <= 0x1FAFFu)) {
+            tmp[m++] = '?';
+            continue;
+        }
+        if (used == 2) {
+            if (m + 2 > UI_LABEL_MAX_WCHARS) break;
+            tmp[m++] = wide[i - 2];
+            tmp[m++] = wide[i - 1];
+        } else {
+            tmp[m++] = (uint16_t)cp;
+        }
+    }
+    for (i = 0; i < m; i++) wide[i] = tmp[i];
+    *n = m;
 }
 
 /* Encodes UTF-16 units into the compact-wide VINT blob. Returns total bytes
@@ -825,20 +1668,21 @@ static int ui_label_encode_blob(const uint16_t *wide, int n, char *out, int cap)
  *     that ui_label_unmojibake() repairs (up to two passes)
  *   - optional ASCII suffix (e.g. " (Steam)") is appended before encoding. */
 static int ui_label_build(const char *in, size_t in_len, const char *suffix, char *out, int cap) {
-    uint16_t wide[UI_LABEL_MAX_WCHARS];
+    uint16_t wide[UI_LABEL_WORK_MAX];
     int n = 0, i, pass;
     if (in && in_len > 0) {
         int blob_n = 0;
-        if (ui_label_decode_blob((const unsigned char *)in, in_len, wide, UI_LABEL_MAX_WCHARS, &blob_n)) {
+        if (ui_label_decode_blob((const unsigned char *)in, in_len, wide, UI_LABEL_WORK_MAX, &blob_n)) {
             n = blob_n;
         } else {
-            for (i = 0; i < (int)in_len && n < UI_LABEL_MAX_WCHARS; i++)
+            for (i = 0; i < (int)in_len && n < UI_LABEL_WORK_MAX; i++)
                 wide[n++] = (uint16_t)(unsigned char)in[i];
         }
     }
     for (pass = 0; pass < 2; pass++) {
-        if (!ui_label_unmojibake(wide, &n, UI_LABEL_MAX_WCHARS)) break;
+        if (!ui_label_unmojibake(wide, &n, UI_LABEL_WORK_MAX)) break;
     }
+    ui_label_sanitize(wide, &n);
     if (suffix && suffix[0]) {
         size_t sl = strlen(suffix);
         size_t k;
@@ -877,6 +1721,13 @@ static const struct {
     { "sr4fix_steam_invite",       ui_lua_sr4fix_steam_invite },
     { "sr4fix_steam_can_join",     ui_lua_sr4fix_steam_can_join },
     { "sr4fix_steam_join",         ui_lua_sr4fix_steam_join },
+    { "sr4fix_epic_available",     ui_lua_sr4fix_epic_available },
+    { "sr4fix_epic_refresh",       ui_lua_sr4fix_epic_refresh },
+    { "sr4fix_epic_friend_count",  ui_lua_sr4fix_epic_friend_count },
+    { "sr4fix_epic_friend",        ui_lua_sr4fix_epic_friend },
+    { "sr4fix_epic_invite",        ui_lua_sr4fix_epic_invite },
+    { "sr4fix_epic_can_join",      ui_lua_sr4fix_epic_can_join },
+    { "sr4fix_epic_join",          ui_lua_sr4fix_epic_join },
     { "sr4fix_open_steam_overlay", ui_lua_sr4fix_open_steam_overlay },
     { "sr4fix_open_epic_overlay",  ui_lua_sr4fix_open_epic_overlay },
     { "sr4fix_cfg_get",            ui_lua_sr4fix_cfg_get },
@@ -963,6 +1814,11 @@ static int __cdecl ui_lua_loadbuffer_hook(void *L, const char *buff, size_t sz, 
     const unsigned char *repl = NULL;
     size_t repl_len = 0;
     int idx = -1;
+
+    /* Install the full-Unicode text overlay on the first script load of the
+     * process (outside DllMain; retries if the engine text slot is not yet
+     * initialised). No-op once active or failed. */
+    if (!sr4_unicode_installed()) (void)sr4_unicode_install();
 
     if (L && name) {
         idx = ui_match_script(name, &repl, &repl_len);

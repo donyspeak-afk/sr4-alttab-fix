@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "sr4_ui.h"
+#include "sr4_unicode.h"
 #include "sr4_online.h"
 #include "sr4_log.h"
 
@@ -303,12 +304,12 @@ static void test_label(void) {
         CHECK(n > 0 && test_blob_equals(out, n, units, 1));
     }
 
-    /* 4-byte UTF-8 (emoji U+1F600) -> UTF-16 surrogate pair */
+    /* 4-byte UTF-8 (emoji U+1F600): not in the VF3 bitmap font -> visible '?' */
     {
         static const unsigned char emoji[4] = { 0xF0, 0x9F, 0x98, 0x80 };
-        units[0] = 0xD83D; units[1] = 0xDE00;
+        units[0] = '?';
         n = sr4_ui_test_label((const char *)emoji, 4, NULL, out, (int)sizeof(out));
-        CHECK(n > 0 && test_blob_equals(out, n, units, 2));
+        CHECK(n > 0 && test_blob_equals(out, n, units, 1));
     }
 
     /* Empty input (+ suffix) */
@@ -328,6 +329,239 @@ static void test_label(void) {
         CHECK(n > 0 && n < (int)sizeof(out) && out[0] == 0x81 && out[n - 1] == 0x80);
         CHECK(test_blob_no_interior_nul(out, n));
     }
+}
+
+/* Encodes one code point as UTF-8 into out; returns the byte count. */
+static int test_utf8_put(unsigned char *out, unsigned int cp) {
+    if (cp < 0x80u) { out[0] = (unsigned char)cp; return 1; }
+    if (cp < 0x800u) {
+        out[0] = (unsigned char)(0xC0u | (cp >> 6));
+        out[1] = (unsigned char)(0x80u | (cp & 0x3Fu));
+        return 2;
+    }
+    if (cp < 0x10000u) {
+        out[0] = (unsigned char)(0xE0u | (cp >> 12));
+        out[1] = (unsigned char)(0x80u | ((cp >> 6) & 0x3Fu));
+        out[2] = (unsigned char)(0x80u | (cp & 0x3Fu));
+        return 3;
+    }
+    out[0] = (unsigned char)(0xF0u | (cp >> 18));
+    out[1] = (unsigned char)(0x80u | ((cp >> 12) & 0x3Fu));
+    out[2] = (unsigned char)(0x80u | ((cp >> 6) & 0x3Fu));
+    out[3] = (unsigned char)(0x80u | (cp & 0x3Fu));
+    return 4;
+}
+
+static void test_label_coverage(void) {
+    unsigned char out[1024], in[2048], good[1024];
+    int n, len, i, glen;
+
+    /* 1.1.2: every non-emoji code point passes through untouched so the
+     * DirectWrite overlay can render it with system font fallback. */
+
+    /* Turkish / Latin Extended-A kept as-is */
+    {
+        static const unsigned int cps[] = { 0x15E, 0x11F, 0x130, 0x131 };
+        static const unsigned short e[] = { 0x15E, 0x11F, 0x130, 0x131 };
+        len = 0;
+        for (i = 0; i < 4; i++) len += test_utf8_put(in + len, cps[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, e, 4));
+    }
+
+    /* Fullwidth ASCII kept as-is */
+    {
+        static const unsigned int cps[] = { 0xFF21, 0xFF22, 0xFF23, 0xFF11, 0xFF12, 0xFF13 };
+        static const unsigned short e[] = { 0xFF21, 0xFF22, 0xFF23, 0xFF11, 0xFF12, 0xFF13 };
+        len = 0;
+        for (i = 0; i < 6; i++) len += test_utf8_put(in + len, cps[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, e, 6));
+    }
+
+    /* Combining accent is preserved for DirectWrite shaping: e + U+0301 + x */
+    {
+        static const unsigned int cps[] = { 'e', 0x301, 'x' };
+        static const unsigned short e[] = { 'e', 0x301, 'x' };
+        len = 0;
+        for (i = 0; i < 3; i++) len += test_utf8_put(in + len, cps[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, e, 3));
+    }
+
+    /* Ukrainian / Belarusian Cyrillic kept as-is (Є І Ї Ґ ґ Е) */
+    {
+        static const unsigned int cps[] = { 0x404, 0x406, 0x407, 0x490, 0x491, 0x415 };
+        static const unsigned short e[] = { 0x404, 0x406, 0x407, 0x490, 0x491, 0x415 };
+        len = 0;
+        for (i = 0; i < 6; i++) len += test_utf8_put(in + len, cps[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, e, 6));
+    }
+
+    /* "Олексій" (Cyrillic і preserved) + BMP emoji star U+2B50 -> '?' */
+    {
+        static const unsigned int cps[] = { 0x41E, 0x43B, 0x435, 0x43A, 0x441, 0x456, 0x439, 0x2B50 };
+        static const unsigned short e[] = { 0x41E, 0x43B, 0x435, 0x43A, 0x441, 0x456, 0x439, '?' };
+        len = 0;
+        for (i = 0; i < 8; i++) len += test_utf8_put(in + len, cps[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, e, 8));
+    }
+
+    /* CJK is preserved verbatim (rendered by the DirectWrite overlay) */
+    {
+        static const unsigned int cps[] = { 0x4E2D, 0x6587, 0x6F22, 0x5B57, 0x9648 };
+        static const unsigned short e[] = { 0x4E2D, 0x6587, 0x6F22, 0x5B57, 0x9648 };
+        len = 0;
+        for (i = 0; i < 5; i++) len += test_utf8_put(in + len, cps[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, e, 5));
+        /* Feeding the produced blob back through sr4fix_label is idempotent. */
+        memcpy(good, out, (size_t)n + 1);
+        glen = n;
+        n = sr4_ui_test_label((const char *)good, glen, NULL, out, (int)sizeof(out));
+        CHECK(n == glen && memcmp(out, good, (size_t)glen) == 0);
+    }
+
+    /* Japanese kana/kanji, Korean hangul, Greek, Arabic, Hebrew preserved */
+    {
+        static const unsigned int cps[] = { 0x3042, 0x30A2, 0x6F22, 0xD55C, 0xAE00, 0x03A9, 0x0627, 0x05D0 };
+        static const unsigned short e[] = { 0x3042, 0x30A2, 0x6F22, 0xD55C, 0xAE00, 0x03A9, 0x0627, 0x05D0 };
+        len = 0;
+        for (i = 0; i < 8; i++) len += test_utf8_put(in + len, cps[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, e, 8));
+    }
+
+    /* Typographic punctuation and currency/symbols preserved verbatim */
+    {
+        static const unsigned int cps[] = { 0x2018, 0x201B, 0x2014, 0x2026, 0x20AC, 0x20B4, 0x2116, 0x2605 };
+        static const unsigned short e[] = { 0x2018, 0x201B, 0x2014, 0x2026, 0x20AC, 0x20B4, 0x2116, 0x2605 };
+        len = 0;
+        for (i = 0; i < 8; i++) len += test_utf8_put(in + len, cps[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, e, 8));
+    }
+
+    /* Egyptian hieroglyph U+13000: valid supplementary pair preserved */
+    {
+        static const unsigned char utf8[4] = { 0xF0, 0x93, 0x80, 0x80 };
+        static const unsigned short e[] = { 0xD80C, 0xDC00 };
+        n = sr4_ui_test_label((const char *)utf8, 4, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, e, 2));
+    }
+
+    /* Other supplementary scripts (Gothic U+10348, math bold A U+1D400) kept */
+    {
+        static const unsigned int cps[] = { 0x10348, 0x1D400 };
+        static const unsigned short e[] = { 0xD800, 0xDF48, 0xD835, 0xDC00 };
+        len = 0;
+        for (i = 0; i < 2; i++) len += test_utf8_put(in + len, cps[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, e, 4));
+    }
+
+    /* Latin Extended-B / Additional preserved (Ơ ơ ư ỹ) */
+    {
+        static const unsigned int cps[] = { 0x1A0, 0x1A1, 0x1B0, 0x1EF };
+        static const unsigned short e[] = { 0x1A0, 0x1A1, 0x1B0, 0x1EF };
+        len = 0;
+        for (i = 0; i < 4; i++) len += test_utf8_put(in + len, cps[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, e, 4));
+    }
+
+    /* Suffix appended after Unicode name; idempotent when blob fed back */
+    {
+        static const unsigned int cps[] = { 0x404, 0x2019, 0x4E2D };
+        static const unsigned short e[] = { 0x404, 0x2019, 0x4E2D, ' ', '(', 'E', 'p', 'i', 'c', ')' };
+        len = 0;
+        for (i = 0; i < 3; i++) len += test_utf8_put(in + len, cps[i]);
+        glen = sr4_ui_test_label((const char *)in, len, NULL, good, (int)sizeof(good));
+        CHECK(glen > 0);
+        n = sr4_ui_test_label((const char *)good, glen, " (Epic)", out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, e, 10));
+        n = sr4_ui_test_label((const char *)good, glen, NULL, out, (int)sizeof(out));
+        CHECK(n == glen && memcmp(out, good, (size_t)glen) == 0);
+    }
+
+    /* Zero-width/bidi controls and variation selectors are dropped */
+    {
+        static const unsigned int cps[] = { 'A', 0x200B, 'B', 0x200D, 'C', 0x202E, 'D', 0xFE0F, 'E', 0xFEFF, 'F' };
+        static const unsigned short e[] = { 'A', 'B', 'C', 'D', 'E', 'F' };
+        len = 0;
+        for (i = 0; i < 11; i++) len += test_utf8_put(in + len, cps[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, e, 6));
+    }
+
+    /* Emoji sequence: ZWJ + skin-tone modifier dropped, each base -> '?' */
+    {
+        static const unsigned int cps[] = { 0x1F468, 0x200D, 0x1F469, 0x200D, 0x1F467, 0x1F44D, 0x1F3FD };
+        static const unsigned short e[] = { '?', '?', '?', '?' };
+        len = 0;
+        for (i = 0; i < 7; i++) len += test_utf8_put(in + len, cps[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, e, 4));
+    }
+
+    /* Unpaired surrogates in a VINT blob become '?' */
+    {
+        static const unsigned short raw[] = { 0x0041, 0xD800, 0x0042, 0xDC00 };
+        static const unsigned short e[] = { 'A', '?', 'B', '?' };
+        int flen = test_blob_raw(raw, 4, good);
+        n = sr4_ui_test_label((const char *)good, flen, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, e, 4));
+    }
+
+    /* 400 emoji: every emoji folds to '?' and the 300-unit cap applies */
+    {
+        for (i = 0; i < 400; i++) (void)test_utf8_put(in + i * 4, 0x1F600);
+        n = sr4_ui_test_label((const char *)in, 1600, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && n == 1 + 300 * 3 + 1 && out[0] == 0x81 && out[n - 1] == 0x80);
+        CHECK(test_blob_no_interior_nul(out, n));
+    }
+
+    /* 400 CJK code points are also capped at 300 UTF-16 units */
+    {
+        for (i = 0; i < 400; i++) (void)test_utf8_put(in + i * 3, 0x4E2D);
+        n = sr4_ui_test_label((const char *)in, 1200, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && n == 1 + 300 * 3 + 1 && out[0] == 0x81 && out[n - 1] == 0x80);
+        CHECK(test_blob_no_interior_nul(out, n));
+    }
+}
+
+static void test_unicode_overlay_helpers(void) {
+    static const unsigned short ascii[] = { 'H', 'e', 'l', 'l', 'o' };
+    static const unsigned short cyr[] = { 'O', 'k', 0x041F, 0x0440, 0x0438, 0x0432, 0x0435, 0x0442 };
+    static const unsigned short cjk[] = { 0x4E2D, 0x6587 };
+    static const unsigned short hiero[] = { 0xD80C, 0xDC00 };
+    static const unsigned short src[] = { 'A', 0x0009, 'B', 0x0001, 'C', 0xD83D, 0xDE00, 'D', 0xD800, 'E', 0xFEFF, 'F' };
+    unsigned short out[64];
+    int n;
+
+    /* ASCII-only runs stay on the engine VF3 bitmap path. */
+    CHECK(sr4_unicode_test_needs_overlay(ascii, 5) == 0);
+    CHECK(sr4_unicode_test_needs_overlay(cyr, 8) == 1);
+    CHECK(sr4_unicode_test_needs_overlay(cjk, 2) == 1);
+    CHECK(sr4_unicode_test_needs_overlay(hiero, 2) == 1);
+
+    /* prepare_text: tab -> space, C0 control dropped, valid pair kept,
+     * lone high surrogate -> U+FFFD, BOM dropped. */
+    n = sr4_unicode_test_prepare_text(src, 12, out, 64);
+    CHECK(n > 0);
+    {
+        static const unsigned short e[] = { 'A', ' ', 'B', 'C', 0xD83D, 0xDE00, 'D', 0xFFFD, 'E', 'F' };
+        int i, ok = (n == 10);
+        for (i = 0; ok && i < 10; i++) if (out[i] != e[i]) ok = 0;
+        CHECK(ok);
+    }
+
+    /* Capacity limit: result is truncated and NUL-terminated, returns len. */
+    n = sr4_unicode_test_prepare_text(cjk, 2, out, 2);
+    CHECK(n == 1 && out[0] == 0x4E2D && out[1] == 0);
+    CHECK(sr4_unicode_test_prepare_text(ascii, 5, out, 0) == 0);
 }
 
 static void test_install_safe(void) {
@@ -358,6 +592,8 @@ int main(void) {
     test_parse_connect();
     test_gameid_mask();
     test_label();
+    test_label_coverage();
+    test_unicode_overlay_helpers();
     test_install_safe();
 
     printf("== test_ui: %d ok, %d failed ==\n", g_ok, g_fail);
