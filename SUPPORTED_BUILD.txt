@@ -1,19 +1,22 @@
 SR4 Alt+Tab + monitor hot-plug + online fix — supported game build
 ==================================================================
 
-Loader : SR4 Alt+Tab + Online Fix 1.1.1 (x64 dinput8.dll proxy)
+Loader : SR4 Alt+Tab + Online Fix 1.2.0 (x64 dinput8.dll proxy)
 Project: https://github.com/donyspeak-afk/sr4-alttab-fix
 Saved  : 2026-12-21 (display fix 1.0.x test notes 2026-12-20; online shim + Lua UI +
          extra patch groups 1.1.0 2026-12-21; invite/overlay/Unicode/config
-         follow-up 1.1.1 2026-12-21)
+         follow-up 1.1.1 2026-12-21; full-Unicode overlay + width hook + search +
+         SR4 FIX settings + languages/subtitles/skip_boot 1.2.0 2026-12-21)
 
 IMPORTANT
 ---------
 This release is locked to EXACTLY the game build described below. At startup the
 loader computes SHA-256 of sr_hv.exe and compares it with SUPPORTED_SHA256.
   * match   -> the 9 display patches are applied, the monitor hot-plug thread starts,
-               the default 4 stability patches are applied and the online layer
-               (Steam-native shim or EOS passthrough) + Lua UI layer initialize;
+               the default 4 stability patches are applied (plus 4 optional boot-skip
+               patches when [ui] skip_boot=1), the localization hooks (loc_get,
+               subtitles flag), the online layer (Steam-native shim or EOS passthrough)
+               and the Lua UI + full-Unicode text layer initialize;
   * mismatch-> the loader logs "build check: UNSUPPORTED game build ..." and disables
                itself completely (no patches, no hot-plug thread, no online/UI layer).
                The game runs unmodified, so an updated game is never patched at stale
@@ -56,28 +59,33 @@ Original display.ini used during tests (3,541 bytes)
   Values         : ResolutionWidth=1920, ResolutionHeight=1080, RefreshRate=60,
                    Fullscreen=true, DisplayIndex=0
 
-Loader release 1.1.1
+Loader release 1.2.0
 --------------------
-DLL            : dinput8.dll (x64 proxy + loader + online shim + Lua UI layer)
-  Size         : 502,784 bytes
-  SHA-256      : 0BDA445ACC555FE9223BC21BDF9C7606AA2DAF8576444D090479867733D4F8D4
+DLL            : dinput8.dll (x64 proxy + loader + online shim + Lua UI/Unicode layer)
+  Size         : 2,250,752 bytes
+  SHA-256      : C1CEAEC4D7091F55D1F1C5B7747B9C9BF119DD301863D6373EBD79ECFD02CCD7
   Install path : <game folder>\dinput8.dll
-  Config       : <game folder>\sr4fix.ini — auto-created on first launch with the
-                 commented default template (never overwritten at startup);
-                 editable in-game (pause menu -> Co-op options -> SR4 ... rows) or
-                 by hand: [online] mode=auto|steam|eos; [patches] stability=1,
-                 loading=0, loading_async=0, diagnostics=0; [log] verbose=0
+  Config       : <game folder>\sr4fix.ini — auto-created on first launch with a
+                 1,019-byte commented default template (never overwritten at
+                 startup); editable in-game (Options -> SR4 FIX for language /
+                 subtitles / skip_boot; pause menu -> Co-op options -> SR4 ... rows
+                 for mode/patches/verbose; F1 restores defaults) or by hand:
+                 [online] mode=auto|steam|eos; [patches] stability=1, loading=0,
+                 loading_async=0, diagnostics=0; [log] verbose=0; [ui] language=auto|
+                 us|fr|de|it|es|pl|ru|jp|uk, subtitles_en=0, skip_boot=0
   Logs         : <game folder>\sr4_display_fix.log (display fix / hotplug, unchanged
                                               from 1.0.x, appended every launch)
-                 <game folder>\sr4_fix.log (config, online backend, patch groups,
-                                            shim and UI events, appended)
+                 <game folder>\sr4_fix.log (config, patch groups, localization, online
+                                            backend, UI/Unicode events, appended)
   Build        : build.ps1 with MSVC x64, /W4 /O2 /MT /LD /link /Brepro
-                 (reproducible for the same compiler toolchain; compiles all 16
-                 src\*.c files: sr4_display_fix.c, sr4_config.c, sr4_online.c,
-                 sr4_extra_patches.c, sr4_iat.c, sr4_log.c, sr4_eos_shim.c,
-                 sr4_eos_ident.c, sr4_eos_core.c, sr4_eos_sessions.c,
-                 sr4_eos_social.c, sr4_eos_p2p.c, sr4_steam.c, sr4_hooks.c,
-                 sr4_ui.c, sr4_ui_lua_data.c (generated embedded patched Lua))
+                 (reproducible for the same compiler toolchain; compiles all 21
+                 src\*.c/.cpp files: sr4_display_fix.c, sr4_config.c, sr4_online.c,
+                 sr4_extra_patches.c, sr4_boot_skip.c, sr4_loc.c, sr4_iat.c, sr4_log.c,
+                 sr4_eos_shim.c, sr4_eos_ident.c, sr4_eos_core.c, sr4_eos_sessions.c,
+                 sr4_eos_social.c, sr4_eos_p2p.c, sr4_steam.c, sr4_hooks.c, sr4_ui.c,
+                 sr4_unicode.cpp, sr4_ui_lua_data.c (generated embedded patched Lua),
+                 sr4_loc_data.c (generated Ukrainian table), sr4_sub_data.c
+                 (generated English subtitle table))
   Package      : SR4_AltTab_Fix.zip (dinput8.dll, README.txt, SUPPORTED_BUILD.txt,
                  remove-fix.bat) — attached to GitHub Releases (the archive's size and
                  SHA-256 depend on these packaged text files and are listed on the
@@ -87,7 +95,7 @@ Expected log on this build
 --------------------------
 sr4_display_fix.log:
   dpi: pmv2_call=0 fallback_call=1
-  SR4 Alt+Tab display fix loader 1.1.1
+  SR4 Alt+Tab display fix loader 1.2.0
   build check: OK (Saints Row IV Steam app 206420 build 10919019, sr_hv.exe 1.0.7.1 (28,780,032 B, PE 2023-04-03))
   sr_hv.exe sha256=3528a583c78fc6586ef121c15d7a0136b80c1a8c18f7003b68abaa0f1e3df20b size=28780032
   ...
@@ -95,26 +103,33 @@ sr4_display_fix.log:
   hotplug monitor thread: started
 
 sr4_fix.log (lines prefixed with [HH:MM:SS.mmm][pid:tid][INF]):
-  ===== SR4 Alt+Tab + Online Fix loader 1.1.1 (pid ...) =====
-  config: file_loaded=1 created=0 mode=auto stability=1 loading=0 loading_async=0 diagnostics=0 verbose=0
+  ===== SR4 Alt+Tab + Online Fix loader 1.2.0 (pid ...) =====
+  config: file_loaded=1 created=0 mode=auto stability=1 loading=0 loading_async=0 diagnostics=0 verbose=0 language=auto
   display patches: all applied (hotplug thread started)
-  patches[stability]: 4/4 applied
+  patches[stability]: enabled live 4/4
   patches[loading]: disabled by config
   patches[loading_async]: disabled by config
+  patches[boot_skip]: disabled by config        (or: enabled 4/4 with skip_boot=1)
+  loc: language=auto -> engine language left to the game (initial index -1)
+  loc: loc_get hook active at rva 0x4b5570 (stub ..., tramp ...; 295 Ukrainian tags, 17573 English subtitle entries)
+  loc: subtitles flag setter hooked at rva 0x3d1e60 (flag 0x17d3744; [ui] subtitles_en forces it on)
   online: backend=steam-shim (...)            (Steam launch, mode=auto or mode=steam)
     or: online: backend=eos-passthrough (...) (Epic launch or mode=eos)
   online: detection: SteamClientLaunch=... SteamGameId=206420 ...
   online: Steam-native shim active (Steam lobbies + Steam P2P); Epic cross-play requires mode=eos
     or: online: real EOS passthrough (EOS IAT untouched)
-  ui: luaL_loadbuffer detour active at rva 0xd04110 (5-byte rel32 jmp), 8 embedded Lua scripts
+  ui: luaL_loadbuffer detour active at rva 0xd04110 (14-byte abs jmp), 10 embedded Lua scripts
   ui: game_is_pc_epicstore patched to false (STEAM mode; byte at rva 0x4f083f)
     or: ui: game_is_pc_epicstore left unchanged (EOS passthrough mode)
-  ui: sr4fix_* bridge ready (12 functions, registered raw into globals per patched-script load)
+  ui: sr4fix_* bridge ready (31 functions, registered raw into globals per patched-script load)
+  unicode: width hook active (measure_pair slot 0x63c0ea0 -> 0x4ed4a0, measure_string)
+  unicode: text callback hook active at rva 0x63c0f40; full-Unicode overlay enabled
   loader init complete
-  (first launch with no sr4fix.ini: config: file_loaded=1 created=1 ...)
+  (first launch with no sr4fix.ini: config: created default sr4fix.ini (1019 bytes);
+   file_loaded=1 created=1 ...)
 
 On any other sr_hv.exe the first lines are instead:
-  SR4 Alt+Tab display fix loader 1.1.1
+  SR4 Alt+Tab display fix loader 1.2.0
   build check: UNSUPPORTED game build, sr_hv.exe sha256=<actual> size=<actual>
   supported build: Saints Row IV Steam app 206420 build 10919019, sr_hv.exe 1.0.7.1 (...)
   expected sr_hv.exe sha256=3528a583c78fc6586ef121c15d7a0136b80c1a8c18f7003b68abaa0f1e3df20b
@@ -155,6 +170,12 @@ Patches and hard-coded offsets (valid only for this sr_hv.exe)
     0xC09676   00 -> 40                    CreateFileA flags 0x80 -> 0x40000080 (overlapped)
     0xC09682   00 -> 40                    [cfile+8] flag mirror 0x80 -> 0x40000080
     0xC09917   0f 84 0f 03 00 00 -> 90*6   force the pool read path (NOP the bypass jump)
+  boot_skip (default OFF, opt-in [ui] skip_boot=1, takes effect next launch):
+    0x4B6E1B   75 0f -> 90 90              skip the two startup logo videos
+    0x3648BB   e8 03 00 00 -> 01 00 00 00  boot overlay wait 1000 ms -> 1 ms
+    0x3649CE   c4 09 00 00 -> 01 00 00 00  boot overlay wait 2500 ms -> 1 ms
+    0x364A74   e8 03 00 00 -> 01 00 00 00  boot overlay wait 1000 ms -> 1 ms
+  Total: 23 patch sites (tools/verify_build.py).
 
 Display hot-plug / placement (not signature based; fixed RVAs for this build):
   0x1B6FB50  renderer/display-manager object pointer
@@ -174,16 +195,42 @@ Online / UI runtime offsets (memory-only; on-disk files are never modified):
   luaL_loadbuffer wrapper detour     : RVA 0xD04110 (36-byte signature, 5-byte
                                         rel32 jmp; 14-byte absolute jmp fallback)
   game_is_pc_epicstore patch          : RVA 0x4F083F (byte 01 -> 00, STEAM mode only)
-  Lua bridge functions                : sr4fix_is_steam_mode, sr4fix_steam_available,
+  Lua bridge functions (31)           : sr4fix_is_steam_mode, sr4fix_steam_available,
                                         sr4fix_steam_friend_count, sr4fix_steam_friend,
                                         sr4fix_steam_invite, sr4fix_steam_can_join,
-                                        sr4fix_steam_join (raw globals per load)
+                                        sr4fix_steam_join, sr4fix_epic_available,
+                                        sr4fix_eos_available, sr4fix_epic_refresh,
+                                        sr4fix_epic_friend_count, sr4fix_epic_friend,
+                                        sr4fix_epic_invite, sr4fix_epic_can_join,
+                                        sr4fix_epic_join, sr4fix_open_steam_overlay,
+                                        sr4fix_open_epic_overlay, sr4fix_cfg_get,
+                                        sr4fix_cfg_set, sr4fix_lang_count,
+                                        sr4fix_lang_code, sr4fix_lang_name,
+                                        sr4fix_label, sr4fix_coop_info,
+                                        sr4fix_search_begin/show/end, revision,
+                                        has_query, query, match (raw globals per load)
   Pending-join helper used by bridge  : RVA 0x999AE0 (0, hostPuid, flag)
   Local PUID global                   : RVA 0x63CB6C0
-  Embedded patched Lua scripts (8)    : main_menu_common, pause_menu_common,
+  Embedded patched Lua scripts (10)   : main_menu_common, pause_menu_common,
                                         main_menu_coop_top, main_menu_coop,
                                         pause_invite_friends, pause_co_op_menu,
-                                        pause_options_display_cal, game_lobby
+                                        pause_options_display_cal, game_lobby,
+                                        pause_options_menu, pause_options_difficulty
+  Localization hooks (1.2.0)          : loc_get prologue RVA 0x4B5570 (detour + near
+                                        trampoline; Ukrainian tags + English subtitles),
+                                        subtitles flag setter RVA 0x3D1E60 (7-byte
+                                        sig, flag byte 0x17D3744), glyph->Unicode
+                                        helper RVA 0x4B69E0 (native-glyph decode),
+                                        engine language index global RVA 0x1826368
+                                        (pre-seeded: us/uk=0 es=1 it=2 jp=3 de=4 fr=5
+                                        pl=10 ru=12; auto leaves -1)
+  Unicode text layer (1.2.0)          : VINT text draw callback slot RVA 0x63C0F40
+                                        (hooked; non-ASCII runs drawn by the D2D/DWrite
+                                        Present overlay), width hooks text-service
+                                        slots RVA 0x63C0EA0 (measure_pair RVA 0x4ED4A0)
+                                        and 0x63C0EB0 (measure_string), style table
+                                        RVA 0x1CDAF20 / count 0x1D299E8, search input
+                                        via Raw Input (message-only window thread)
   EOSSDK-Win64-Shipping.dll           : stays installed and loaded; never deleted,
                                         renamed or replaced on disk
 
@@ -198,7 +245,7 @@ OS      : Windows 11 Pro 10.0.26300 x64
 Displays: internal \\.\DISPLAY1 1920x1080 (66 modes, up to 144 Hz, 125% scaling, DPI 120)
           external ASUS VZ24EHF \\.\DISPLAY5 at (1920,0) 1920x1080 (86 modes, up to 100 Hz, DPI 96)
 
-Tested 2026-12-20 (display fix 1.0.2, unchanged in 1.1.0):
+Tested 2026-12-20 (display fix 1.0.2, unchanged in 1.1.x and 1.2.0):
   - borderless fullscreen at 0,0..1920x1080, style 0x94000000, exstyle 0, no
     D3DProxyWindow, display mode stays 1920x1080@60;
   - Alt+Tab / focus loss leaves the window in place (no minimize, no flicker);
@@ -215,43 +262,49 @@ Tested 2026-12-20 (display fix 1.0.2, unchanged in 1.1.0):
     UNSUPPORTED and no patches;
   - installed display.ini remained byte-identical to the original after tests.
 
-Verified offline 2026-12-21 (release 1.1.1; no live two-account co-op test was possible
+Verified offline 2026-12-21 (release 1.2.0; no live two-account co-op test was possible
 in this environment):
-  - all 16 src\*.c compile clean with MSVC x64 /W4 (build.ps1 -> dist\dinput8.dll 502,784 B
-    SHA-256 0BDA445A...F8D4 + zip);
+  - all 21 src\*.c/.cpp compile clean with MSVC x64 /W4 (build.ps1 -> dist\dinput8.dll
+    2,250,752 B SHA-256 C1CEAEC4...CCD7 + zip);
   - tools\verify_build.py on the installed sr_hv.exe: PASS for SHA-256/size/PE fields and
-    all 19 patch sites (9 display + 4 stability + 3 loading + 3 loading_async), no range
-    overlaps, no overlap with the EOS IAT (0x1400110..0x14003E8); prints loader 1.1.1;
-  - test_core.exe: RESULT: ALL OK — includes sr4fix.ini auto-create (default template,
-    create-only-once), get/set/validation, in-place save preserving comments and unknown
-    keys, duplicate removal, missing key append;
+    all 23 patch sites (9 display + 4 stability + 3 loading + 3 loading_async +
+    4 boot_skip), no range overlaps, no overlap with the EOS IAT
+    (0x1400110..0x14003E8); hook target checks pass (loc_get prologue, subtitles
+    flag setter, glyph->Unicode helper, engine language index initial -1); prints
+    loader 1.2.0;
+  - test_core.exe: RESULT: ALL OK — includes sr4fix.ini auto-create (1019-byte default
+    template with [ui], create-only-once), get/set/validation, in-place save preserving
+    comments and unknown keys, duplicate removal, missing key splicing into existing
+    sections, language table (10 entries, engine indices), subtitle table (17573
+    entries, strictly ascending hashes, non-NULL texts);
   - test_shim.exe: RESULT: ALL OK (190 ok, 0 failed) — identity codec, callback queue,
     async auth/connect, sessions/search/invites, presence, friends/userinfo, P2P, Steam
     layer, callback layouts + ring-tail zeroing, Shutdown/Release/Platform_Create lifecycle;
-  - test_ui.exe: 117 ok, 0 failed — chunkname matching, strict SteamID decimal parsing,
+  - test_ui.exe: 185 ok, 0 failed — chunkname matching, strict SteamID decimal parsing,
     connect-string parsing, safe install-failure path, CGameID AppID mask, VINT label
-    encoder (Cyrillic UTF-8, mojibake repair, suffixes, emoji surrogate pairs, truncation);
-  - tools\lua_ui\test_ui_mock.py (lupa Lua 5.1): ALL OK 25/25 scenarios, 400 checks —
-    top-menu Steam/Epic rows, tooltips, notices, friend list merge/sort, channel-separated
-    invite lists (Epic-only / Steam-only + overlays, headers), split invite rows on all
-    mode/availability/joinability combinations, in-game config rows/toggles/save failure,
-    lobby invite view + overlay channel fallback, display_cal deferred join, pause co-op
-    operation, "(Steam)"/"(Epic)" suffixes;
-  - embedded Lua data matches tools\lua_ui\patch_lua.py output; banned-stdlib check clean.
-  - Local single-account launch checks (1.1.1, Windows 11, installed Steam copy, mode=auto
-    and mode=eos): launch with no sr4fix.ini auto-created the 636-byte default template
-    (config: created default sr4fix.ini (636 bytes); file_loaded=1 created=1); the six
-    SR4 setting rows and INVITE STEAM FRIENDS / INVITE EPIC FRIENDS rows rendered in the
-    in-game Co-op options; toggling SR4 VERBOSE LOG (LIVE) wrote verbose=1 and selecting
-    SR4 MODE = eos wrote mode=eos in place (config: set ... changed=1 saved=1, comments
-    preserved); the next launch loaded mode=eos (file_loaded=1 created=0, online:
-    backend=eos-passthrough, bridge 12 functions, 8 patched Lua scripts); INVITE EPIC
-    FRIENDS listed only Epic friends with the header INVITE EPIC FRIENDS and logged
-    ui: EOS_UI_ShowFriends requested (Epic overlay) / completed (result=0) while the EOS
-    Social overlay opened on screen; INVITE STEAM FRIENDS listed only Steam friends with
-    the header INVITE STEAM FRIENDS and logged ui: Steam overlay friends dialog requested
-    while the Steam friends overlay opened on screen; a non-ASCII Epic name (e__ with an
-    accented e) rendered correctly through the VINT label encoder.
+    encoder, Unicode overlay preprocessing, search matching;
+  - tools\lua_ui\test_ui_mock.py (lupa Lua 5.1): ALL OK 44/44 scenarios, 1136 checks —
+    top-menu Steam/Epic rows, tooltips, notices, friend list merge/sort/search/F1-F3
+    filters/colours/hints, channel-separated invite lists (Epic-only / Steam-only +
+    overlays, headers), split invite rows on all mode/availability/joinability
+    combinations, in-game config rows/toggles/save failure, pause CO-OP reset defaults,
+    lobby invite view + overlay channel fallback, display_cal deferred join, "(Steam)"/
+    "(Epic)" suffixes, SR4 FIX settings screen (10 languages, subtitles, skip_boot, F1 reset);
+  - tools\loc\build_loc.py --check: 295 UA tags, 46 raw texts, 45 Lua UI pairs, 0 problems;
+    embedded Lua/loc/subtitle data match the generators' output;
+  - Local single-account launch checks (1.2.0, Windows 11, installed Steam copy, mode=auto):
+    fresh launch with no sr4fix.ini auto-created the 1019-byte template (created=1,
+    mode=auto language=auto subtitles_en=0 skip_boot=0), normal boot, English main menu,
+    Options -> SR4 FIX showing AUTO (GAME) / OFF / OFF; skip_boot=1 reached the menu in
+    ~9 s (log patches[boot_skip]: enabled 4/4); language=ru (index -1 -> 12), de (-> 4),
+    pl (-> 10) and jp (-> 3) loaded native official menus at startup; language=uk gave
+    the full Ukrainian UI through the DirectWrite overlay + width hook (main menu, pause
+    CO-OP, Options -> SR4 FIX, F1 confirm dialog, native hints); changing LANGUAGE live in
+    Options -> SR4 FIX saved to sr4fix.ini; F1 confirm -> reset restored the byte-identical
+    1019-byte default file; subtitles_en=1 forced the engine subtitles flag live and
+    toggling off restored the original value; mixed Unicode friend lists (Cyrillic, CJK,
+    accented Latin), search/filters/hints/colours and invite-list spacing were verified
+    in the 1.1.3 iteration; invite overlays (Steam/Epic) verified in 1.1.1.
   - NOT YET DONE: live two-account testing of Steam<->Steam, Epic<->Epic, Steam mode=eos <->
-    Epic crossplay, actual invite delivery/accept and join, Cyrillic names on a live friend
-    account, mission loading and disconnect behaviour.
+    Epic crossplay, actual invite delivery/accept and join, live cutscene English subtitle
+    display, and a second account's live friend list with Cyrillic/CJK nicknames.

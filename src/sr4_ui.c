@@ -7,7 +7,7 @@
  *    absolute jmp fallback if the DLL is ever mapped >2 GiB away). The detour
  *    re-implements the original 36-byte wrapper (lua_load 0xD02200 + LoadS
  *    reader 0xD03240) and, when the chunkname basename matches one of the
- *    eight embedded interface scripts (case-insensitive, optional ".lua"
+ *    ten embedded interface scripts (case-insensitive, optional ".lua"
  *    suffix, path prefixes ignored), feeds Lua the patched source from
  *    sr4_ui_lua_data.c while preserving the original chunkname pointer. The
  *    chunkname is what _PrepareForDynamicGlobals()/_DynamicGlobalsLoadComplete()
@@ -53,6 +53,24 @@
  *                                    friend-row labels so Cyrillic names
  *                                    render as real UTF-16 instead of the
  *                                    game's "C"-locale 1:1 widening.
+ *   sr4fix_coop_info(text)        -> no results: sets the persistent bottom
+ *                                    info/help line (plain UTF-8, DirectWrite
+ *                                    overlay drawn every Present on top of the
+ *                                    frame; "" hides it). Used by the compact
+ *                                    pause CO-OP screen for the row description.
+ *   sr4fix_search_begin(x,y,w,placeholder) -> no results: show the inline
+ *                                    Unicode friend-search box on the overlay
+ *                                    (design-space geometry as strings or
+ *                                    numbers), clear the query and capture
+ *                                    typing through Raw Input.
+ *   sr4fix_search_show(x,y,w,placeholder)  -> keep the current query, update
+ *                                    geometry/placeholder (list redraws).
+ *   sr4fix_search_end()                   -> hide box and clear the query.
+ *   sr4fix_search_revision()              -> increasing number on query edits.
+ *   sr4fix_search_has_query()             -> boolean (non-empty query).
+ *   sr4fix_search_query()                 -> UTF-8 query (status/debug).
+ *   sr4fix_search_match(name)             -> boolean case-insensitive Unicode
+ *                                    substring match of the query in name.
  *
  * The tag is returned as a decimal *string*: SteamID64 values exceed 2^53 and
  * would lose precision as a Lua double.
@@ -74,6 +92,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "sr4_ui.h"
 #include "sr4_ui_lua_data.h"
@@ -114,7 +133,7 @@
 #define SR4_UI_EOS_PRODUCT_ID      "e23e8f23ec064c6d8b1640167606fac5" /* SR4 EOS product id */
 #define SR4_LUA_GLOBALSINDEX       (-10002)
 #define SR4_LUA_TFUNCTION          6
-#define SR4_UI_SCRIPT_MAX          8
+#define SR4_UI_SCRIPT_MAX          16
 
 /* ------------------------------------------------------------ Lua API types */
 
@@ -163,6 +182,8 @@ static const Sr4UiScript g_ui_scripts[] = {
     { "pause_co_op_menu",          sr4_lua_pause_co_op_menu_lua,          &sr4_lua_pause_co_op_menu_lua_len },
     { "pause_options_display_cal", sr4_lua_pause_options_display_cal_lua, &sr4_lua_pause_options_display_cal_lua_len },
     { "game_lobby",                sr4_lua_game_lobby_lua,                &sr4_lua_game_lobby_lua_len },
+    { "pause_options_menu",        sr4_lua_pause_options_menu_lua,        &sr4_lua_pause_options_menu_lua_len },
+    { "pause_options_difficulty",  sr4_lua_pause_options_difficulty_lua,  &sr4_lua_pause_options_difficulty_lua_len },
 };
 #define SR4_UI_SCRIPT_COUNT ((int)(sizeof(g_ui_scripts) / sizeof(g_ui_scripts[0])))
 
@@ -1176,6 +1197,13 @@ static int __cdecl ui_lua_sr4fix_epic_available(void *L) {
     return ui_push_bool(L, (s && ui_eos_ctx(s, &ctx)) ? 1 : 0);
 }
 
+/* Live EOS backend availability for the in-game settings (mode=eos option):
+ * real EOS passthrough, loaded EOSSDK, or EOSSDK-Win64-Shipping.dll present
+ * next to the exe (Steam-shim mode can switch to mode=eos on the next launch). */
+static int __cdecl ui_lua_sr4fix_eos_available(void *L) {
+    return ui_push_bool(L, sr4_online_eos_available());
+}
+
 /* Kicks a throttled EOS friends query, runs name/mapping follow-ups when data
  * changes (or every 0.5 s), and reports: 0 = unavailable, 1 = ready,
  * 2 = first query / display names still pending. */
@@ -1428,6 +1456,40 @@ static int __cdecl ui_lua_sr4fix_cfg_get(void *L) {
     if (!key || klen == 0 || klen >= 32 || strlen(key) != klen) return 0;
     if (!sr4_config_get(key, val, (int)sizeof(val))) return 0;
     g_ui.pushstring(L, val);
+    return 1;
+}
+
+/* sr4fix_lang_count()/code(i)/name(i): selectable language entries for the
+ * regular Settings SR4 FIX submenu (1-based; "auto", official languages, uk). */
+static int __cdecl ui_lua_sr4fix_lang_count(void *L) {
+    if (!g_ui.pushinteger) return 0;
+    g_ui.pushinteger(L, (ptrdiff_t)sr4_lang_option_count());
+    return 1;
+}
+
+static int __cdecl ui_lua_sr4fix_lang_code(void *L) {
+    size_t len = 0;
+    const char *s = g_ui.tolstring ? g_ui.tolstring(L, 1, &len) : NULL;
+    uint64_t idx = 0;
+    const char *v;
+    if (!s || !g_ui.pushstring) return 0;
+    if (!ui_parse_u64_dec(s, len, &idx) || idx > 1000) return 0;
+    v = sr4_lang_option_code((int)idx);
+    if (!v) return 0;
+    g_ui.pushstring(L, v);
+    return 1;
+}
+
+static int __cdecl ui_lua_sr4fix_lang_name(void *L) {
+    size_t len = 0;
+    const char *s = g_ui.tolstring ? g_ui.tolstring(L, 1, &len) : NULL;
+    uint64_t idx = 0;
+    const char *v;
+    if (!s || !g_ui.pushstring) return 0;
+    if (!ui_parse_u64_dec(s, len, &idx) || idx > 1000) return 0;
+    v = sr4_lang_option_name((int)idx);
+    if (!v) return 0;
+    g_ui.pushstring(L, v);
     return 1;
 }
 
@@ -1710,6 +1772,83 @@ static int __cdecl ui_lua_sr4fix_label(void *L) {
     return 1;
 }
 
+static int __cdecl ui_lua_sr4fix_coop_info(void *L) {
+    size_t len = 0;
+    const char *s = g_ui.tolstring(L, 1, &len);
+    (void)len;
+    sr4_unicode_set_info_utf8(s ? s : "");
+    return 0;
+}
+
+/* Optional numeric argument passed as a Lua string/number; returns 0 when
+ * absent/nil/non-numeric. */
+static int ui_arg_float(void *L, int idx, float *out) {
+    size_t len = 0;
+    const char *s = g_ui.tolstring(L, idx, &len);
+    char buf[40];
+    if (!s || len == 0 || len >= sizeof(buf) || strlen(s) != len) return 0;
+    memcpy(buf, s, len);
+    buf[len] = 0;
+    *out = (float)atof(buf);
+    return 1;
+}
+
+static int __cdecl ui_lua_sr4fix_search_begin(void *L) {
+    size_t plen = 0;
+    float x = -1.0f, y = -1.0f, w = -1.0f;
+    const char *ph;
+    (void)ui_arg_float(L, 1, &x);
+    (void)ui_arg_float(L, 2, &y);
+    (void)ui_arg_float(L, 3, &w);
+    ph = g_ui.tolstring(L, 4, &plen);
+    sr4_unicode_search_begin(x, y, w, ph ? ph : "");
+    return 0;
+}
+
+static int __cdecl ui_lua_sr4fix_search_show(void *L) {
+    size_t plen = 0;
+    float x = -1.0f, y = -1.0f, w = -1.0f;
+    const char *ph;
+    (void)ui_arg_float(L, 1, &x);
+    (void)ui_arg_float(L, 2, &y);
+    (void)ui_arg_float(L, 3, &w);
+    ph = g_ui.tolstring(L, 4, &plen);
+    sr4_unicode_search_show(x, y, w, ph ? ph : "");
+    return 0;
+}
+
+static int __cdecl ui_lua_sr4fix_search_end(void *L) {
+    (void)L;
+    sr4_unicode_search_end();
+    return 0;
+}
+
+static int __cdecl ui_lua_sr4fix_search_revision(void *L) {
+    g_ui.pushinteger(L, (ptrdiff_t)sr4_unicode_search_revision());
+    return 1;
+}
+
+static int __cdecl ui_lua_sr4fix_search_has_query(void *L) {
+    return ui_push_bool(L, sr4_unicode_search_has_query());
+}
+
+static int __cdecl ui_lua_sr4fix_search_query(void *L) {
+    char buf[256];
+    sr4_unicode_search_query_utf8(buf, (int)sizeof(buf));
+    g_ui.pushstring(L, buf);
+    return 1;
+}
+
+static int __cdecl ui_lua_sr4fix_search_match(void *L) {
+    size_t len = 0;
+    const char *name = g_ui.tolstring(L, 1, &len);
+    int ok = 0;
+    if (name && len > 0 && strlen(name) == len) {
+        ok = sr4_unicode_search_match_utf8(name);
+    }
+    return ui_push_bool(L, ok);
+}
+
 static const struct {
     const char *name;
     sr4_lua_cfn fn;
@@ -1722,6 +1861,7 @@ static const struct {
     { "sr4fix_steam_can_join",     ui_lua_sr4fix_steam_can_join },
     { "sr4fix_steam_join",         ui_lua_sr4fix_steam_join },
     { "sr4fix_epic_available",     ui_lua_sr4fix_epic_available },
+    { "sr4fix_eos_available",      ui_lua_sr4fix_eos_available },
     { "sr4fix_epic_refresh",       ui_lua_sr4fix_epic_refresh },
     { "sr4fix_epic_friend_count",  ui_lua_sr4fix_epic_friend_count },
     { "sr4fix_epic_friend",        ui_lua_sr4fix_epic_friend },
@@ -1732,7 +1872,18 @@ static const struct {
     { "sr4fix_open_epic_overlay",  ui_lua_sr4fix_open_epic_overlay },
     { "sr4fix_cfg_get",            ui_lua_sr4fix_cfg_get },
     { "sr4fix_cfg_set",            ui_lua_sr4fix_cfg_set },
+    { "sr4fix_lang_count",         ui_lua_sr4fix_lang_count },
+    { "sr4fix_lang_code",          ui_lua_sr4fix_lang_code },
+    { "sr4fix_lang_name",          ui_lua_sr4fix_lang_name },
     { "sr4fix_label",              ui_lua_sr4fix_label },
+    { "sr4fix_coop_info",          ui_lua_sr4fix_coop_info },
+    { "sr4fix_search_begin",       ui_lua_sr4fix_search_begin },
+    { "sr4fix_search_show",        ui_lua_sr4fix_search_show },
+    { "sr4fix_search_end",         ui_lua_sr4fix_search_end },
+    { "sr4fix_search_revision",    ui_lua_sr4fix_search_revision },
+    { "sr4fix_search_has_query",   ui_lua_sr4fix_search_has_query },
+    { "sr4fix_search_query",       ui_lua_sr4fix_search_query },
+    { "sr4fix_search_match",       ui_lua_sr4fix_search_match },
 };
 #define SR4_BRIDGE_FN_COUNT ((int)(sizeof(g_bridge_fns) / sizeof(g_bridge_fns[0])))
 

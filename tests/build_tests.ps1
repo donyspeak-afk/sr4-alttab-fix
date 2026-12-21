@@ -49,16 +49,16 @@ $shimCommon = @('sr4_log.c', 'sr4_eos_ident.c', 'sr4_eos_core.c', 'sr4_eos_sessi
                 'sr4_eos_social.c', 'sr4_eos_p2p.c', 'sr4_eos_shim.c', 'sr4_iat.c')
 
 $coreSrc = @((Join-Path $tests 'test_core.c')) +
-            (@('sr4_log.c', 'sr4_config.c', 'sr4_online.c', 'sr4_iat.c') | ForEach-Object { Join-Path $src $_ })
+            (@('sr4_log.c', 'sr4_config.c', 'sr4_online.c', 'sr4_iat.c', 'sr4_loc.c', 'sr4_loc_data.c', 'sr4_sub_data.c', 'sr4_extra_patches.c') | ForEach-Object { Join-Path $src $_ })
 $shimSrc = @((Join-Path $tests 'test_shim.c')) +
             ($shimCommon | ForEach-Object { Join-Path $src $_ }) +
             @((Join-Path $src 'sr4_steam.c'))
 $uiSrc = @((Join-Path $tests 'test_ui.c')) +
-          (@('sr4_ui.c', 'sr4_unicode.cpp', 'sr4_ui_lua_data.c', 'sr4_iat.c', 'sr4_log.c', 'sr4_config.c') | ForEach-Object { Join-Path $src $_ })
+          (@('sr4_ui.c', 'sr4_unicode.cpp', 'sr4_ui_lua_data.c', 'sr4_iat.c', 'sr4_log.c', 'sr4_config.c', 'sr4_loc.c', 'sr4_loc_data.c', 'sr4_sub_data.c', 'sr4_extra_patches.c', 'sr4_online.c') | ForEach-Object { Join-Path $src $_ })
 
 $coreExe = Build-TestExe -Name 'test_core' -Sources $coreSrc -Flags @() -Libs @('user32.lib')
 $shimExe = Build-TestExe -Name 'test_shim' -Sources $shimSrc -Flags @('/W4', '/DSR4_SELFTEST') -Libs @('user32.lib', 'ole32.lib')
-$uiExe = Build-TestExe -Name 'test_ui' -Sources $uiSrc -Flags @('/W4', '/DSR4_SELFTEST') -Libs @('user32.lib')
+$uiExe = Build-TestExe -Name 'test_ui' -Sources $uiSrc -Flags @('/W4', '/DSR4_SELFTEST') -Libs @('user32.lib', 'gdi32.lib')
 
 $failed = 0
 foreach ($exe in @($coreExe, $shimExe, $uiExe)) {

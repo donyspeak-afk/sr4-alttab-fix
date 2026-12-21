@@ -31,12 +31,37 @@ extern "C" {
 int sr4_unicode_install(void);
 int sr4_unicode_installed(void);
 
+/* Bottom info line (pause CO-OP descriptions + key hints): persistent UTF-8
+ * text drawn by the overlay on every Present at the bottom-left of the frame
+ * (DirectWrite, system font fallback). Pass "" or NULL to hide. Thread-safe. */
+void sr4_unicode_set_info_utf8(const char *utf8);
+
+/* Inline friend-list search box (drawn above the friends list on the overlay,
+ * typed through Raw Input keyboard capture). Geometry is in the 1280x720 UI
+ * design space and scaled to the swap-chain back buffer when drawn.
+ *   begin: show the box, clear the query, update geometry/placeholder
+ *   show : update geometry/placeholder, keep the current query
+ *   end  : hide the box and clear the query
+ * query/match work on UTF-8; matching is case-insensitive Unicode substring. */
+void sr4_unicode_search_begin(float x, float y, float w, const char *placeholder_utf8);
+void sr4_unicode_search_show(float x, float y, float w, const char *placeholder_utf8);
+void sr4_unicode_search_end(void);
+int sr4_unicode_search_revision(void);
+int sr4_unicode_search_has_query(void);
+int sr4_unicode_search_query_utf8(char *out, int cap);
+int sr4_unicode_search_match_utf8(const char *name_utf8);
+
 #ifdef SR4_SELFTEST
 /* Offline test hooks (tests/test_ui.c): overlay trigger predicate and the
  * control-character / length preprocessing applied before a run is queued. */
 int sr4_unicode_test_needs_overlay(const unsigned short *text, int len);
 int sr4_unicode_test_prepare_text(const unsigned short *in, int in_len,
                                   unsigned short *out, int cap);
+/* Query state helpers and case-insensitive Unicode substring match. */
+int sr4_unicode_test_search_match(const unsigned short *name, int name_len,
+                                  const unsigned short *query, int query_len);
+void sr4_unicode_test_search_set(const unsigned short *query, int query_len);
+int sr4_unicode_test_search_query(unsigned short *out, int cap);
 #endif
 
 #ifdef __cplusplus

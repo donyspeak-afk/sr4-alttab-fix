@@ -43,6 +43,18 @@ int sr4_online_has_steam_api(void) {
     return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
 
+int sr4_online_has_eos_sdk(void) {
+    wchar_t exe[MAX_PATH];
+    wchar_t path[MAX_PATH + 48];
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return 0;
+    while (n > 0 && exe[n - 1] != L'\\' && exe[n - 1] != L'/') n--;
+    if (n == 0) return 0;
+    exe[n] = 0;
+    wsprintfW(path, L"%sEOSSDK-Win64-Shipping.dll", exe);
+    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
 /* Scans the process command line for Epic Games Launcher / EOS auth markers. */
 static int cmdline_has_epic_markers(void) {
     static const char *markers[] = {
@@ -90,9 +102,14 @@ int sr4_online_select_backend(void) {
     } else if (epic_marker) {
         backend = SR4_BACKEND_PASSTHROUGH;
         why = "auto: Epic launcher command-line markers";
-    } else if (steam_marker) {
+    } else if (steam_marker && sr4_online_has_steam_api()) {
         backend = SR4_BACKEND_STEAM;
         why = "auto: Steam launch environment";
+    } else if (!sr4_online_has_steam_api()) {
+        /* auto never forces the Steam shim when steam_api64.dll is absent:
+         * fall back to the real EOS online paths (Epic/offline launch). */
+        backend = SR4_BACKEND_PASSTHROUGH;
+        why = "auto: steam_api64.dll missing -> real EOS";
     } else {
         backend = SR4_BACKEND_STEAM;
         why = "auto: no Epic markers (default Steam-native)";
@@ -110,4 +127,17 @@ int sr4_online_select_backend(void) {
         sr4_log(SR4_LOG_INFO, "online: WARNING steam_api64.dll missing next to sr_hv.exe; Steam-native mode will fail login cleanly");
     }
     return backend;
+}
+
+int sr4_online_steam_live(void) {
+    if (!sr4_online_has_steam_api()) return 0;
+    return GetModuleHandleA("steam_api64.dll") != NULL;
+}
+
+int sr4_online_eos_available(void) {
+    if (g_sr4_backend == SR4_BACKEND_PASSTHROUGH) return 1;
+    /* Steam-shim mode does not load EOSSDK, but the DLL ships with the game:
+     * offering mode=eos in the in-game settings (next launch) is still valid. */
+    if (GetModuleHandleA("EOSSDK-Win64-Shipping.dll") != NULL) return 1;
+    return sr4_online_has_eos_sdk();
 }

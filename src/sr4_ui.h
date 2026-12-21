@@ -2,7 +2,7 @@
  * sr4_ui.h - runtime Lua UI layer for the combined Steam/Epic online fix.
  *
  * sr4_ui_install() detours the in-memory luaL_loadbuffer of sr_hv.exe so the
- * eight patched online/co-op interface scripts (tools/lua_ui/patch_lua.py,
+ * ten patched interface scripts (tools/lua_ui/patch_lua.py,
  * embedded in sr4_ui_lua_data.c) replace the shipped copies at load time, and
  * registers the native sr4fix_* bridge functions the patched scripts call.
  * In STEAM mode it also patches game_is_pc_epicstore() (RVA 0x4F0830) to push

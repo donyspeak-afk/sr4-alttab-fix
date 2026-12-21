@@ -661,11 +661,12 @@ sr4_u64 sh_EOS_Sessions_UpdateSession(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u6
     const char *sname = "LocalEpicSession";
     (void)a1; (void)a5; (void)a6; (void)a7; (void)a8;
     if (!opts) { push_update_cb((void *)(uintptr_t)a4, (void *)(uintptr_t)a3, SR4_EOS_EINVAL, sname, NULL); return SR4_EOS_OK; }
-    {
-        const char *sn = (const char *)(uintptr_t)sr4_rd64(opts, 8);
-        if (sn && sn[0]) sname = sn;
-    }
-    m = mod_from_handle((const void *)(uintptr_t)sr4_rd64(opts, 0x10));
+    /* EOS_Sessions_UpdateSessionOptions (SDK 1.x): ApiVersion@0, SessionModificationHandle@8.
+     * The session name lives in the modification (Create/UpdateSessionModification), not
+     * in this options struct. Reading the handle at +0x10 broke host-session setup in
+     * Steam-shim mode (handle=0 -> EINVAL -> game rolled back and set syslink flag). */
+    m = mod_from_handle((const void *)(uintptr_t)sr4_rd64(opts, 8));
+    if (m && m->session_name[0]) sname = m->session_name;
     if (!m) {
         push_update_cb((void *)(uintptr_t)a4, (void *)(uintptr_t)a3, SR4_EOS_EINVAL, sname, NULL);
         return SR4_EOS_OK;

@@ -18,4 +18,10 @@
  * Returns the number of patches applied across all enabled groups. */
 int sr4_extra_patches_apply(int stability, int loading, int loading_async);
 
+/* Live toggle of one patch group (in-game SR4 settings, no restart needed):
+ * group 0 = stability, 1 = loading, 2 = loading_async; enable 0/1.
+ * Writes (or restores) the group's bytes in memory. Returns 1 when the group
+ * is in the requested state, 0 on signature mismatch/unknown group. */
+int sr4_extra_patches_set_group(int group, int enable);
+
 #endif /* SR4_EXTRA_PATCHES_H */

@@ -14,13 +14,22 @@
  *   stability = 1 | 0     (default 1; low-risk co-op/mission stability patches)
  *   loading   = 1 | 0     (default see SR4_DEFAULT_LOADING_PATCHES; low-risk scheduler/join polling)
  *   loading_async = 1 | 0 (default 0; experimental async-cfile set 1A: overlapped cf_open + read pool)
- *   diagnostics = 1 | 0   (default 0; P0 logging hooks / verbose tracing)
+ *   diagnostics = 1 | 0   (default 0; saved diagnostics preference for logging hooks)
  * [log]
  *   verbose = 1 | 0       (default 0; DEBUG lines in sr4_fix.log)
+ * [ui]
+ *   language = auto | us | fr | de | it | es | pl | ru | jp | uk
+ *     (default auto: the game's own language; official entries select that
+ *      language at engine startup - the 8 official SR4 languages; uk = built-in
+ *      Ukrainian localization over the English base, live)
+ *   subtitles_en = 0 | 1 (default 0; 1 = English subtitles regardless of language)
+ *   skip_boot    = 0 | 1 (default 0; 1 = skip the startup loading screen)
  *
- * All keys except verbose are read once at DLL load; in-game edits are saved
- * back to sr4fix.ini and take effect on the next launch. verbose is applied
- * immediately as well.
+ * stability, loading, loading_async, verbose and subtitles_en are applied
+ * immediately from the in-game settings screen; mode and skip_boot take effect
+ * on the next launch (diagnostics is saved and live-read by hooks that query
+ * it). Some language changes may require a restart where the game itself only
+ * loads locales at startup.
  */
 #ifndef SR4_CONFIG_H
 #define SR4_CONFIG_H
@@ -29,6 +38,9 @@
 #define SR4_ONLINE_STEAM 1
 #define SR4_ONLINE_EOS   2
 
+#define SR4_LANG_AUTO    0   /* game's own language */
+#define SR4_LANG_UK      9   /* built-in Ukrainian localization override */
+
 typedef struct Sr4Config {
     int online_mode;     /* SR4_ONLINE_* */
     int stability;       /* 0/1 */
@@ -36,6 +48,9 @@ typedef struct Sr4Config {
     int loading_async;   /* 0/1 experimental 1A set */
     int diagnostics;     /* 0/1 */
     int verbose;         /* 0/1 */
+    int ui_language;     /* SR4_LANG_*: [ui] language (live/detour) */
+    int subtitles_en;    /* 0/1: [ui] subtitles_en (English subtitles override) */
+    int skip_boot;       /* 0/1: [ui] skip_boot (skip startup loading screen) */
     int loaded;          /* config file existed (or was auto-created) */
     int created;         /* config file was auto-created with defaults at load */
 } Sr4Config;
@@ -46,11 +61,22 @@ extern Sr4Config g_sr4_cfg;
  * Never fails; fills defaults first. */
 void sr4_config_load(void);
 const char *sr4_config_online_mode_name(int mode);
+const char *sr4_config_language_name(int lang);
 
 /* Value access for the in-game settings UI / bridge. Keys are the ini names:
  * "mode", "stability", "loading", "loading_async", "diagnostics", "verbose".
  * Returns 1 on success (known key), 0 otherwise. */
 int sr4_config_get(const char *key, char *out, int cap);
+/* Selectable UI language entries for the in-game settings UI (1-based i).
+ * Entry 1 is always "auto"; then the official game languages; then "uk". */
+int sr4_lang_option_count(void);
+const char *sr4_lang_option_code(int i);
+const char *sr4_lang_option_name(int i);
+/* Engine language index (code table 0x14614C0) to pre-seed before the game's
+ * language init: -1 for auto (leave the engine's own detection untouched),
+ * 0 for us/uk (English tables; uk draws Ukrainian through the loc hook),
+ * otherwise the official engine index (es=1 it=2 jp=3 de=4 fr=5 pl=10 ru=12). */
+int sr4_lang_engine_index(int lang);
 /* Updates g_sr4_cfg and rewrites sr4fix.ini. Returns 1 when the value was
  * accepted and the file was saved, 0 on unknown key/invalid value/save error. */
 int sr4_config_set(const char *key, const char *value);

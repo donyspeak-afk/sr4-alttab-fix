@@ -72,7 +72,7 @@ static int steamid64_valid(uint64_t id) {
     uint64_t acct = id & 0xFFFFFFFFULL;
     if (acct == 0) return 0;
     if (universe < 1 || universe > 10) return 0;
-    if (type < 1 || type > 4) return 0;
+    if (type < 1 || type > 10) return 0;  /* Individual..AnonUser; lobbies are Chat(8) */
     return 1;
 }
 
@@ -222,17 +222,19 @@ static void discard_ring(void) {
     static void *vtbl_##fn[3] = { 0, (void *)&fn, (void *)&cb_size_##fn }; \
     static ShimCallbackBase g_cb_##fn = { vtbl_##fn, 0, 0 };
 
-DEF_CB(504, 24, on_cb_lobby_enter)
-DEF_CB(505, 24, on_cb_lobby_data)
-DEF_CB(506, 32, on_cb_lobby_chat)
-DEF_CB(510, 4, on_cb_match_list)
-DEF_CB(512, 24, on_cb_kicked)
-DEF_CB(513, 16, on_cb_created)
-DEF_CB(1221, 712, on_cb_conn_status)
-DEF_CB(1281, 272, on_cb_relay_status)
-DEF_CB(304, 16, on_cb_persona_state)
-DEF_CB(333, 16, on_cb_join_requested)
-DEF_CB(336, 12, on_cb_rich_presence)
+/* cbid is our internal EV_* event tag (NOT the Steam k_iCallback id); register_callbacks()
+ * passes the k_iCallback_* id to SteamAPI_RegisterCallback separately. */
+DEF_CB(EV_LOBBY_ENTER, 24, on_cb_lobby_enter)
+DEF_CB(EV_LOBBY_DATA, 24, on_cb_lobby_data)
+DEF_CB(EV_LOBBY_CHAT, 32, on_cb_lobby_chat)
+DEF_CB(EV_MATCH_LIST, 4, on_cb_match_list)
+DEF_CB(EV_LOBBY_KICKED, 24, on_cb_kicked)
+DEF_CB(EV_LOBBY_CREATED, 16, on_cb_created)
+DEF_CB(EV_CONN_STATUS, 712, on_cb_conn_status)
+DEF_CB(EV_RELAY_STATUS, 272, on_cb_relay_status)
+DEF_CB(EV_PERSONA_STATE, 16, on_cb_persona_state)
+DEF_CB(EV_JOIN_REQUESTED, 16, on_cb_join_requested)
+DEF_CB(EV_RICH_PRESENCE, 12, on_cb_rich_presence)
 
 static void register_callbacks(void) {
     g_api.RegisterCallback(&g_cb_on_cb_lobby_enter, k_iCallback_LobbyEnter_t);
@@ -1241,7 +1243,8 @@ static void handle_created(const LobbyCreated_t *lc) {
     } else {
         ev.code = 0;
         if (lc->m_eResult == k_EResultRateLimitExceeded) g_create_backoff_ms = now_ms() + 2000;
-        sr4_log(SR4_LOG_INFO, "steam lobby: CreateLobby failed (eresult %u)", (unsigned)lc->m_eResult);
+        sr4_log(SR4_LOG_INFO, "steam lobby: CreateLobby failed (eresult %u lobby=%x:%x)", (unsigned)lc->m_eResult,
+                (unsigned)(lc->m_ulSteamIDLobby >> 32), (unsigned)lc->m_ulSteamIDLobby);
     }
     g_pc.active = 0;
     emit_ev(&ev);
@@ -1772,8 +1775,16 @@ static void process_op(const Sr4Op *op) {
         memset(&ev, 0, sizeof(ev));
         ev.type = SR4_SEV_CREATE_DONE;
         ev.token = op->token;
-        if (g_pc.active || g_active_valid || g_active_is_host) { emit_ev(&ev); break; }
-        if (now_ms() < g_create_backoff_ms) { emit_ev(&ev); break; }
+        if (g_pc.active || g_active_valid || g_active_is_host) {
+            sr4_log(SR4_LOG_INFO, "steam lobby: create skipped (pc=%d active=%d host=%d)", g_pc.active, g_active_valid, g_active_is_host);
+            emit_ev(&ev);
+            break;
+        }
+        if (now_ms() < g_create_backoff_ms) {
+            sr4_log(SR4_LOG_INFO, "steam lobby: create deferred (rate-limit backoff)");
+            emit_ev(&ev);
+            break;
+        }
         memset(&g_pc, 0, sizeof(g_pc));
         g_pc.active = 1;
         g_pc.token = op->token;
@@ -1785,11 +1796,17 @@ static void process_op(const Sr4Op *op) {
         g_pc.deadline_ms = now_ms() + 15000;
         {
             int limit = g_pc.max_members;
+            SteamAPICall_t call;
             if (limit < 1) limit = 1;
             if (limit > 250) limit = 250;
-            if (g_api.mm_CreateLobby(g_mm, k_ELobbyTypePublic, limit) == 0) {
+            call = g_api.mm_CreateLobby(g_mm, k_ELobbyTypePublic, limit);
+            if (call == 0) {
+                sr4_log(SR4_LOG_INFO, "steam lobby: CreateLobby returned no call handle (limit %d)", limit);
                 g_pc.active = 0;
                 emit_ev(&ev);
+            } else {
+                sr4_log(SR4_LOG_INFO, "steam lobby: CreateLobby requested (limit %d, call %x:%x)", limit,
+                        (unsigned)(call >> 32), (unsigned)call);
             }
         }
         break;
@@ -2186,6 +2203,14 @@ void sr4_steam_tick(void) {
     int st;
     int n;
     if (g_teardown) return;
+    {
+        static void (*run_cb)(void);
+        if (!run_cb) {
+            HMODULE hm = GetModuleHandleA("steam_api64.dll");
+            if (hm) run_cb = (void (*)(void))(void *)GetProcAddress(hm, "SteamAPI_RunCallbacks");
+        }
+        if (run_cb) run_cb();
+    }
     steam_update_state();
     st = sr4_steam_state();
     if (st != SR4_STEAM_READY) {

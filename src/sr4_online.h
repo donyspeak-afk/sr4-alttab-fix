@@ -20,4 +20,12 @@ const char *sr4_online_backend_name(int backend);
 /* 1 if the main exe's directory contains steam_api64.dll. */
 int sr4_online_has_steam_api(void);
 
+/* Live availability probes (safe to call at any time from the UI bridge):
+ *   sr4_online_steam_live()  - steam_api64.dll is loaded and next to the exe
+ *   sr4_online_eos_available() - real EOS SDK is loaded in this process (EOS
+ *     passthrough); false in Steam-shim mode where EOSSDK is not loaded. */
+int sr4_online_steam_live(void);
+int sr4_online_eos_available(void);
+int sr4_online_has_eos_sdk(void);
+
 #endif /* SR4_ONLINE_H */

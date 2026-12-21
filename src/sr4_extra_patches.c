@@ -139,41 +139,142 @@ static int find_site(const Sr4Patch *p, const unsigned char *text, size_t text_l
     return 1;
 }
 
-/* All-or-nothing group apply: verifies every pattern/expected byte first, then
- * writes. If any patch in the group fails, nothing from the group is written. */
-static int apply_group(const char *group, const Sr4Patch *patches, int count,
-                       unsigned char *text, size_t text_len, DWORD text_rva) {
-    int i, ok = 0;
-    /* Verify pass on a scratch copy would be ideal; instead verify all first
-       (read-only checks, pattern bytes only contain unique data that no other
-       patch in the same group modifies), then write. */
+/* ---------- live group toggle (in-game SR4 settings) ---------- */
+
+typedef struct Sr4PatchGroupState {
+    const Sr4Patch *patches;
+    int count;
     unsigned char *sites[8];
     unsigned int rvas[8];
-    if (count > 8) return 0;
-    for (i = 0; i < count; i++) {
-        sites[i] = NULL;
-        if (!find_site(&patches[i], text, text_len, &sites[i], &rvas[i], text_rva)) {
-            sr4_log(SR4_LOG_INFO, "patches[%s]: group disabled (verification failed at '%s')", group, patches[i].name);
+    int located;   /* find_site succeeded for every patch in the group */
+    int enabled;   /* replacement bytes are currently written */
+} Sr4PatchGroupState;
+
+static Sr4PatchGroupState g_group_state[3];
+
+static void init_group_state(Sr4PatchGroupState *g, const Sr4Patch *patches, int count) {
+    int i;
+    g->patches = patches;
+    g->count = count > 8 ? 8 : count;
+    for (i = 0; i < 8; i++) { g->sites[i] = NULL; g->rvas[i] = 0; }
+    g->located = 0;
+    g->enabled = 0;
+}
+
+/* Locates the .text section of the main module. */
+static int main_text(unsigned char **text_out, size_t *len_out, DWORD *rva_out) {
+    HMODULE mod = GetModuleHandleW(NULL);
+    const unsigned char *base = (const unsigned char *)mod;
+    const IMAGE_DOS_HEADER *dos;
+    const IMAGE_NT_HEADERS64 *nt;
+    const IMAGE_SECTION_HEADER *sec;
+    WORD i, nsec;
+    if (!base) return 0;
+    dos = (const IMAGE_DOS_HEADER *)base;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    nt = (const IMAGE_NT_HEADERS64 *)(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return 0;
+    nsec = nt->FileHeader.NumberOfSections;
+    sec = IMAGE_FIRST_SECTION(nt);
+    for (i = 0; i < nsec; i++, sec++) {
+        if (sec->Name[0] == '.' && sec->Name[1] == 't' && sec->Name[2] == 'e' && sec->Name[3] == 'x' && sec->Name[4] == 't') {
+            *text_out = (unsigned char *)(base + sec->VirtualAddress);
+            *len_out = sec->Misc.VirtualSize < sec->SizeOfRawData ? sec->Misc.VirtualSize : sec->SizeOfRawData;
+            *rva_out = sec->VirtualAddress;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Finds (once) every patch site of a group in the current .text. The group
+ * must currently hold its original bytes (never applied or disabled again). */
+static int group_locate(Sr4PatchGroupState *g, const char *name) {
+    unsigned char *text = NULL;
+    size_t text_len = 0;
+    DWORD text_rva = 0;
+    int i;
+    if (g->located) return 1;
+    if (!main_text(&text, &text_len, &text_rva) || text_len < 0x1000) return 0;
+    for (i = 0; i < g->count; i++) {
+        g->sites[i] = NULL;
+        if (!find_site(&g->patches[i], text, text_len, &g->sites[i], &g->rvas[i], text_rva)) {
+            sr4_log(SR4_LOG_INFO, "patches[%s]: verification failed at '%s'", name, g->patches[i].name);
             return 0;
         }
     }
-    /* Sites are recorded before any write: patterns in the same group may
-       overlap each other's patch bytes (e.g. cf_open 0xC09676 lies inside the
-       cf_mirror pattern), so re-scanning after a write would fail. */
-    for (i = 0; i < count; i++) {
+    g->located = 1;
+    return 1;
+}
+
+/* Writes the replacement (enable=1) or expected (enable=0) bytes at every
+ * located site. Returns the number of sites written. */
+static int group_write_bytes(Sr4PatchGroupState *g, int enable) {
+    int i, ok = 0;
+    for (i = 0; i < g->count; i++) {
         DWORD old_prot = 0;
-        if (!VirtualProtect(sites[i], patches[i].patch_len, PAGE_EXECUTE_READWRITE, &old_prot)) {
-            sr4_log(SR4_LOG_INFO, "patch '%s': FAILED (VirtualProtect error %lu)", patches[i].name, (unsigned long)GetLastError());
+        const unsigned char *src = enable ? g->patches[i].replacement : g->patches[i].expected;
+        size_t len = g->patches[i].patch_len;
+        if (!VirtualProtect(g->sites[i], len, PAGE_EXECUTE_READWRITE, &old_prot)) {
+            sr4_log(SR4_LOG_INFO, "patch '%s': FAILED (VirtualProtect error %lu)", g->patches[i].name,
+                    (unsigned long)GetLastError());
             continue;
         }
-        CopyMemory(sites[i], patches[i].replacement, patches[i].patch_len);
-        VirtualProtect(sites[i], patches[i].patch_len, old_prot, &old_prot);
-        FlushInstructionCache(GetCurrentProcess(), sites[i], patches[i].patch_len);
-        sr4_log(SR4_LOG_INFO, "patch '%s': applied at rva 0x%x", patches[i].name, rvas[i]);
+        CopyMemory(g->sites[i], src, len);
+        VirtualProtect(g->sites[i], len, old_prot, &old_prot);
+        FlushInstructionCache(GetCurrentProcess(), g->sites[i], len);
         ok++;
     }
-    sr4_log(SR4_LOG_INFO, "patches[%s]: %d/%d applied", group, ok, count);
-    return ok == count ? ok : 0;
+    return ok;
+}
+
+/* Applies or reverts the whole group. Never leaves a half-patched group: on a
+ * partial failure the previous state is restored. Returns 1 on success. */
+static int group_write(Sr4PatchGroupState *g, const char *name, int enable) {
+    int ok, i;
+    if (!g->located) return 0;
+    ok = group_write_bytes(g, enable);
+    if (ok != g->count) {
+        int restored;
+        sr4_log(SR4_LOG_INFO, "patches[%s]: %s failed (%d/%d); restoring previous state",
+                name, enable ? "enable" : "disable", ok, g->count);
+        restored = group_write_bytes(g, g->enabled);
+        sr4_log(SR4_LOG_INFO, "patches[%s]: rollback %s (%d/%d), group remains %s", name,
+                restored == g->count ? "complete" : "INCOMPLETE", restored, g->count,
+                g->enabled ? "enabled" : "disabled");
+        return 0;
+    }
+    g->enabled = enable ? 1 : 0;
+    for (i = 0; i < g->count; i++) {
+        sr4_log(SR4_LOG_INFO, "patch '%s': %s at rva 0x%x %s", g->patches[i].name,
+                enable ? "applied" : "reverted", g->rvas[i], enable ? "(live)" : "(live off)");
+    }
+    sr4_log(SR4_LOG_INFO, "patches[%s]: %s %d/%d", name, enable ? "enabled live" : "disabled live", ok, g->count);
+    return 1;
+}
+
+static Sr4PatchGroupState *group_for_index(int group) {
+    if (group == 0) return &g_group_state[0];
+    if (group == 1) return &g_group_state[1];
+    if (group == 2) return &g_group_state[2];
+    return NULL;
+}
+
+/* Applies one patch group immediately (live from the in-game settings UI).
+ * group: 0 = stability, 1 = loading, 2 = loading_async. enable 0/1.
+ * Returns 1 when the group is in the requested state. Safe to call repeatedly. */
+int sr4_extra_patches_set_group(int group, int enable) {
+    Sr4PatchGroupState *g = group_for_index(group);
+    const char *name = group == 0 ? "stability" : group == 1 ? "loading" : "loading_async";
+    enable = enable ? 1 : 0;
+    if (!g) return 0;
+    if (g->located && g->enabled == enable) return 1;
+    if (enable) {
+        if (!group_locate(g, name)) return 0;
+        return group_write(g, name, 1);
+    }
+    if (!g->located) { g->enabled = 0; return 1; }
+    return group_write(g, name, 0);
 }
 
 int sr4_extra_patches_apply(int stability, int loading, int loading_async) {
@@ -205,17 +306,24 @@ int sr4_extra_patches_apply(int stability, int loading, int loading_async) {
     }
     if (!text || text_len < 0x1000) { sr4_log(SR4_LOG_INFO, "extra patches: .text not found"); return 0; }
 
-    if (stability)
-        total += apply_group("stability", g_stability, (int)(sizeof(g_stability) / sizeof(g_stability[0])), text, text_len, text_rva);
-    else
+    init_group_state(&g_group_state[0], g_stability, (int)(sizeof(g_stability) / sizeof(g_stability[0])));
+    init_group_state(&g_group_state[1], g_loading, (int)(sizeof(g_loading) / sizeof(g_loading[0])));
+    init_group_state(&g_group_state[2], g_loading_async, (int)(sizeof(g_loading_async) / sizeof(g_loading_async[0])));
+
+    if (stability) {
+        if (group_locate(&g_group_state[0], "stability"))
+            total += group_write(&g_group_state[0], "stability", 1) ? g_group_state[0].count : 0;
+    } else
         sr4_log(SR4_LOG_INFO, "patches[stability]: disabled by config");
-    if (loading)
-        total += apply_group("loading", g_loading, (int)(sizeof(g_loading) / sizeof(g_loading[0])), text, text_len, text_rva);
-    else
+    if (loading) {
+        if (group_locate(&g_group_state[1], "loading"))
+            total += group_write(&g_group_state[1], "loading", 1) ? g_group_state[1].count : 0;
+    } else
         sr4_log(SR4_LOG_INFO, "patches[loading]: disabled by config");
-    if (loading_async)
-        total += apply_group("loading_async", g_loading_async, (int)(sizeof(g_loading_async) / sizeof(g_loading_async[0])), text, text_len, text_rva);
-    else
+    if (loading_async) {
+        if (group_locate(&g_group_state[2], "loading_async"))
+            total += group_write(&g_group_state[2], "loading_async", 1) ? g_group_state[2].count : 0;
+    } else
         sr4_log(SR4_LOG_INFO, "patches[loading_async]: disabled by config");
     return total;
 }

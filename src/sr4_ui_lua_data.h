@@ -20,5 +20,9 @@ extern const unsigned char sr4_lua_pause_options_display_cal_lua[];
 extern const size_t sr4_lua_pause_options_display_cal_lua_len;
 extern const unsigned char sr4_lua_game_lobby_lua[];
 extern const size_t sr4_lua_game_lobby_lua_len;
+extern const unsigned char sr4_lua_pause_options_menu_lua[];
+extern const size_t sr4_lua_pause_options_menu_lua_len;
+extern const unsigned char sr4_lua_pause_options_difficulty_lua[];
+extern const size_t sr4_lua_pause_options_difficulty_lua_len;
 
 #endif /* SR4_UI_LUA_DATA_H */

@@ -9,6 +9,8 @@
 #include <windows.h>
 #include <string.h>
 #include "sr4_config.h"
+#include "sr4_extra_patches.h"
+#include "sr4_loc.h"
 #include "sr4_log.h"
 
 #ifndef SR4_DEFAULT_LOADING_PATCHES
@@ -23,8 +25,38 @@
 #ifndef SR4_DEFAULT_LOADING_ASYNC
 #define SR4_DEFAULT_LOADING_ASYNC 0
 #endif
+#ifndef SR4_DEFAULT_UI_LANGUAGE
+#define SR4_DEFAULT_UI_LANGUAGE 0
+#endif
 
-Sr4Config g_sr4_cfg = { SR4_ONLINE_AUTO, SR4_DEFAULT_STABILITY_PATCHES, SR4_DEFAULT_LOADING_PATCHES, SR4_DEFAULT_LOADING_ASYNC, SR4_DEFAULT_DIAGNOSTICS, 0, 0, 0 };
+#ifndef SR4_DEFAULT_SUBTITLES_EN
+#define SR4_DEFAULT_SUBTITLES_EN 0
+#endif
+#ifndef SR4_DEFAULT_SKIP_BOOT
+#define SR4_DEFAULT_SKIP_BOOT 0
+#endif
+
+/* Selectable [ui] language values, in settings-row order.  Index 0 is auto
+ * (the game's own language), 1..8 are the official Saints Row IV languages
+ * supported by the engine (matching the *_xx.le_strings suffixes and the
+ * engine's language whitelist; nl/cz are rejected by the engine) and 9 is
+ * built-in Ukrainian. */
+typedef struct Sr4LangDef { const char *code; const char *name; int engine; } Sr4LangDef;
+static const Sr4LangDef g_lang_defs[] = {
+    { "auto", "AUTO (GAME)", -1 },
+    { "us",   "ENGLISH",      0 },
+    { "fr",   "FRAN\u00c7AIS", 5 },
+    { "de",   "DEUTSCH",      4 },
+    { "it",   "ITALIANO",     2 },
+    { "es",   "ESPA\u00d1OL", 1 },
+    { "pl",   "POLSKI",      10 },
+    { "ru",   "\u0420\u0423\u0421\u0421\u041a\u0418\u0419", 12 },
+    { "jp",   "\u65e5\u672c\u8a9e", 3 },
+    { "uk",   "\u0423\u041a\u0420\u0410\u0407\u041d\u0421\u042c\u041a\u0410", 0 },
+};
+#define SR4_LANG_DEF_COUNT ((int)(sizeof(g_lang_defs) / sizeof(g_lang_defs[0])))
+
+Sr4Config g_sr4_cfg = { SR4_ONLINE_AUTO, SR4_DEFAULT_STABILITY_PATCHES, SR4_DEFAULT_LOADING_PATCHES, SR4_DEFAULT_LOADING_ASYNC, SR4_DEFAULT_DIAGNOSTICS, 0, SR4_DEFAULT_UI_LANGUAGE, SR4_DEFAULT_SUBTITLES_EN, SR4_DEFAULT_SKIP_BOOT, 0, 0 };
 
 static wchar_t g_cfg_path[MAX_PATH + 32];
 static int g_cfg_path_ok = 0;
@@ -37,6 +69,30 @@ const char *sr4_config_online_mode_name(int mode) {
     }
 }
 
+const char *sr4_config_language_name(int lang) {
+    if (lang < 0 || lang >= SR4_LANG_DEF_COUNT) lang = SR4_LANG_AUTO;
+    return g_lang_defs[lang].code;
+}
+
+int sr4_lang_option_count(void) {
+    return SR4_LANG_DEF_COUNT;
+}
+
+const char *sr4_lang_option_code(int i) {
+    if (i < 1 || i > SR4_LANG_DEF_COUNT) return NULL;
+    return g_lang_defs[i - 1].code;
+}
+
+const char *sr4_lang_option_name(int i) {
+    if (i < 1 || i > SR4_LANG_DEF_COUNT) return NULL;
+    return g_lang_defs[i - 1].name;
+}
+
+int sr4_lang_engine_index(int lang) {
+    if (lang < 0 || lang >= SR4_LANG_DEF_COUNT) return -1;
+    return g_lang_defs[lang].engine;
+}
+
 static char lower_ch(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; }
 
 static int str_ieq(const char *a, const char *b) {
@@ -45,6 +101,19 @@ static int str_ieq(const char *a, const char *b) {
         a++; b++;
     }
     return *a == 0 && *b == 0;
+}
+
+static int lang_from_value(const char *v) {
+    int i;
+    if (!v || !v[0]) return -1;
+    for (i = 0; i < SR4_LANG_DEF_COUNT; i++) {
+        if (str_ieq(v, g_lang_defs[i].code)) return i;
+    }
+    if (str_ieq(v, "en") || str_ieq(v, "english")) return 1;
+    if (str_ieq(v, "ja") || str_ieq(v, "japanese")) return 8;
+    if (str_ieq(v, "ua") || str_ieq(v, "ukrainian") || str_ieq(v, "uk_ua")) return SR4_LANG_UK;
+    if (str_ieq(v, "game")) return SR4_LANG_AUTO;
+    return -1; /* includes legacy nl/cz: engine rejects them -> auto */
 }
 
 static int parse_bool(const char *v, int def) {
@@ -84,13 +153,13 @@ static int cfg_format_default(char *buf, int cap) {
     char tmp[1024];
     int n = wsprintfA(tmp,
         "; SR4 Fix configuration (auto-created with defaults; safe to edit).\r\n"
-        "; Online mode and the switches below can also be changed in-game:\r\n"
-        "; pause menu -> Co-op options -> SR4 Fix settings.\r\n"
+        "; Everything below can also be changed in-game:\r\n"
+        "; pause menu -> Options -> SR4 FIX.\r\n"
         "; [online] mode = auto | steam | eos\r\n"
         ";   auto  = Steam-native shim when launched through Steam, EOS otherwise\r\n"
         ";   steam = force Steam-native (Steam friends/lobbies; no Epic cross-play)\r\n"
         ";   eos   = force Epic Online Services (original online; Steam<->Epic cross-play)\r\n"
-        "; Changes to mode or [patches] take effect after restarting the game.\r\n"
+        "; mode and skip_boot take effect on the next launch; the other switches apply live.\r\n"
         "[online]\r\n"
         "mode=auto\r\n"
         "[patches]\r\n"
@@ -99,9 +168,20 @@ static int cfg_format_default(char *buf, int cap) {
         "loading_async=%d\r\n"
         "diagnostics=%d\r\n"
         "[log]\r\n"
-        "verbose=%d\r\n",
+        "verbose=%d\r\n"
+        "[ui]\r\n"
+        "; language = auto | us | fr | de | it | es | pl | ru | jp | uk\r\n"
+        ";   auto = game's own language; official codes load that language's\r\n"
+        ";   tables at startup; uk = built-in Ukrainian localization (live)\r\n"
+        "language=%s\r\n"
+        "; subtitles_en = 1 forces English subtitles whatever language is selected\r\n"
+        "subtitles_en=%d\r\n"
+        "; skip_boot = 1 skips startup logos/loading and opens the main menu sooner\r\n"
+        "skip_boot=%d\r\n",
         SR4_DEFAULT_STABILITY_PATCHES, SR4_DEFAULT_LOADING_PATCHES,
-        SR4_DEFAULT_LOADING_ASYNC, SR4_DEFAULT_DIAGNOSTICS, 0);
+        SR4_DEFAULT_LOADING_ASYNC, SR4_DEFAULT_DIAGNOSTICS, 0,
+        sr4_config_language_name(SR4_DEFAULT_UI_LANGUAGE),
+        SR4_DEFAULT_SUBTITLES_EN, SR4_DEFAULT_SKIP_BOOT);
     if (n <= 0 || n >= (int)sizeof(tmp)) return 0;
     if (n >= cap) n = cap - 1;
     memcpy(buf, tmp, (size_t)n);
@@ -140,7 +220,7 @@ void sr4_config_load(void) {
     HANDLE h;
     char *buf;
     char *p;
-    int section_online = 0, section_patches = 0, section_log = 0;
+    int section_online = 0, section_patches = 0, section_log = 0, section_ui = 0;
 
     g_sr4_cfg.online_mode = SR4_ONLINE_AUTO;
     g_sr4_cfg.stability = SR4_DEFAULT_STABILITY_PATCHES;
@@ -148,6 +228,9 @@ void sr4_config_load(void) {
     g_sr4_cfg.loading_async = SR4_DEFAULT_LOADING_ASYNC;
     g_sr4_cfg.diagnostics = SR4_DEFAULT_DIAGNOSTICS;
     g_sr4_cfg.verbose = 0;
+    g_sr4_cfg.ui_language = SR4_DEFAULT_UI_LANGUAGE;
+    g_sr4_cfg.subtitles_en = SR4_DEFAULT_SUBTITLES_EN;
+    g_sr4_cfg.skip_boot = SR4_DEFAULT_SKIP_BOOT;
     g_sr4_cfg.loaded = 0;
     g_sr4_cfg.created = 0;
 
@@ -183,6 +266,7 @@ void sr4_config_load(void) {
             section_online = str_ieq(line + 1, "online");
             section_patches = str_ieq(line + 1, "patches");
             section_log = str_ieq(line + 1, "log");
+            section_ui = str_ieq(line + 1, "ui");
             continue;
         }
         eq = line;
@@ -213,6 +297,13 @@ void sr4_config_load(void) {
                 g_sr4_cfg.diagnostics = parse_bool(val, g_sr4_cfg.diagnostics);
             } else if (section_log && str_ieq(key, "verbose")) {
                 g_sr4_cfg.verbose = parse_bool(val, g_sr4_cfg.verbose);
+            } else if (section_ui && str_ieq(key, "language")) {
+                int l = lang_from_value(val);
+                g_sr4_cfg.ui_language = (l >= 0) ? l : SR4_LANG_AUTO;
+            } else if (section_ui && str_ieq(key, "subtitles_en")) {
+                g_sr4_cfg.subtitles_en = parse_bool(val, g_sr4_cfg.subtitles_en);
+            } else if (section_ui && str_ieq(key, "skip_boot")) {
+                g_sr4_cfg.skip_boot = parse_bool(val, g_sr4_cfg.skip_boot);
             }
         }
     }
@@ -246,6 +337,12 @@ int sr4_config_get(const char *key, char *out, int cap) {
         v = g_sr4_cfg.diagnostics ? "1" : "0";
     else if (str_ieq(key, "verbose"))
         v = g_sr4_cfg.verbose ? "1" : "0";
+    else if (str_ieq(key, "language"))
+        v = sr4_config_language_name(g_sr4_cfg.ui_language);
+    else if (str_ieq(key, "subtitles_en"))
+        v = g_sr4_cfg.subtitles_en ? "1" : "0";
+    else if (str_ieq(key, "skip_boot"))
+        v = g_sr4_cfg.skip_boot ? "1" : "0";
     else
         return 0;
     return cfg_copy_out(out, cap, v);
@@ -253,7 +350,7 @@ int sr4_config_get(const char *key, char *out, int cap) {
 
 /* ============================================================ save */
 
-enum { CFG_SEC_NONE = 0, CFG_SEC_ONLINE, CFG_SEC_PATCHES, CFG_SEC_LOG, CFG_SEC_OTHER };
+enum { CFG_SEC_NONE = 0, CFG_SEC_ONLINE, CFG_SEC_PATCHES, CFG_SEC_LOG, CFG_SEC_UI, CFG_SEC_OTHER };
 
 static int cfg_append(char *dst, DWORD *pos, DWORD cap, const char *s, DWORD len) {
     if (*pos + len > cap) return 0;
@@ -273,6 +370,23 @@ static int cfg_append_kv(char *dst, DWORD *pos, DWORD cap, const char *key, cons
            cfg_append_str(dst, pos, cap, "\r\n");
 }
 
+/* Builds "key=val\r\n" into a small local block (bounds are sized by caller). */
+static DWORD cfg_buf_kv(char *dst, DWORD len, DWORD cap, const char *key, const char *val) {
+    int n = wsprintfA(dst + len, "%s=%s\r\n", key, val);
+    if (n <= 0 || (DWORD)n >= cap - len) return len;
+    return len + (DWORD)n;
+}
+
+/* Inserts a small block at an earlier output offset (shifts the tail right). */
+static int cfg_splice(char *out, DWORD *pos, DWORD cap, DWORD at, const char *ins, DWORD n) {
+    if (n == 0) return 1;
+    if (at > *pos || *pos + n >= cap) return 0;
+    memmove(out + at + n, out + at, (size_t)(*pos - at));
+    memcpy(out + at, ins, n);
+    *pos += n;
+    return 1;
+}
+
 int sr4_config_save(void) {
     const DWORD in_cap = 65536;
     const DWORD out_cap = 131072;
@@ -281,7 +395,12 @@ int sr4_config_save(void) {
     char *in = NULL, *out = NULL, *work = NULL;
     int section = CFG_SEC_NONE, ok = 1;
     int wrote_mode = 0, wrote_stability = 0, wrote_loading = 0, wrote_loading_async = 0;
-    int wrote_diagnostics = 0, wrote_verbose = 0;
+    int wrote_diagnostics = 0, wrote_verbose = 0, wrote_language = 0;
+    int wrote_subtitles_en = 0, wrote_skip_boot = 0;
+    /* End offset of each known section in `out` (0xFFFFFFFF = section absent),
+     * so keys added by a newer version are inserted inside the existing
+     * section instead of appending a duplicate [section] header. */
+    DWORD sec_end[5] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
     wchar_t tmp[MAX_PATH + 48];
 
     if (!cfg_ensure_path()) return 0;
@@ -318,12 +437,17 @@ int sr4_config_save(void) {
         t = trim(work);
         if (t[0] == '[') {
             char *e = t;
+            if (section >= CFG_SEC_ONLINE && section <= CFG_SEC_UI &&
+                sec_end[section] == 0xFFFFFFFFu) {
+                sec_end[section] = pos;
+            }
             while (*e && *e != ']') e++;
             if (*e == ']') {
                 *e = 0;
                 if (str_ieq(t + 1, "online")) section = CFG_SEC_ONLINE;
                 else if (str_ieq(t + 1, "patches")) section = CFG_SEC_PATCHES;
                 else if (str_ieq(t + 1, "log")) section = CFG_SEC_LOG;
+                else if (str_ieq(t + 1, "ui")) section = CFG_SEC_UI;
                 else section = CFG_SEC_OTHER;
             } else {
                 section = CFG_SEC_OTHER;
@@ -354,6 +478,12 @@ int sr4_config_save(void) {
                     flag = &wrote_diagnostics; val = g_sr4_cfg.diagnostics ? "1" : "0"; ckey = "diagnostics";
                 } else if (section == CFG_SEC_LOG && str_ieq(key, "verbose")) {
                     flag = &wrote_verbose; val = g_sr4_cfg.verbose ? "1" : "0"; ckey = "verbose";
+                } else if (section == CFG_SEC_UI && str_ieq(key, "language")) {
+                    flag = &wrote_language; val = sr4_config_language_name(g_sr4_cfg.ui_language); ckey = "language";
+                } else if (section == CFG_SEC_UI && str_ieq(key, "subtitles_en")) {
+                    flag = &wrote_subtitles_en; val = g_sr4_cfg.subtitles_en ? "1" : "0"; ckey = "subtitles_en";
+                } else if (section == CFG_SEC_UI && str_ieq(key, "skip_boot")) {
+                    flag = &wrote_skip_boot; val = g_sr4_cfg.skip_boot ? "1" : "0"; ckey = "skip_boot";
                 }
                 if (flag) {
                     if (!*flag) {
@@ -369,21 +499,68 @@ int sr4_config_save(void) {
             !cfg_append_str(out, &pos, out_cap, "\r\n")) ok = 0;
     }
 
+    if (ok && section >= CFG_SEC_ONLINE && section <= CFG_SEC_UI &&
+        sec_end[section] == 0xFFFFFFFFu) {
+        sec_end[section] = pos;
+    }
+
     if (ok) {
+        /* Missing keys for existing sections: collect blocks, insert each at
+         * the recorded end of its section (latest offset first). Sections not
+         * present in the file are appended with their header at the end. */
+        char blk_online[128], blk_patches[320], blk_log[128], blk_ui[320];
+        DWORD len_online = 0, len_patches = 0, len_log = 0, len_ui = 0;
+        struct { DWORD at; const char *buf; DWORD len; } ins[4];
+        int ins_count = 0, a, b;
+        DWORD append_online = (sec_end[CFG_SEC_ONLINE] == 0xFFFFFFFFu);
+        DWORD append_patches = (sec_end[CFG_SEC_PATCHES] == 0xFFFFFFFFu);
+        DWORD append_log = (sec_end[CFG_SEC_LOG] == 0xFFFFFFFFu);
+        DWORD append_ui = (sec_end[CFG_SEC_UI] == 0xFFFFFFFFu);
+
         if (!wrote_mode) {
+            len_online = cfg_buf_kv(blk_online, len_online, sizeof(blk_online), "mode",
+                                    sr4_config_online_mode_name(g_sr4_cfg.online_mode));
+        }
+        if (!wrote_stability) len_patches = cfg_buf_kv(blk_patches, len_patches, sizeof(blk_patches), "stability", g_sr4_cfg.stability ? "1" : "0");
+        if (!wrote_loading) len_patches = cfg_buf_kv(blk_patches, len_patches, sizeof(blk_patches), "loading", g_sr4_cfg.loading ? "1" : "0");
+        if (!wrote_loading_async) len_patches = cfg_buf_kv(blk_patches, len_patches, sizeof(blk_patches), "loading_async", g_sr4_cfg.loading_async ? "1" : "0");
+        if (!wrote_diagnostics) len_patches = cfg_buf_kv(blk_patches, len_patches, sizeof(blk_patches), "diagnostics", g_sr4_cfg.diagnostics ? "1" : "0");
+        if (!wrote_verbose) len_log = cfg_buf_kv(blk_log, len_log, sizeof(blk_log), "verbose", g_sr4_cfg.verbose ? "1" : "0");
+        if (!wrote_language) len_ui = cfg_buf_kv(blk_ui, len_ui, sizeof(blk_ui), "language", sr4_config_language_name(g_sr4_cfg.ui_language));
+        if (!wrote_subtitles_en) len_ui = cfg_buf_kv(blk_ui, len_ui, sizeof(blk_ui), "subtitles_en", g_sr4_cfg.subtitles_en ? "1" : "0");
+        if (!wrote_skip_boot) len_ui = cfg_buf_kv(blk_ui, len_ui, sizeof(blk_ui), "skip_boot", g_sr4_cfg.skip_boot ? "1" : "0");
+
+        if (len_online && !append_online) { ins[ins_count].at = sec_end[CFG_SEC_ONLINE]; ins[ins_count].buf = blk_online; ins[ins_count].len = len_online; ins_count++; }
+        if (len_patches && !append_patches) { ins[ins_count].at = sec_end[CFG_SEC_PATCHES]; ins[ins_count].buf = blk_patches; ins[ins_count].len = len_patches; ins_count++; }
+        if (len_log && !append_log) { ins[ins_count].at = sec_end[CFG_SEC_LOG]; ins[ins_count].buf = blk_log; ins[ins_count].len = len_log; ins_count++; }
+        if (len_ui && !append_ui) { ins[ins_count].at = sec_end[CFG_SEC_UI]; ins[ins_count].buf = blk_ui; ins[ins_count].len = len_ui; ins_count++; }
+        for (a = 0; a < ins_count; a++) {
+            for (b = a + 1; b < ins_count; b++) {
+                if (ins[b].at > ins[a].at) {
+                    DWORD ta = ins[a].at; const char *tb = ins[a].buf; DWORD tl = ins[a].len;
+                    ins[a].at = ins[b].at; ins[a].buf = ins[b].buf; ins[a].len = ins[b].len;
+                    ins[b].at = ta; ins[b].buf = tb; ins[b].len = tl;
+                }
+            }
+        }
+        for (a = 0; a < ins_count && ok; a++) {
+            ok = cfg_splice(out, &pos, out_cap, ins[a].at, ins[a].buf, ins[a].len);
+        }
+        if (ok && len_online && append_online) {
             ok = cfg_append_str(out, &pos, out_cap, "[online]\r\n") &&
-                 cfg_append_kv(out, &pos, out_cap, "mode", sr4_config_online_mode_name(g_sr4_cfg.online_mode));
+                 cfg_append_str(out, &pos, out_cap, blk_online);
         }
-        if (ok && (!wrote_stability || !wrote_loading || !wrote_loading_async || !wrote_diagnostics)) {
-            ok = cfg_append_str(out, &pos, out_cap, "[patches]\r\n");
-            if (ok && !wrote_stability) ok = cfg_append_kv(out, &pos, out_cap, "stability", g_sr4_cfg.stability ? "1" : "0");
-            if (ok && !wrote_loading) ok = cfg_append_kv(out, &pos, out_cap, "loading", g_sr4_cfg.loading ? "1" : "0");
-            if (ok && !wrote_loading_async) ok = cfg_append_kv(out, &pos, out_cap, "loading_async", g_sr4_cfg.loading_async ? "1" : "0");
-            if (ok && !wrote_diagnostics) ok = cfg_append_kv(out, &pos, out_cap, "diagnostics", g_sr4_cfg.diagnostics ? "1" : "0");
+        if (ok && len_patches && append_patches) {
+            ok = cfg_append_str(out, &pos, out_cap, "[patches]\r\n") &&
+                 cfg_append_str(out, &pos, out_cap, blk_patches);
         }
-        if (ok && !wrote_verbose) {
+        if (ok && len_log && append_log) {
             ok = cfg_append_str(out, &pos, out_cap, "[log]\r\n") &&
-                 cfg_append_kv(out, &pos, out_cap, "verbose", g_sr4_cfg.verbose ? "1" : "0");
+                 cfg_append_str(out, &pos, out_cap, blk_log);
+        }
+        if (ok && len_ui && append_ui) {
+            ok = cfg_append_str(out, &pos, out_cap, "[ui]\r\n") &&
+                 cfg_append_str(out, &pos, out_cap, blk_ui);
         }
     }
 
@@ -419,18 +596,42 @@ int sr4_config_set(const char *key, const char *value) {
         changed = (g_sr4_cfg.online_mode != m);
         g_sr4_cfg.online_mode = m;
     } else if (str_ieq(key, "stability") || str_ieq(key, "loading") || str_ieq(key, "loading_async") ||
-               str_ieq(key, "diagnostics") || str_ieq(key, "verbose")) {
+               str_ieq(key, "diagnostics") || str_ieq(key, "verbose") ||
+               str_ieq(key, "subtitles_en") || str_ieq(key, "skip_boot")) {
         int b = parse_bool(value, -1);
         int *field;
+        int live = 1;
         if (b < 0) return 0;
         if (str_ieq(key, "stability")) field = &g_sr4_cfg.stability;
         else if (str_ieq(key, "loading")) field = &g_sr4_cfg.loading;
         else if (str_ieq(key, "loading_async")) field = &g_sr4_cfg.loading_async;
         else if (str_ieq(key, "diagnostics")) field = &g_sr4_cfg.diagnostics;
+        else if (str_ieq(key, "subtitles_en")) field = &g_sr4_cfg.subtitles_en;
+        else if (str_ieq(key, "skip_boot")) field = &g_sr4_cfg.skip_boot;
         else field = &g_sr4_cfg.verbose;
         changed = (*field != b);
         *field = b;
         if (field == &g_sr4_cfg.verbose) sr4_log_set_verbose(g_sr4_cfg.verbose);
+        /* Live-apply the patch groups in memory (no restart). diagnostics is a
+         * saved diagnostics preference for hooks that query g_sr4_cfg.diagnostics.
+         * subtitles_en is live: loc hook + engine subtitles flag; skip_boot
+         * takes effect on the next launch. */
+        if (field == &g_sr4_cfg.stability) live = sr4_extra_patches_set_group(0, b);
+        else if (field == &g_sr4_cfg.loading) live = sr4_extra_patches_set_group(1, b);
+        else if (field == &g_sr4_cfg.loading_async) live = sr4_extra_patches_set_group(2, b);
+        else if (field == &g_sr4_cfg.subtitles_en) live = sr4_loc_apply_subtitles();
+        else if (field == &g_sr4_cfg.skip_boot) live = 0; /* saved for next launch */
+        if (live) sr4_log(SR4_LOG_INFO, "config: live apply %s=%d ok", key, b);
+        else if (field == &g_sr4_cfg.skip_boot)
+            sr4_log(SR4_LOG_INFO, "config: %s=%d saved for next launch", key, b);
+        else sr4_log(SR4_LOG_INFO, "config: live apply %s=%d NOT applied (not initialized or signature mismatch); saved for next launch", key, b);
+    } else if (str_ieq(key, "language")) {
+        int l = lang_from_value(value);
+        if (l < 0) return 0;
+        changed = (g_sr4_cfg.ui_language != l);
+        g_sr4_cfg.ui_language = l; /* loc_get hook checks this live */
+        sr4_log(SR4_LOG_INFO, "config: apply language=%s (saved; uk/auto live, official languages load at next launch)",
+                sr4_config_language_name(l));
     } else {
         return 0;
     }

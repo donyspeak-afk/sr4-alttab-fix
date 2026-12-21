@@ -60,7 +60,7 @@ try {
         ('call "' + $vcvars + '" >nul 2>&1'),
         'if errorlevel 1 exit /b 90',
         ('cd /d "' + $tmp + '"'),
-        ('cl.exe /nologo /utf-8 /O2 /MT /LD /D_CRT_SECURE_NO_WARNINGS /W4 /I"' + $srcDir + '" ' + $srcArgs + ' /Fe:"' + $out + '" /link /Brepro user32.lib dxgi.lib ole32.lib'),
+        ('cl.exe /nologo /utf-8 /O2 /MT /LD /D_CRT_SECURE_NO_WARNINGS /W4 /I"' + $srcDir + '" ' + $srcArgs + ' /Fe:"' + $out + '" /link /Brepro user32.lib gdi32.lib dxgi.lib ole32.lib'),
         'if errorlevel 1 exit /b 91',
         'exit /b 0'
     )

@@ -39,6 +39,8 @@ ORIGINAL_RELPATHS = {
     "pause_co_op_menu.lua": "pause_co_op_menu/pause_co_op_menu.lua",
     "pause_options_display_cal.lua": "pause_options_display_cal/pause_options_display_cal.lua",
     "game_lobby.lua": "game_lobby/game_lobby.lua",
+    "pause_options_menu.lua": "pause_options_menu/pause_options_menu.lua",
+    "pause_options_difficulty.lua": "pause_options_difficulty/pause_options_difficulty.lua",
 }
 
 # Order used in the generated C table.
@@ -51,6 +53,8 @@ PATCH_ORDER = [
     "pause_co_op_menu.lua",
     "pause_options_display_cal.lua",
     "game_lobby.lua",
+    "pause_options_menu.lua",
+    "pause_options_difficulty.lua",
 ]
 
 HELPER_BLOCK = r'''
@@ -67,7 +71,7 @@ HELPER_BLOCK = r'''
 -- _CatchNilAssignment when it returns nil (__newindex fires even for nil).
 -- Only create the global once; later loads reuse it via _GetDynamicGlobal.
 if _GetAnyGlobalSilent("Sr4_state") == nil then
-	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "" }
+	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false }
 end
 
 function Sr4_is_steam_mode()
@@ -98,6 +102,216 @@ function Sr4_make_label(name, suffix)
 		return name .. suffix
 	end
 	return name
+end
+
+-- Picks the English or Ukrainian string for live [ui] language (auto|uk).
+function Sr4_L(en, uk)
+	if en == nil then
+		en = ""
+	end
+	if uk == nil then
+		uk = en
+	end
+	if sr4fix_cfg_get ~= nil and sr4fix_cfg_get("language") == "uk" then
+		return uk
+	end
+	return en
+end
+
+-- Localized custom SR4 Fix menu label. Always goes through Sr4_make_label so
+-- the returned text is a VINT compact-wide blob that the DirectWrite overlay
+-- renders in any locale (Cyrillic, Latin, CJK, symbols, emoji).
+function Sr4_trl(en, uk)
+	return Sr4_make_label(Sr4_L(en, uk))
+end
+
+-- Inline friend-list search helpers. The C overlay draws the search field
+-- above the list and captures keyboard input (WH_KEYBOARD_LL + ToUnicodeEx);
+-- Lua only drives show/hide/revision polling and case-insensitive Unicode
+-- substring matching of raw friend names.
+function Sr4_search_placeholder()
+	return Sr4_L("Search friends...", "Пошук друзів...")
+end
+
+function Sr4_search_begin(x, y, w, placeholder)
+	if sr4fix_search_begin ~= nil then
+		sr4fix_search_begin(tostring(x), tostring(y), tostring(w), placeholder or "")
+	end
+end
+
+function Sr4_search_show(x, y, w, placeholder)
+	if sr4fix_search_show ~= nil then
+		sr4fix_search_show(tostring(x), tostring(y), tostring(w), placeholder or "")
+	end
+end
+
+function Sr4_search_end()
+	if sr4fix_search_end ~= nil then
+		sr4fix_search_end()
+	end
+end
+
+function Sr4_search_revision()
+	if sr4fix_search_revision ~= nil then
+		local r = sr4fix_search_revision()
+		if type(r) == "number" then
+			return r
+		end
+	end
+	return 0
+end
+
+function Sr4_search_has_query()
+	if sr4fix_search_has_query ~= nil then
+		return sr4fix_search_has_query() == true
+	end
+	return false
+end
+
+function Sr4_search_matches(name)
+	if name == nil then
+		return false
+	end
+	if not Sr4_search_has_query() then
+		return true
+	end
+	if sr4fix_search_match ~= nil then
+		return sr4fix_search_match(name) == true
+	end
+	return true
+end
+
+-- Friend-list row colours (native Vdo_mega_list invite_flags mapping):
+--   online only (idle)      -> normal text grey, selected dark purple
+--   in game / joinable      -> main SR4 purple accent, selected black
+-- Called at runtime (screen init / populate / hint refresh) so the writes
+-- update the engine's existing COLOR_* globals rather than creating shadows.
+function Sr4_apply_colors()
+	COLOR_ONLINE_UNSELECTED = { R = 190/255, G = 190/255, B = 190/255 }
+	COLOR_ONLINE_SELECTED = { R = 86/255, G = 19/255, B = 108/255 }
+	COLOR_JOINABLE_UNSELECTED = { R = 148/255, G = 0/255, B = 197/255 }
+	COLOR_JOINABLE_SELECTED = { R = 0/255, G = 0/255, B = 0/255 }
+end
+
+-- Native keycap hint bar data for friend lists: Esc BACK always, plus
+-- F1 ALL / F2 STEAM / F3 EPIC only on the common lists when both backends
+-- are available (allow_filter == true). Third tuple element is the PC keycap
+-- text drawn by Vdo_hint_button:pc_set_key_text.
+function Sr4_invite_hint_data(allow_filter)
+	Sr4_apply_colors()
+	local hint_data = {
+		{CTRL_MENU_BUTTON_B, "MENU_BACK"},
+	}
+	if allow_filter == true and Sr4_filter_has_both() then
+		hint_data[#hint_data + 1] = {CTRL_BUTTON_X, Sr4_trl("ALL", "УСІ"), "F1"}
+		hint_data[#hint_data + 1] = {CTRL_BUTTON_Y, Sr4_trl("STEAM", "STEAM"), "F2"}
+		hint_data[#hint_data + 1] = {CTRL_BUTTON_LB, Sr4_trl("EPIC", "EPIC"), "F3"}
+	end
+	return hint_data
+end
+
+-- Compact co-op pause layout: header (130,64), list (100,121) so 10 rows fit
+-- above the bottom info line. Invite screens return to these anchors when the co-op
+-- screen is the pause-menu one currently open underneath.
+function Sr4_coop_back_y()
+	if Sr4_state.coop_menu_open == true then
+		return 121
+	end
+	return 267
+end
+
+function Sr4_coop_back_header_y()
+	if Sr4_state.coop_menu_open == true then
+		return 64
+	end
+	return 210
+end
+
+function Sr4_eos_available()
+	if sr4fix_eos_available ~= nil then
+		return sr4fix_eos_available() == true
+	end
+	if Sr4_is_steam_mode() then
+		return false
+	end
+	return Sr4_epic_available()
+end
+
+-- Friend list filter for the merged lists (Join list + lobby invite sub-view):
+-- "all" = Steam + Epic, "steam" = Steam only, "epic" = Epic only.
+-- Separate Steam/Epic invite screens ignore the filter (never cross-list).
+function Sr4_filter_has_both()
+	local steam_ok = Sr4_is_steam_mode() or Sr4_steam_available()
+	local epic_ok = (not Sr4_is_steam_mode()) and (Sr4_epic_available() or game_is_pc_epicstore() == true)
+	return steam_ok and epic_ok
+end
+
+function Sr4_filter_state()
+	local f = Sr4_state.list_filter
+	if f == "steam" or f == "epic" then
+		return f
+	end
+	return "all"
+end
+
+function Sr4_filter_set(f)
+	if f ~= "steam" and f ~= "epic" then
+		f = "all"
+	end
+	if not Sr4_filter_has_both() then
+		f = "all"
+	end
+	Sr4_state.list_filter = f
+	return f
+end
+
+function Sr4_filter_cycle()
+	local f = Sr4_filter_state()
+	if not Sr4_filter_has_both() then
+		Sr4_state.list_filter = "all"
+		return "all"
+	end
+	if f == "all" then
+		f = "steam"
+	elseif f == "steam" then
+		f = "epic"
+	else
+		f = "all"
+	end
+	Sr4_state.list_filter = f
+	return f
+end
+
+function Sr4_filter_allows(ch)
+	local f = Sr4_filter_state()
+	if f == "all" then
+		return true
+	end
+	return f == ch
+end
+
+function Sr4_update_filter_crumb(allow)
+	local both = Sr4_filter_has_both()
+	local doc = _GetAnyGlobalSilent("Pause_menu_common_doc_h")
+	local crumb_h = nil
+	if doc ~= nil and vint_object_find ~= nil and Header_obj ~= nil and Header_obj.handle ~= nil then
+		crumb_h = vint_object_find("text_crumb", Header_obj.handle, doc)
+	end
+	if crumb_h ~= nil and crumb_h ~= 0 and crumb_h ~= -1 and vint_set_property ~= nil then
+		vint_set_property(crumb_h, "visible", allow and both)
+	end
+	if allow and both and Header_obj ~= nil and Header_obj.set_crumb ~= nil then
+		local f = Sr4_filter_state()
+		local txt
+		if f == "steam" then
+			txt = Sr4_trl("Filter: Steam only", "Фільтр: лише Steam")
+		elseif f == "epic" then
+			txt = Sr4_trl("Filter: Epic only", "Фільтр: лише Epic")
+		else
+			txt = Sr4_trl("Filter: all friends", "Фільтр: усі друзі")
+		end
+		Header_obj:set_crumb(txt)
+	end
 end
 
 -- Channel of an open invite list ("steam" or "epic"). Explicitly chosen by
@@ -151,11 +365,13 @@ function Sr4_open_overlay_for_channel(ch)
 end
 
 function Sr4_notice_steam_unavailable()
-	return "Steam is not available. Start Steam and launch the game through Steam, or set mode=eos in sr4fix.ini to play through Epic Online Services."
+	return Sr4_trl("Steam is not available. Start Steam and launch the game through Steam, or set mode=eos in sr4fix.ini to play through Epic Online Services.",
+		"Steam недоступний. Запустіть Steam і гру через Steam або встановіть mode=eos у sr4fix.ini, щоб грати через Epic Online Services.")
 end
 
 function Sr4_notice_epic_unavailable()
-	return "Epic Online Services is disabled while sr4fix.ini uses mode=steam. To play with Epic Games friends or cross-play, set mode=eos in sr4fix.ini and restart the game."
+	return Sr4_trl("Epic Online Services is disabled while sr4fix.ini uses mode=steam. To play with Epic Games friends or cross-play, set mode=eos in sr4fix.ini and restart the game.",
+		"Epic Online Services вимкнено, поки sr4fix.ini діє mode=steam. Щоб грати з друзями з Epic чи в крос-плеї, встановіть mode=eos у sr4fix.ini і перезапустіть гру.")
 end
 
 local function Sr4_steam_friend_rank(row, list_kind)
@@ -253,7 +469,13 @@ function Sr4_append_steam_friend_rows(data, count, list_kind, merge_labels)
 			count = count + 1
 		end
 	end
-	local friend_count = sr4fix_steam_friend_count()
+	local friend_count = 0
+	if list_kind == "join" or list_kind == "merged" then
+		if not Sr4_filter_allows("steam") then
+			return count
+		end
+	end
+	friend_count = sr4fix_steam_friend_count()
 	if type(friend_count) ~= "number" then
 		friend_count = 0
 	end
@@ -267,7 +489,7 @@ function Sr4_append_steam_friend_rows(data, count, list_kind, merge_labels)
 			else
 				keep = (online == true) or (playing == true) or (joinable == true)
 			end
-			if keep then
+			if keep and Sr4_search_matches(name) then
 				local row = {
 					type = TYPE_BUTTON,
 					label = Sr4_make_label(name, " (Steam)"),
@@ -307,6 +529,11 @@ function Sr4_append_epic_friend_rows(data, count, list_kind)
 			count = count + 1
 		end
 	end
+	if list_kind == "join" or list_kind == "merged" then
+		if not Sr4_filter_allows("epic") then
+			return count
+		end
+	end
 	if not Sr4_epic_available() or sr4fix_epic_friend_count == nil or sr4fix_epic_friend == nil then
 		return count
 	end
@@ -324,7 +551,7 @@ function Sr4_append_epic_friend_rows(data, count, list_kind)
 			else
 				keep = (online == true) or (playing == true) or (joinable == true)
 			end
-			if keep then
+			if keep and Sr4_search_matches(name) then
 				local row = {
 					type = TYPE_BUTTON,
 					label = Sr4_make_label(name, " (Epic)"),
@@ -361,7 +588,9 @@ function Sr4_join_steam_friend(tag)
 	end
 	if not ok then
 		pause_invite_friends_lock_input(false)
-		dialog_box_message("MENU_TITLE_WARNING", "Could not join the Steam friend. Make sure the friend is hosting a joinable co-op game and try again.")
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Could not join the Steam friend. Make sure the friend is hosting a joinable co-op game and try again.",
+			"Не вдалося приєднатися до друга у Steam. Переконайтеся, що друг проводить гру в кооперативі й до неї можна приєднатися, і спробуйте ще раз."))
 	end
 	return ok
 end
@@ -377,7 +606,9 @@ function Sr4_join_epic_friend(epic_id)
 	end
 	if not ok then
 		pause_invite_friends_lock_input(false)
-		dialog_box_message("MENU_TITLE_WARNING", "Could not join the Epic friend. Make sure the friend is hosting a joinable co-op game and try again.")
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Could not join the Epic friend. Make sure the friend is hosting a joinable co-op game and try again.",
+			"Не вдалося приєднатися до друга в Epic. Переконайтеся, що друг проводить гру в кооперативі й до неї можна приєднатися, і спробуйте ще раз."))
 	end
 	return ok
 end
@@ -489,9 +720,9 @@ end''',
 \tif current_id == ID_XBOX_LIVE then
 \t\tvint_set_property(logged_in_text_h, "visible", true)
 \t\tif Sr4_is_steam_mode() then
-\t\t\tvint_set_property(logged_in_text_h, "text_tag", "Steam friends list (Steam native mode).")
+\t\t\tvint_set_property(logged_in_text_h, "text_tag", Sr4_trl("Steam friends list (Steam native mode).", "Список друзів Steam (рідний режим Steam)."))
 \t\telseif Sr4_steam_available() then
-\t\t\tvint_set_property(logged_in_text_h, "text_tag", "Steam friends list (cross-play with Epic friends is available).")
+\t\t\tvint_set_property(logged_in_text_h, "text_tag", Sr4_trl("Steam friends list (cross-play with Epic friends is available).", "Список друзів Steam (доступний крос-плей із друзями Epic)."))
 \t\telse
 \t\t\tvint_set_property(logged_in_text_h, "text_tag", Sr4_notice_steam_unavailable())
 \t\tend
@@ -500,7 +731,7 @@ end''',
 \t\tif Sr4_is_steam_mode() then
 \t\t\tvint_set_property(logged_in_text_h, "text_tag", Sr4_notice_epic_unavailable())
 \t\telse
-\t\t\tvint_set_property(logged_in_text_h, "text_tag", "Epic friends list (Epic Online Services, cross-play with Steam friends is available).")
+\t\t\tvint_set_property(logged_in_text_h, "text_tag", Sr4_trl("Epic friends list (Epic Online Services, cross-play with Steam friends is available).", "Список друзів Epic (Epic Online Services, доступний крос-плей із друзями Steam)."))
 \t\tend
 \telseif current_id == ID_EOS_LINK then
 \t\tvint_set_property(logged_in_text_h, "visible", true)
@@ -524,6 +755,8 @@ end''',
 ''',
         '''\tif game_get_platform() == "PC" then
 \t\t-- SR4 Fix: separate Steam and Epic online entries; LAN stays on System Link below.
+\t\tXbox_live_button.label = Sr4_trl("STEAM ONLINE", "STEAM ОНЛАЙН")
+\t\tEpic_online_button.label = Sr4_trl("EPIC ONLINE", "EPIC ОНЛАЙН")
 \t\tData[#Data + 1] = Xbox_live_button\t\t\t-- Steam friends list (ID_XBOX_LIVE = 1)
 \t\tData[#Data + 1] = Epic_online_button\t\t-- Epic friends list (ID_EPIC_ONLINE = 6)
 \telse
@@ -654,121 +887,6 @@ COOP_PATCHES = [
 ]
 
 INVITE_PATCHES = [
-    # build_hint_bar: hide gamercard hint in Steam mode.
-    (
-        '''\telseif Num_friends > 0 and game_is_pc_epicstore() == false then
-\t\thint_data[#hint_data + 1] = {CTRL_BUTTON_X, "PLT_MENU_VIEW_GAMERCARD"}
-\t\tHint_x_index = #hint_data
-''',
-        '''\telseif Num_friends > 0 and game_is_pc_epicstore() == false and Sr4_is_steam_mode() == false then
-\t\thint_data[#hint_data + 1] = {CTRL_BUTTON_X, "PLT_MENU_VIEW_GAMERCARD"}
-\t\tHint_x_index = #hint_data
-''',
-    ),
-    # get_list responder call: native only in EOS mode, then append Steam rows.
-    (
-        '''\t\tNum_friends = 0
-\t\tData = {}
-\t\tvint_dataresponder_request("coop_list_responder", "pause_invite_friends_populate", 0, Coop_connect_operation)
-\t\t
-\t\tif Invite_friends_error ~= 0 then
-''',
-        '''\t\tNum_friends = 0
-\t\tData = {}
-\t\tlocal use_native_list = (Coop_connect_operation == COOP_SYSLINK_JOIN_LIST)
-\t\tlocal invite_channel = ""
-\t\tlocal epic_direct = (not Sr4_is_steam_mode()) and Sr4_epic_available()
-\t\tlocal epic_wait = false
-\t\tif Coop_connect_operation == COOP_INVITE_LIST then
-\t\t\tinvite_channel = Sr4_invite_channel()
-\t\t\tuse_native_list = (invite_channel == "epic") and (not epic_direct) and (game_is_pc_epicstore() == true)
-\t\t\tif invite_channel == "epic" and epic_direct then
-\t\t\t\tepic_wait = (Sr4_epic_refresh() ~= 1)
-\t\t\tend
-\t\telseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
-\t\t\tuse_native_list = (not epic_direct) and (game_is_pc_epicstore() == true)
-\t\t\tif epic_direct then
-\t\t\t\tepic_wait = (Sr4_epic_refresh() ~= 1)
-\t\t\tend
-\t\tend
-\t\tif use_native_list then
-\t\t\tvint_dataresponder_request("coop_list_responder", "pause_invite_friends_populate", 0, Coop_connect_operation)
-\t\tend
-\t\tif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
-\t\t\tif epic_direct then
-\t\t\t\tNum_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "join")
-\t\t\tend
-\t\t\tNum_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "join", true)
-\t\telseif Coop_connect_operation == COOP_INVITE_LIST then
-\t\t\tif invite_channel == "epic" and epic_direct then
-\t\t\t\tNum_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "invite")
-\t\t\telseif invite_channel == "steam" then
-\t\t\t\tNum_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite", false)
-\t\t\tend
-\t\tend
-\t\t
-\t\tif Invite_friends_error ~= 0 then
-''',
-    ),
-    # get_list: per-call wait counter + searching placeholder while the first
-    # EOS friends query / display-name queries are still in flight.
-    (
-        '''\tNum_friends = 0
-\tbuild_hint_bar(true)
-
-\tdelay(.5) -- Make sure we show that "Searching" message for at least half a second.
-
-\twhile true do          
-\t\tInvite_friends_error = 0
-''',
-        '''\tNum_friends = 0
-\tbuild_hint_bar(true)
-\tlocal epic_wait_ticks = 0
-
-\tdelay(.5) -- Make sure we show that "Searching" message for at least half a second.
-
-\twhile true do          
-\t\tInvite_friends_error = 0
-''',
-    ),
-    (
-        '''\t\tif Num_friends == 0 then
-\t\t\tif Coop_connect_operation == COOP_INVITE_LIST then
-\t\t\t\tData = { [1] = NO_FRIENDS_FOUND_OPTION }
-\t\t\telse
-\t\t\t\tData = { [1] = NO_GAMES_FOUND_OPTION }
-\t\t\tend
-\t\tend
-''',
-        '''\t\tif Num_friends == 0 then
-\t\t\tif epic_wait then
-\t\t\t\tData = { [1] = SEARCHING_OPTION }
-\t\t\telseif Coop_connect_operation == COOP_INVITE_LIST then
-\t\t\t\tData = { [1] = NO_FRIENDS_FOUND_OPTION }
-\t\t\telse
-\t\t\t\tData = { [1] = NO_GAMES_FOUND_OPTION }
-\t\t\tend
-\t\tend
-''',
-    ),
-    # get_list: on PC keep re-looping briefly while the Epic bridge is pending.
-    (
-        '''\t\tif game_get_platform() == "PC" and (game_get_sub_platform() ~= "PCGP") then -- Only search once on PC
-\t\t\tSearch_thread = -1
-\t\t\tbreak
-\t\tend
-''',
-        '''\t\tif game_get_platform() == "PC" and (game_get_sub_platform() ~= "PCGP") then -- Only search once on PC
-\t\t\tif epic_wait and epic_wait_ticks < 24 then
-\t\t\t\tepic_wait_ticks = epic_wait_ticks + 1
-\t\t\t\tdelay(0.15)
-\t\t\telse
-\t\t\t\tSearch_thread = -1
-\t\t\t\tbreak
-\t\t\tend
-\t\tend
-''',
-    ),
     # populate: normalize label encoding + keep raw name/invite_tag + mark Epic channel/index.
     (
         '''function pause_invite_friends_populate(name, id, invite_tag, invite_flags)
@@ -784,105 +902,450 @@ end''',
 \tData[Num_friends] = { type = TYPE_BUTTON, label = Sr4_make_label(name, label_suffix), raw_label = name, id = Num_friends, invite_tag = invite_tag, invite_flags = invite_flags, channel = "epic", epic_index = (Num_friends - 1) }
 end''',
     ),
-    # do_responder: channel-aware native/Steam population (Epic invite = Epic rows only,
-    # Steam invite = Steam rows only, Join = merged Epic + Steam rows with suffixes).
-    (
-        '''function pause_invite_friends_do_responder()
-\tNum_friends = 0
-\tData = { }
-\tvint_dataresponder_request("coop_list_responder", "pause_invite_friends_populate", 0, Coop_connect_operation)
-
-\tif Num_friends == 0 then
-''',
-        '''function pause_invite_friends_do_responder()
-\tNum_friends = 0
-\tData = { }
-\tlocal use_native_list = (Coop_connect_operation == COOP_SYSLINK_JOIN_LIST)
-\tlocal invite_channel = ""
-\tlocal epic_direct = (not Sr4_is_steam_mode()) and Sr4_epic_available()
-\tif Coop_connect_operation == COOP_INVITE_LIST then
-\t\tinvite_channel = Sr4_invite_channel()
-\t\tuse_native_list = (invite_channel == "epic") and (not epic_direct) and (game_is_pc_epicstore() == true)
-\t\tif invite_channel == "epic" and epic_direct then
-\t\t\tSr4_epic_refresh()
-\t\tend
-\telseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
-\t\tuse_native_list = (not epic_direct) and (game_is_pc_epicstore() == true)
-\t\tif epic_direct then
-\t\t\tSr4_epic_refresh()
-\t\tend
-\tend
-\tif use_native_list then
-\t\tvint_dataresponder_request("coop_list_responder", "pause_invite_friends_populate", 0, Coop_connect_operation)
-\tend
-\tif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
-\t\tif epic_direct then
-\t\t\tNum_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "join")
-\t\tend
-\t\tNum_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "join", true)
-\telseif Coop_connect_operation == COOP_INVITE_LIST then
-\t\tif invite_channel == "epic" and epic_direct then
-\t\t\tNum_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "invite")
-\t\telseif invite_channel == "steam" then
-\t\t\tNum_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite", false)
-\t\tend
-\tend
-
-\tif Num_friends == 0 then
-''',
-    ),
-    # init: channel-specific header + auto-open matching friends overlay for invites.
-    (
-        '''\t--Initialize Header
-\tif Coop_connect_operation == COOP_INVITE_LIST then
-\t\tHeader_obj:set_text("COOP_MENU_INVITE", List_width)
-\telseif Coop_connect_operation == COOP_SYSLINK_JOIN_LIST then
-\t\tHeader_obj:set_text("MULTI_FIND_GAMES", List_width)
-\telse
-\t\tHeader_obj:set_text("MULTI_JOIN_FRIEND", List_width)
-\tend
-''',
-        '''\t--Initialize Header
-\tif Coop_connect_operation == COOP_INVITE_LIST then
-\t\tif Sr4_invite_channel() == "epic" then
-\t\t\tHeader_obj:set_text("INVITE EPIC FRIENDS", List_width)
-\t\telse
-\t\t\tHeader_obj:set_text("INVITE STEAM FRIENDS", List_width)
-\t\tend
-\telseif Coop_connect_operation == COOP_SYSLINK_JOIN_LIST then
-\t\tHeader_obj:set_text("MULTI_FIND_GAMES", List_width)
-\telse
-\t\tHeader_obj:set_text("MULTI_JOIN_FRIEND", List_width)
-\tend
-
-\t-- SR4 Fix: refresh the EOS friends cache for Epic lists, then open the matching overlay.
-\tif Coop_connect_operation == COOP_INVITE_LIST then
-\t\tlocal invite_channel = Sr4_invite_channel()
-\t\tif invite_channel == "epic" and Sr4_epic_available() then
-\t\t\tSr4_epic_refresh()
-\t\tend
-\t\tSr4_open_overlay_for_channel(invite_channel)
-\telseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
-\t\tif Sr4_epic_available() then
-\t\t\tSr4_epic_refresh()
-\t\tend
-\tend
-''',
-    ),
-    # hint bar after responder: hide gamercard in Steam mode.
-    (
-        '''\telseif Num_friends == 0 or game_is_pc_epicstore() == true then
-\t\thint_data = {
-\t\t\t{CTRL_MENU_BUTTON_B, "MENU_BACK"},
-\t\t\t}
-''',
-        '''\telseif Num_friends == 0 or game_is_pc_epicstore() == true or Sr4_is_steam_mode() == true then
-\t\thint_data = {
-\t\t\t{CTRL_MENU_BUTTON_B, "MENU_BACK"},
-\t\t\t}
-''',
-    ),
 ]
+
+INVITE_HINT_BAR_NEW = r'''local function build_hint_bar(searching)
+	-- SR4 Fix: native Vdo_hint_bar keycaps. Esc BACK always; on the common
+	-- Join list F1 ALL / F2 STEAM / F3 EPIC when both backends are available.
+	-- No gamercard hint here: on PC F1 also fires alt_select, so the hint is
+	-- left free for the filter (single-channel invite lists show Esc only).
+	Hint_x_index = -1
+	Hint_y_index = -1
+	Party_invite = false
+	Party_show = false
+	if (game_get_platform() == "XBOX360") or (game_get_platform() == "XBOX3") then
+		if Coop_connect_operation == COOP_ONLINE_JOIN_LIST and game_get_party_member_count() > 1 then
+			Party_show = true
+		elseif Coop_connect_operation == COOP_INVITE_LIST and game_get_party_member_count() > 1 then
+			Party_invite = true
+		end
+	end
+
+	local allow_filter = (Coop_connect_operation == COOP_ONLINE_JOIN_LIST)
+	local hint_data = Sr4_invite_hint_data(allow_filter)
+	if Party_show == true then
+		hint_data[#hint_data + 1] = { CTRL_BUTTON_Y, "MENU_XBOX_PARTY_JOIN" }
+		Hint_y_index = #hint_data
+	elseif Party_invite == true then
+		if game_get_platform() ~= "PC" then
+			Input_tracker:add_input("exit", "pause_invite_friends_button_y", 50)
+		end
+		hint_data[#hint_data + 1] = { CTRL_BUTTON_Y, "MENU_XBOX_PARTY_INVITE" }
+		Hint_y_index = #hint_data
+	end
+
+	Menu_hint_bar:set_width_max(List_width - HINT_BAR_OFFSET)
+	Menu_hint_bar:set_hints(hint_data)
+	if game_get_platform() == "PC" and Hint_bar_input_tracker ~= nil then
+		Hint_bar_input_tracker:remove_all()
+		Menu_hint_bar:add_mouse_inputs("pause_invite_friends", Hint_bar_input_tracker)
+		Hint_bar_input_tracker:subscribe(true)
+	end
+	Menu_hint_bar:set_visible(true)
+end'''
+
+INVITE_INIT_NEW = r'''function pause_invite_friends_init()
+	--Initialize Header
+	if Coop_connect_operation == COOP_INVITE_LIST then
+		if Sr4_invite_channel() == "epic" then
+			Header_obj:set_text(Sr4_trl("INVITE EPIC FRIENDS", "ЗАПРОСИТИ ДРУЗІВ EPIC"), List_width)
+		else
+			Header_obj:set_text(Sr4_trl("INVITE STEAM FRIENDS", "ЗАПРОСИТИ ДРУЗІВ STEAM"), List_width)
+		end
+	elseif Coop_connect_operation == COOP_SYSLINK_JOIN_LIST then
+		Header_obj:set_text("MULTI_FIND_GAMES", List_width)
+	else
+		Header_obj:set_text("MULTI_JOIN_FRIEND", List_width)
+	end
+
+	-- Subscribe to the button presses we need
+	Input_tracker = Vdo_input_tracker:new()
+	Input_tracker:add_input("select", "pause_invite_friends_button_a", 60)
+	Input_tracker:add_input("back", "pause_invite_friends_button_b", 60)
+	Input_tracker:add_input("alt_select", "pause_invite_friends_button_x", 60)
+	Input_tracker:add_input("exit", "pause_invite_friends_button_y", 60)
+	Input_tracker:add_input("pause", "pause_invite_friends_button_start", 60)
+	Input_tracker:add_input("nav_up", "pause_invite_friends_nav_up", 60)
+	Input_tracker:add_input("nav_down", "pause_invite_friends_nav_down", 60)
+	Input_tracker:add_input("nav_left", "pause_invite_friends_nav_left", 60)
+	Input_tracker:add_input("nav_right", "pause_invite_friends_nav_right", 60)
+	-- SR4 Fix: F1 all friends, F2 Steam only, F3 Epic only (common Join list).
+	Input_tracker:add_input("scancode", "pause_invite_friends_filter_all", 60, false, 59)
+	Input_tracker:add_input("scancode", "pause_invite_friends_filter_steam", 60, false, 60)
+	Input_tracker:add_input("scancode", "pause_invite_friends_filter_epic", 60, false, 61)
+
+	build_hint_bar()
+	
+	--set up the list in twns (SR4 Fix: header moved up to 64, search field at y 118, list at 151)
+	local list_back_in = Vdo_tween_object:new("back_in_twn2", Screen_back_in_anim.handle)
+	local header_back_in = Vdo_tween_object:new("back_in_twn3", Screen_back_in_anim.handle)
+	
+	list_back_in:set_property("start_value", 100, 151)
+	header_back_in:set_property("start_value", 130, 64)
+	
+	list_back_in:set_property("end_value", 100, 151)
+	header_back_in:set_property("end_value", 130, 64)
+	
+	--set up the list out twns
+	local list_slide_out = Vdo_tween_object:new("screen_slide_out_twn2", Screen_slide_out_anim.handle)
+	local header_slide_out = Vdo_tween_object:new("screen_slide_out_twn3", Screen_slide_out_anim.handle)
+	
+	list_slide_out:set_property("start_value", 100, 151)
+	header_slide_out:set_property("start_value", 130, 64)
+		
+	list_slide_out:set_property("end_value", 100, 151)
+	header_slide_out:set_property("end_value", 130, 64)
+	
+	local list_slide_in = Vdo_tween_object:new("screen_slide_in_twn2", Screen_slide_in_anim.handle)
+	local header_slide_in = Vdo_tween_object:new("screen_slide_in_twn3", Screen_slide_in_anim.handle)
+	
+	list_slide_in:set_property("start_value", 100, 151)
+	header_slide_in:set_property("start_value", 130, 64)
+	
+	list_slide_in:set_property("end_value", 100, 151)
+	header_slide_in:set_property("end_value", 130, 64)
+	
+	--Store some locals to the pause menu common for screen processing.
+	menu_common_set_list_style(List, Header_obj, List_width)
+	menu_common_set_screen_data(List, Header_obj, Input_tracker, Screen_back_out_anim, Screen_slide_out_anim)
+	List:set_visible(false)
+
+	Input_tracker:subscribe(false)
+	if game_get_platform() == "PC" then
+		Mouse_input_tracker = Vdo_input_tracker:new()
+		Mouse_input_tracker:subscribe(false)
+		
+		Hint_bar_input_tracker = Vdo_input_tracker:new()
+		Hint_bar_input_tracker:subscribe(false)
+	end
+
+	-- SR4 Fix: friend-list filter crumb (common Join list only) + native row colours.
+	Sr4_apply_colors()
+	if Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+		Sr4_update_filter_crumb(true)
+	else
+		Sr4_update_filter_crumb(false)
+	end
+
+	-- SR4 Fix: inline Unicode search box above the list (C overlay) + revision poll.
+	if Coop_connect_operation == COOP_INVITE_LIST or Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+		Sr4_search_begin(223, 118, 826, Sr4_search_placeholder())
+		Sr4_state.invite_search_active = true
+		if Sr4_state.invite_search_thread ~= nil and Sr4_state.invite_search_thread ~= -1 then
+			thread_kill(Sr4_state.invite_search_thread)
+			Sr4_state.invite_search_thread = -1
+		end
+		Sr4_state.invite_search_thread = thread_new("pause_invite_friends_search_poll")
+	else
+		Sr4_state.invite_search_active = false
+		Sr4_search_end()
+	end
+
+	-- SR4 Fix: refresh the EOS cache for Epic lists, then open the matching overlay.
+	if Coop_connect_operation == COOP_INVITE_LIST then
+		local invite_channel = Sr4_invite_channel()
+		if invite_channel == "epic" and Sr4_epic_available() then
+			Sr4_epic_refresh()
+		end
+		Sr4_open_overlay_for_channel(invite_channel)
+	elseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+		if Sr4_epic_available() then
+			Sr4_epic_refresh()
+		end
+	end
+	
+	if Coop_connect_operation ~= COOP_SYSLINK_JOIN_LIST then
+		Network_check_thread = thread_new("pause_invite_check_for_network")
+	end
+end'''
+
+INVITE_GET_LIST_NEW = r'''function pause_invite_friends_get_list()
+	Input_tracker:subscribe(true)
+	
+	Data = {
+		[1] = SEARCHING_OPTION
+	}
+
+	List:set_visible(true)
+	List:draw_items(Data, 1, List_width, MIN_SCROLL_ITEMS, nil, nil, false)
+
+	Num_friends = 0
+	build_hint_bar(true)
+	local epic_wait_ticks = 0
+
+	delay(.5) -- Make sure we show that "Searching" message for at least half a second.
+
+	while true do          
+		Invite_friends_error = 0
+		
+		Num_friends = 0
+		Data = {}
+		local use_native_list = (Coop_connect_operation == COOP_SYSLINK_JOIN_LIST)
+		local invite_channel = ""
+		local epic_direct = (not Sr4_is_steam_mode()) and Sr4_epic_available()
+		local epic_wait = false
+		if Coop_connect_operation == COOP_INVITE_LIST then
+			invite_channel = Sr4_invite_channel()
+			use_native_list = (invite_channel == "epic") and (not epic_direct) and (game_is_pc_epicstore() == true)
+			if invite_channel == "epic" and epic_direct then
+				epic_wait = (Sr4_epic_refresh() ~= 1)
+			end
+		elseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+			use_native_list = (not epic_direct) and (game_is_pc_epicstore() == true)
+			if epic_direct then
+				epic_wait = (Sr4_epic_refresh() ~= 1)
+			end
+		end
+		if use_native_list then
+			vint_dataresponder_request("coop_list_responder", "pause_invite_friends_populate", 0, Coop_connect_operation)
+		end
+		if Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+			if epic_direct then
+				Num_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "join")
+			end
+			Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "join", true)
+		elseif Coop_connect_operation == COOP_INVITE_LIST then
+			if invite_channel == "epic" and epic_direct then
+				Num_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "invite")
+			elseif invite_channel == "steam" then
+				Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite", false)
+			end
+		end
+
+		if Invite_friends_error ~= 0 then
+			if game_get_platform() == "PC" and (game_get_sub_platform() ~= "PCGP") then
+				dialog_box_message("MENU_TITLE_WARNING", "MENU_PC_SIGN_IN_ERROR", false, false, "pause_invite_boot_to_main_menu")
+			else
+				dialog_box_message("MENU_TITLE_WARNING", "MENU_COOP_CONNECTION_ERROR", false, false, "pause_invite_boot_to_main_menu")
+			end
+			
+			Search_thread = -1
+			return
+		end
+
+		if Num_friends == 0 then
+			if epic_wait then
+				Data = { [1] = SEARCHING_OPTION }
+			elseif Sr4_search_has_query() then
+				Data = { [1] = { type = TYPE_BUTTON, label = Sr4_trl("No friends match your search", "Немає друзів за запитом"), id = -1, disabled = true } }
+			elseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST and Sr4_filter_state() ~= "all" then
+				Data = { [1] = { type = TYPE_BUTTON, label = Sr4_trl("No friends in this filter (F1: all)", "Немає друзів за фільтром (F1 — усі)"), id = -1, disabled = true } }
+			elseif Coop_connect_operation == COOP_INVITE_LIST then
+				Data = { [1] = NO_FRIENDS_FOUND_OPTION }
+			else
+				Data = { [1] = NO_GAMES_FOUND_OPTION }
+			end
+		end
+
+		pause_invite_friends_update_list_width(#Data)
+		local selection = List:get_selection()
+		if type(selection) ~= "number" then
+			selection = 1
+		end
+		selection = min(selection, #Data)
+		if selection < 1 then
+			selection = 1
+		end
+		--REMOVED true FROM LIST DRAW CALL TO FIX ASSERT JAM 5/3/11
+		Sr4_apply_colors()
+		List:draw_items(Data, selection, List_width, MIN_SCROLL_ITEMS, nil, false, false)
+		build_hint_bar(false)
+		
+		--do this after we have redrawn the list
+		if Mouse_input_tracker ~= nil then
+			Mouse_input_tracker:remove_all()
+			List:add_mouse_inputs("pause_invite_friends", Mouse_input_tracker)
+			Mouse_input_tracker:subscribe(true)
+		end
+	
+		if game_get_platform() == "PC" and (game_get_sub_platform() ~= "PCGP") then -- Only search once on PC
+			if epic_wait and epic_wait_ticks < 24 then
+				epic_wait_ticks = epic_wait_ticks + 1
+				delay(0.15)
+			else
+				Search_thread = -1
+				break
+			end
+		end
+	
+		if game_get_platform() == "XBOX3" or (game_get_sub_platform() == "PCGP") then -- HVS_ASL[PRINCE] 05-14-2014: Since it takes a while to do, don't update the list so quickly on the Xbox One
+			delay(3.0)
+		else
+			delay(2.0)
+		end
+
+	end
+	
+	Search_thread = -1
+end'''
+
+INVITE_DO_RESPONDER_NEW = r'''function pause_invite_friends_do_responder()
+	Num_friends = 0
+	Data = { }
+	local use_native_list = (Coop_connect_operation == COOP_SYSLINK_JOIN_LIST)
+	local invite_channel = ""
+	local epic_direct = (not Sr4_is_steam_mode()) and Sr4_epic_available()
+	local epic_wait = false
+	if Coop_connect_operation == COOP_INVITE_LIST then
+		invite_channel = Sr4_invite_channel()
+		use_native_list = (invite_channel == "epic") and (not epic_direct) and (game_is_pc_epicstore() == true)
+		if invite_channel == "epic" and epic_direct then
+			epic_wait = (Sr4_epic_refresh() ~= 1)
+		end
+	elseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+		use_native_list = (not epic_direct) and (game_is_pc_epicstore() == true)
+		if epic_direct then
+			epic_wait = (Sr4_epic_refresh() ~= 1)
+		end
+	end
+	if use_native_list then
+		vint_dataresponder_request("coop_list_responder", "pause_invite_friends_populate", 0, Coop_connect_operation)
+	end
+	if Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+		if epic_direct then
+			Num_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "join")
+		end
+		Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "join", true)
+	elseif Coop_connect_operation == COOP_INVITE_LIST then
+		if invite_channel == "epic" and epic_direct then
+			Num_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "invite")
+		elseif invite_channel == "steam" then
+			Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite", false)
+		end
+	end
+
+	if Num_friends == 0 then
+		if epic_wait then
+			Data = { [1] = SEARCHING_OPTION }
+		elseif Sr4_search_has_query() then
+			Data = { [1] = { type = TYPE_BUTTON, label = Sr4_trl("No friends match your search", "Немає друзів за запитом"), id = -1, disabled = true } }
+		elseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST and Sr4_filter_state() ~= "all" then
+			Data = { [1] = { type = TYPE_BUTTON, label = Sr4_trl("No friends in this filter (F1: all)", "Немає друзів за фільтром (F1 — усі)"), id = -1, disabled = true } }
+		elseif Coop_connect_operation == COOP_INVITE_LIST then
+			Data = { [1] = NO_FRIENDS_FOUND_OPTION }
+		else
+			Data = { [1] = NO_GAMES_FOUND_OPTION }
+		end
+	end
+	
+	--Get the selection option from when the menu was last loaded
+	pause_invite_friends_update_list_width(#Data)
+	local selection = List:get_selection()
+	if type(selection) ~= "number" then
+		selection = 1
+	end
+	selection = min(selection, #Data)
+	if selection < 1 then
+		selection = 1
+	end
+	--REMOVED true FROM LIST DRAW CALL TO FIX ASSERT JAM 5/3/11
+	Sr4_apply_colors()
+	List:draw_items(Data, selection, List_width, MIN_SCROLL_ITEMS, nil, false, false)
+
+	build_hint_bar(false)
+	
+	--UNLOCK INPUT HERE JAM 5/3/11
+	Input_tracker:subscribe(true)
+	if Mouse_input_tracker ~= nil then
+		Mouse_input_tracker:remove_all()
+		List:add_mouse_inputs("pause_invite_friends", Mouse_input_tracker)
+		Mouse_input_tracker:subscribe(true)
+	end
+	
+	if Hint_bar_input_tracker ~= nil then
+		Hint_bar_input_tracker:remove_all()
+		Menu_hint_bar:add_mouse_inputs("pause_invite_friends", Hint_bar_input_tracker)
+		Hint_bar_input_tracker:subscribe(true)
+	end
+end'''
+
+INVITE_SEARCH_POLL_NEW = r'''function pause_invite_friends_search_poll()
+	-- SR4 Fix: redraw the list when the C search overlay query changes (or the
+	-- EOS friends query finishes while a search/redraw was pending).
+	local last_rev = Sr4_search_revision()
+	local last_status = nil
+	while Sr4_state.invite_search_active == true do
+		local rev = Sr4_search_revision()
+		local status = 1
+		if (not Sr4_is_steam_mode()) and Sr4_epic_available() then
+			status = Sr4_epic_refresh()
+		end
+		if rev ~= last_rev or (last_status ~= nil and status ~= last_status) then
+			if Coop_connect_operation == COOP_ONLINE_JOIN_LIST or Coop_connect_operation == COOP_INVITE_LIST then
+				pause_invite_friends_do_responder()
+			end
+		end
+		last_rev = rev
+		last_status = status
+		delay(0.15)
+	end
+	Sr4_state.invite_search_thread = -1
+end'''
+
+INVITE_MOUSE_CLICK_NEW = r'''function pause_invite_friends_mouse_click(event, target_handle)
+	local hint_index = Menu_hint_bar:get_hint_index(target_handle)
+	if hint_index == 1 then
+		pause_invite_friends_button_b()
+	elseif hint_index ~= 0 then
+		if Coop_connect_operation == COOP_ONLINE_JOIN_LIST and Sr4_filter_has_both() then
+			if hint_index == 2 then
+				pause_invite_friends_filter_all()
+			elseif hint_index == 3 then
+				pause_invite_friends_filter_steam()
+			elseif hint_index == 4 then
+				pause_invite_friends_filter_epic()
+			end
+		elseif Hint_y_index ~= -1 and hint_index == Hint_y_index then
+			pause_invite_friends_button_y()
+		elseif Hint_x_index ~= -1 and hint_index == Hint_x_index then
+			pause_invite_friends_button_x()
+		end
+	end
+
+	local new_index = List:get_button_index(target_handle)
+	if new_index ~= 0 then
+		List:set_selection(new_index)
+		pause_invite_friends_button_a()
+	end
+end'''
+
+INVITE_FILTER_FUNCS = r'''function pause_invite_friends_filter_apply(f)
+	if Coop_connect_operation ~= COOP_ONLINE_JOIN_LIST then
+		return
+	end
+	if Sr4_filter_set ~= nil then
+		Sr4_filter_set(f)
+	end
+	pause_invite_friends_do_responder()
+	Sr4_update_filter_crumb(true)
+end
+
+function pause_invite_friends_filter_all(event, acceleration)
+	if Coop_connect_operation ~= COOP_ONLINE_JOIN_LIST then
+		return
+	end
+	pause_invite_friends_filter_apply("all")
+end
+
+function pause_invite_friends_filter_steam(event, acceleration)
+	if Coop_connect_operation ~= COOP_ONLINE_JOIN_LIST then
+		return
+	end
+	if not Sr4_filter_has_both() then
+		return
+	end
+	pause_invite_friends_filter_apply("steam")
+end
+
+function pause_invite_friends_filter_epic(event, acceleration)
+	if Coop_connect_operation ~= COOP_ONLINE_JOIN_LIST then
+		return
+	end
+	if not Sr4_filter_has_both() then
+		return
+	end
+	pause_invite_friends_filter_apply("epic")
+end'''
 
 INVITE_BUTTON_A_NEW = r'''function pause_invite_friends_button_a(event, acceleration)
 	if Tween_done == true then
@@ -1078,97 +1541,474 @@ INVITE_REFRESH_NEW = r'''function pause_invite_refresh_syslink(quick_refresh)
 	Search_thread = -1
 end'''
 
-GAME_LOBBY_PATCHES = [
-    (
-        '''\t\tif Num_friends == 0 or game_is_pc_epicstore() == true then
-\t\t\thint_data = {
-\t\t\t\t{CTRL_MENU_BUTTON_B, "MENU_BACK"},
-\t\t\t}
-''',
-        '''\t\tif Num_friends == 0 or game_is_pc_epicstore() == true or Sr4_is_steam_mode() == true then
-\t\t\thint_data = {
-\t\t\t\t{CTRL_MENU_BUTTON_B, "MENU_BACK"},
-\t\t\t}
-''',
-    ),
-    (
-        '''\t\tif (Connected or not game_get_is_host()) and game_is_syslink() == false and not game_is_pc_epicstore() then
-''',
-        '''\t\tif (Connected or not game_get_is_host()) and game_is_syslink() == false and not game_is_pc_epicstore() and not Sr4_is_steam_mode() then
-''',
-    ),
-    (
-        '''\t-- Populate the friends list
-\twhile true do\t
-\t\tData = { }
-\t\tNum_friends = 0
-\t\tvint_dataresponder_request("coop_list_responder", "game_lobby_invite_populate", 0, COOP_INVITE_LIST)
+INVITE_EXITED_NEW = r'''function pause_invite_friends_exited()
+	thread_kill(Network_check_thread)
+	Network_check_thread = -1
 
-\t\t-- Check for no friends found
-\t\tif Num_friends == 0 then
-''',
-        '''\t-- Populate the friends list
-\tlocal epic_wait_ticks = 0
-\twhile true do\t
-\t\tData = { }
-\t\tNum_friends = 0
-\t\tlocal epic_direct = (not Sr4_is_steam_mode()) and Sr4_epic_available()
-\t\tlocal epic_wait = false
-\t\tif epic_direct then
-\t\t\tepic_wait = (Sr4_epic_refresh() ~= 1)
-\t\tend
-\t\tif game_is_pc_epicstore() == true and not epic_direct then
-\t\t\tvint_dataresponder_request("coop_list_responder", "game_lobby_invite_populate", 0, COOP_INVITE_LIST)
-\t\tend
-\t\tif epic_direct then
-\t\t\tNum_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "invite")
-\t\tend
-\t\tNum_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite", false)
-''',
-    ),
+	-- SR4 Fix: hide/clear the inline search overlay and stop the revision poll.
+	Sr4_search_end()
+	Sr4_state.invite_search_active = false
+	if Sr4_state.invite_search_thread ~= nil and Sr4_state.invite_search_thread ~= -1 then
+		thread_kill(Sr4_state.invite_search_thread)
+		Sr4_state.invite_search_thread = -1
+	end
+
+	--cleanup hintbar...
+	Menu_hint_bar:set_width_max(nil)
+	if Search_thread ~= -1 then
+		thread_kill(Search_thread)
+		Search_thread = -1
+	end
+	
+	if Started_syslink_search == true then
+		game_stop_find_syslink_servers();
+	end
+
+	if Mouse_input_tracker ~= nil then
+		Mouse_input_tracker:subscribe(false)
+	end
+
+	List:enable_toggle_input(false)
+	
+	--used by screen
+	--set up the list in twns
+	local list_back_in = Vdo_tween_object:new("back_in_twn2", Screen_back_in_anim.handle)
+	local header_back_in = Vdo_tween_object:new("back_in_twn3", Screen_back_in_anim.handle)
+	
+	--used by screen
+	--set up the list out twns
+	local list_slide_out = Vdo_tween_object:new("screen_slide_out_twn2", Screen_slide_out_anim.handle)
+	local header_slide_out = Vdo_tween_object:new("screen_slide_out_twn3", Screen_slide_out_anim.handle)
+	
+	local list_back_out = Vdo_tween_object:new("back_out_twn3", Screen_back_out_anim.handle)
+	local header_back_out = Vdo_tween_object:new("back_out_twn2", Screen_back_out_anim.handle)
+	
+	
+	local list_slide_in = Vdo_tween_object:new("screen_slide_in_twn2", Screen_slide_in_anim.handle)
+	local header_slide_in = Vdo_tween_object:new("screen_slide_in_twn3", Screen_slide_in_anim.handle)
+	
+	-- SR4 Fix: return to the compact pause co-op anchors (121/64) when that
+	-- screen is open underneath; native 267/210 for every other caller.
+	local back_y = Sr4_coop_back_y()
+	local back_header_y = Sr4_coop_back_header_y()
+	
+	list_slide_in:set_property("start_value", 100, back_y)
+	header_slide_in:set_property("start_value", 130, back_header_y)
+	
+	list_slide_in:set_property("end_value", 100, back_y)
+	header_slide_in:set_property("end_value", 130, back_header_y)
+	
+	list_back_in:set_property("start_value", 100, back_y)
+	header_back_in:set_property("start_value", 130, back_header_y)
+	
+	list_back_in:set_property("end_value", 100, back_y)
+	header_back_in:set_property("end_value", 130, back_header_y)
+
+	list_slide_out:set_property("start_value", 100, back_y)
+	header_slide_out:set_property("start_value", 130, back_header_y)
+	
+	list_slide_out:set_property("end_value", 100, back_y)
+	header_slide_out:set_property("end_value", 130, back_header_y)
+	
+	list_back_out:set_property("start_value", 100, back_y)
+	header_back_out:set_property("start_value", 130, back_header_y)
+	
+	list_back_out:set_property("end_value", 100, back_y)
+	header_back_out:set_property("end_value", 130, back_header_y)
+	
+	-- Nuke all button subscriptions
+	Input_tracker:subscribe(false)
+end'''
+
+INVITE_BUTTON_B_NEW = r'''function pause_invite_friends_button_b(event, acceleration)
+	if Tween_done == true then
+		--pass off the input to the list
+		List:button_b()
+	
+		--set up the list out twns
+		local list_slide_out = Vdo_tween_object:new("screen_slide_out_twn2", Screen_slide_out_anim.handle)
+		local header_slide_out = Vdo_tween_object:new("screen_slide_out_twn3", Screen_slide_out_anim.handle)
+		
+		list_slide_out:set_property("start_value", 100, 151)
+		header_slide_out:set_property("start_value", 130, 64)
+		
+		list_slide_out:set_property("end_value", 100, 151)
+		header_slide_out:set_property("end_value", 130, 64)
+		
+		local list_slide_in = Vdo_tween_object:new("screen_slide_in_twn2", Screen_slide_in_anim.handle)
+		local header_slide_in = Vdo_tween_object:new("screen_slide_in_twn3", Screen_slide_in_anim.handle)
+		
+		-- SR4 Fix: slide back into the compact pause co-op layout when it is
+		-- the screen underneath (native 267/210 otherwise).
+		local back_y = Sr4_coop_back_y()
+		local back_header_y = Sr4_coop_back_header_y()
+		list_slide_in:set_property("start_value", 100, back_y)
+		header_slide_in:set_property("start_value", 130, back_header_y)
+	
+		list_slide_in:set_property("end_value", 100, back_y)
+		header_slide_in:set_property("end_value", 130, back_header_y)
+	
+		Input_tracker:subscribe(false)
+		if Mouse_input_tracker ~= nil then
+			Mouse_input_tracker:subscribe(false)
+		end
+		if Exit_after_closing == true then
+			menu_common_transition_pop(3)
+		else
+			--Remove current menu from the stack
+			menu_common_stack_remove()
+			menu_common_transition_pop(1)
+		end
+	end
+end'''
+
+GAME_LOBBY_PATCHES = [
+    # SR4 Fix: F1 all friends, F2 Steam only, F3 Epic only (merged lobby invite list).
     (
-        '''\t\t\tData = {\t[1] = {\ttype = TYPE_BUTTON, label = "MENU_NO_FRIENDS_FOUND", id = -1, disabled = true\t}\t}
-\t\tend
+        '''\tInput_tracker:add_input("nav_right", \t"game_lobby_nav_right", \t\t50)
 ''',
-        '''\t\t-- Check for no friends found
-\t\tif Num_friends == 0 then
-\t\t\tif epic_wait then
-\t\t\t\tData = {\t[1] = { type = TYPE_BUTTON, label = "MENU_SEARCHING", id = -1,\tdisabled = true },\t}
-\t\t\telse
-\t\t\t\tData = {\t[1] = {\ttype = TYPE_BUTTON, label = "MENU_NO_FRIENDS_FOUND", id = -1, disabled = true\t}\t}
-\t\t\tend
-\t\tend
-''',
-    ),
-    # Waiting for the first EOS query / display names: poll every 0.15s instead
-    # of the 2s idle redraw, so rows appear as soon as the bridge has them.
-    (
-        '''\t\t\tMouse_input_tracker:subscribe(true)
-\t\tend
-\t\t
-\t\tdelay(2.0)
-\tend
-\t
-\t-- Clear thread
-''',
-        '''\t\t\tMouse_input_tracker:subscribe(true)
-\t\tend
-\t\t
-\t\tif epic_wait and epic_wait_ticks < 24 then
-\t\t\tepic_wait_ticks = epic_wait_ticks + 1
-\t\t\tdelay(0.15)
-\t\telse
-\t\t\tdelay(2.0)
-\t\tend
-\tend
-\t
-\t-- Clear thread
+        '''\tInput_tracker:add_input("nav_right", \t"game_lobby_nav_right", \t\t50)
+\tInput_tracker:add_input("scancode", "game_lobby_filter_all", 50, false, 59)
+\tInput_tracker:add_input("scancode", "game_lobby_filter_steam", 50, false, 60)
+\tInput_tracker:add_input("scancode", "game_lobby_filter_epic", 50, false, 61)
 ''',
     ),
 ]
 
+GAME_LOBBY_HINT_BAR_NEW = r'''local function build_hint_bar(show_invite_friends)
+	if game_get_platform() == "PC" then
+		Hint_bar_mouse_input_tracker:subscribe(false)
+		Hint_bar_mouse_input_tracker:remove_all()
+	end
+
+	Show_partner_gamercard = false
+	Party_invite = false
+
+	if show_invite_friends then
+		-- SR4 Fix: native hint bar for the merged invite sub-view: Esc BACK plus
+		-- F1 ALL / F2 STEAM / F3 EPIC when both backends are available.
+		local hint_data = Sr4_invite_hint_data(true)
+		if (game_get_platform() == "XBOX360" or game_get_platform() == "XBOX3") and game_get_party_member_count() > 1 then
+			hint_data[#hint_data + 1] = { CTRL_BUTTON_Y, "MENU_XBOX_PARTY_INVITE" }
+			Party_invite = true
+		end
+		Hint_bar:set_hints(hint_data)
+		Hint_bar:set_visible(true)
+	else
+		Hint_bar:set_visible(false)
+		if (Connected or not game_get_is_host()) and game_is_syslink() == false and not game_is_pc_epicstore() and not Sr4_is_steam_mode() then
+			local hint_data = {
+				{CTRL_BUTTON_X, "PLT_MENU_VIEW_PARTNER_GAMERCARD"},
+			}
+			Show_partner_gamercard = true
+			Hint_bar:set_hints(hint_data)
+			Hint_bar:set_visible(true)
+		end
+	end
+
+	if game_get_platform() == "PC" then
+		Hint_bar:set_highlight(0)
+		Hint_bar:add_mouse_inputs( "game_lobby", Hint_bar_mouse_input_tracker, 1000)
+		Hint_bar_mouse_input_tracker:subscribe(true)
+	end
+end'''
+
+GAME_LOBBY_CLEANUP_NEW = r'''function game_lobby_cleanup()
+	if Invite_show_thread ~= -1 then
+		thread_kill(Invite_show_thread)
+		Invite_show_thread = -1
+	end
+	Sr4_state.lobby_search_active = false
+	if Sr4_state.lobby_search_thread ~= nil and Sr4_state.lobby_search_thread ~= -1 then
+		thread_kill(Sr4_state.lobby_search_thread)
+		Sr4_state.lobby_search_thread = -1
+	end
+	Sr4_search_end()
+	game_peg_unload("ui_bms_lobby_coop")
+	
+	pause_map_restore()
+end'''
+
+GAME_LOBBY_SHOW_MAIN_NEW = r'''function game_lobby_show_main()
+	if Invite_show_thread ~= -1 then
+		thread_kill(Invite_show_thread)
+		Invite_show_thread = -1
+	end
+	-- SR4 Fix: stop the invite search poll and hide the inline search box.
+	Sr4_state.lobby_search_active = false
+	if Sr4_state.lobby_search_thread ~= nil and Sr4_state.lobby_search_thread ~= -1 then
+		thread_kill(Sr4_state.lobby_search_thread)
+		Sr4_state.lobby_search_thread = -1
+	end
+	Sr4_search_end()
+	In_invite = false	
+	
+	Num_friends = 0
+	Party_invite = false
+
+	build_hint_bar()
+	
+	Back_callback = -1	-- No back from here
+	Data = Lobby_data
+	Game_lobby_list:draw_items(Data, 1, LOBBY_LIST_WIDTH, LOBBY_LIST_MAX_ITEMS, LIST_FONT_SCALE, LOBBY_LIST_FORCE_SCALE, false)
+	
+	if Mouse_input_tracker ~= 0 then
+		Mouse_input_tracker:subscribe(false)
+		Mouse_input_tracker:remove_all()
+		Game_lobby_list:add_mouse_inputs("game_lobby", Mouse_input_tracker)
+		Mouse_input_tracker:subscribe(true)
+	end
+
+	Menu_has_shown = true
+end'''
+
+GAME_LOBBY_FILTER_FUNCS = r'''function game_lobby_filter_apply(f)
+	if In_invite ~= true then
+		return
+	end
+	if Sr4_filter_set ~= nil then
+		Sr4_filter_set(f)
+	end
+	-- SR4 Fix: rebuild the invite rows with the active channel filter/search,
+	-- keeping the same merged source as the retrieve loop ("merged" = filtered both).
+	Data = { }
+	Num_friends = 0
+	local epic_direct = (not Sr4_is_steam_mode()) and Sr4_epic_available()
+	local epic_wait = false
+	if epic_direct then
+		epic_wait = (Sr4_epic_refresh() ~= 1)
+	end
+	if game_is_pc_epicstore() == true and not epic_direct then
+		vint_dataresponder_request("coop_list_responder", "game_lobby_invite_populate", 0, COOP_INVITE_LIST)
+	end
+	if epic_direct then
+		Num_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "merged")
+	end
+	Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "merged", false)
+	if Num_friends == 0 then
+		if epic_wait then
+			Data = { [1] = { type = TYPE_BUTTON, label = "MENU_SEARCHING", id = -1, disabled = true }, }
+		elseif Sr4_search_has_query() then
+			Data = { [1] = { type = TYPE_BUTTON, label = Sr4_trl("No friends match your search", "Немає друзів за запитом"), id = -1, disabled = true }, }
+		elseif Sr4_filter_state() ~= "all" then
+			Data = { [1] = { type = TYPE_BUTTON, label = Sr4_trl("No friends in this filter (F1: all)", "Немає друзів за фільтром (F1 — усі)"), id = -1, disabled = true }, }
+		else
+			Data = { [1] = { type = TYPE_BUTTON, label = "MENU_NO_FRIENDS_FOUND", id = -1, disabled = true } }
+		end
+	end
+	local current_index = 1
+	if Num_friends > 0 then
+		current_index = min(Game_lobby_list:get_selection(), Num_friends)
+	end
+	if current_index < 1 then
+		current_index = 1
+	end
+	Sr4_apply_colors()
+	Game_lobby_list:draw_items(Data, current_index, LOBBY_LIST_WIDTH, LOBBY_LIST_MAX_ITEMS, LIST_FONT_SCALE, LOBBY_LIST_FORCE_SCALE, false)
+	build_hint_bar(true)
+	if Mouse_input_tracker ~= 0 and Mouse_input_tracker ~= nil then
+		Mouse_input_tracker:subscribe(false)
+		Mouse_input_tracker:remove_all()
+		Game_lobby_list:add_mouse_inputs("game_lobby", Mouse_input_tracker)
+		Mouse_input_tracker:subscribe(true)
+	end
+end
+
+function game_lobby_filter_all(event, acceleration)
+	if In_invite ~= true then
+		return
+	end
+	game_lobby_filter_apply("all")
+end
+
+function game_lobby_filter_steam(event, acceleration)
+	if In_invite ~= true then
+		return
+	end
+	if not Sr4_filter_has_both() then
+		return
+	end
+	game_lobby_filter_apply("steam")
+end
+
+function game_lobby_filter_epic(event, acceleration)
+	if In_invite ~= true then
+		return
+	end
+	if not Sr4_filter_has_both() then
+		return
+	end
+	game_lobby_filter_apply("epic")
+end
+'''
+
+GAME_LOBBY_RETRIEVE_INVITE_NEW = r'''function game_lobby_retrieve_invite()
+	-- SR4 Fix: merged (filterable/searchable) invite list populated from the
+	-- Steam + EOS-direct Epic bridge rows, falling back to the native list
+	-- when running on the Epic store without the direct bridge.
+	Data = {	[1] = { type = TYPE_BUTTON, label = "MENU_SEARCHING", id = -1,	disabled = true }, 	}
+	Game_lobby_list:draw_items(Data, 1, LOBBY_LIST_WIDTH, LOBBY_LIST_MAX_ITEMS, LIST_FONT_SCALE, LOBBY_LIST_FORCE_SCALE, false)
+
+	Num_friends = 0
+	build_hint_bar(true)
+
+	local epic_wait_ticks = 0
+	delay(.5) -- Make sure we show that "Searching" message for at least half a second.
+
+	while In_invite == true do
+		Data = { }
+		Num_friends = 0
+		local epic_direct = (not Sr4_is_steam_mode()) and Sr4_epic_available()
+		local epic_wait = false
+		if epic_direct then
+			epic_wait = (Sr4_epic_refresh() ~= 1)
+		end
+		if game_is_pc_epicstore() == true and not epic_direct then
+			vint_dataresponder_request("coop_list_responder", "game_lobby_invite_populate", 0, COOP_INVITE_LIST)
+		end
+		if epic_direct then
+			Num_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "merged")
+		end
+		Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "merged", false)
+
+		if Num_friends == 0 then
+			if epic_wait then
+				Data = { [1] = { type = TYPE_BUTTON, label = "MENU_SEARCHING", id = -1, disabled = true }, }
+			elseif Sr4_search_has_query() then
+				Data = { [1] = { type = TYPE_BUTTON, label = Sr4_trl("No friends match your search", "Немає друзів за запитом"), id = -1, disabled = true }, }
+			elseif Sr4_filter_state() ~= "all" then
+				Data = { [1] = { type = TYPE_BUTTON, label = Sr4_trl("No friends in this filter (F1: all)", "Немає друзів за фільтром (F1 — усі)"), id = -1, disabled = true }, }
+			else
+				Data = { [1] = { type = TYPE_BUTTON, label = "MENU_NO_FRIENDS_FOUND", id = -1, disabled = true }, }
+			end
+		end
+
+		local current_index = 1
+		if Num_friends > 0 then
+			current_index = min(Game_lobby_list:get_selection(), Num_friends)
+		end
+		if current_index < 1 then
+			current_index = 1
+		end
+		Sr4_apply_colors()
+		Game_lobby_list:draw_items(Data, current_index, LOBBY_LIST_WIDTH, LOBBY_LIST_MAX_ITEMS, LIST_FONT_SCALE, LOBBY_LIST_FORCE_SCALE, false)
+		
+		build_hint_bar(true)
+		Input_tracker:subscribe(true)
+		if Mouse_input_tracker ~= 0 then
+			Mouse_input_tracker:subscribe(false)
+			Mouse_input_tracker:remove_all()
+			Game_lobby_list:add_mouse_inputs("game_lobby", Mouse_input_tracker)
+			Mouse_input_tracker:subscribe(true)
+		end
+		
+		if epic_wait and epic_wait_ticks < 24 then
+			epic_wait_ticks = epic_wait_ticks + 1
+			delay(0.15)
+		else
+			delay(2.0)
+		end
+	end
+	
+	-- Clear thread
+	Invite_show_thread = -1
+end'''
+
+GAME_LOBBY_BUTTON_X_NEW = r'''function game_lobby_button_x(event, acceleration)
+	if In_invite == true then
+		return
+	end
+	if Game_lobby_list:list_is_playing() == false then
+		local current_index = Game_lobby_list:get_selection()
+
+		if Data[current_index].on_alt_select ~= nil then
+			Data[current_index].on_alt_select()
+		elseif Show_partner_gamercard then -- only show the gamercard while on the top menu
+			game_show_coop_partner_gamercard()
+		end
+	end
+end'''
+
+GAME_LOBBY_MOUSE_CLICK_NEW = r'''function game_lobby_mouse_click(event, target_handle, mouse_x, mouse_y)
+	if Game_lobby_list:list_is_playing() == false then
+		local hint_index = Hint_bar:get_hint_index(target_handle)
+		if hint_index ~= 0 then
+			if In_invite == true then
+				if hint_index == 1 then
+					game_lobby_button_b()
+				elseif hint_index == 2 then
+					game_lobby_filter_all()
+				elseif hint_index == 3 then
+					game_lobby_filter_steam()
+				elseif hint_index == 4 then
+					game_lobby_filter_epic()
+				end
+			else
+				game_lobby_button_x()
+			end
+			return
+		end
+		
+		local new_index = Game_lobby_list:get_button_index(target_handle)
+		if new_index ~= 0 then
+			Game_lobby_list:set_selection(new_index)
+			game_lobby_button_a()
+		end
+		
+		local current_index = Game_lobby_list:get_selection()
+		if Game_lobby_list:is_left_arrow(target_handle) then
+			Game_lobby_list:move_slider(-1)
+			if Data[current_index].on_change ~= nil then
+				Data[current_index].on_change()
+			end
+		elseif Game_lobby_list:is_right_arrow(target_handle) then
+			Game_lobby_list:move_slider(1)
+			if Data[current_index].on_change ~= nil then
+				Data[current_index].on_change()
+			end
+		end
+		if Game_lobby_list:is_slider(target_handle) then
+			Game_lobby_list:move_slider(0, mouse_x)
+			if Data[current_index].on_change ~= nil then
+				Data[current_index].on_change()
+			end
+		end
+	end
+end'''
+
+GAME_LOBBY_SEARCH_POLL_NEW = r'''function game_lobby_search_poll()
+	-- SR4 Fix: redraw the lobby invite list when the C search overlay query
+	-- changes (or the EOS friends query finishes while a redraw was pending).
+	local last_rev = Sr4_search_revision()
+	local last_status = nil
+	while Sr4_state.lobby_search_active == true do
+		local rev = Sr4_search_revision()
+		local status = 1
+		if (not Sr4_is_steam_mode()) and Sr4_epic_available() then
+			status = Sr4_epic_refresh()
+		end
+		if rev ~= last_rev or (last_status ~= nil and status ~= last_status) then
+			if In_invite == true then
+				game_lobby_filter_apply(Sr4_filter_state())
+			end
+		end
+		last_rev = rev
+		last_status = status
+		delay(0.15)
+	end
+	Sr4_state.lobby_search_thread = -1
+end'''
+
 GAME_LOBBY_SHOW_INVITE_NEW = r'''function game_lobby_show_invite()
 	In_invite = true
+	-- SR4 Fix: inline Unicode search box above the lobby invite list + poll.
+	Sr4_search_begin(223, 107, 470, Sr4_search_placeholder())
+	Sr4_state.lobby_search_active = true
+	if Sr4_state.lobby_search_thread ~= nil and Sr4_state.lobby_search_thread ~= -1 then
+		thread_kill(Sr4_state.lobby_search_thread)
+		Sr4_state.lobby_search_thread = -1
+	end
+	Sr4_state.lobby_search_thread = thread_new("game_lobby_search_poll")
 	if Invite_show_thread == -1 then
 		-- SR4 Fix: refresh the EOS friends cache and open the overlay matching the active online channel.
 		if Sr4_epic_available() then
@@ -1322,33 +2162,67 @@ local ID_CFG_VERBOSE            = 15 -- SR4 Fix: sr4fix.ini verbose log (live)
 )
 
 PAUSE_COOP_HELPERS_PATCH = (
-    '''\tcurrent_value = game_get_coop_disable_xplay() and 2 or 1,
-}
--- END DSFL
-local Data = {}
+    '''local Co_op_monitor_thread_h = -1
 ''',
-    r'''	current_value = game_get_coop_disable_xplay() and 2 or 1,
-}
--- END DSFL
+    r'''local Co_op_monitor_thread_h = -1
+
 -- BEGIN SR4 Fix: in-game sr4fix.ini settings + separate Steam/Epic invite rows
-local function Sr4_cfg_options(key)
+-- Local helpers are defined after all file locals so they close over
+-- Data / List / Input_tracker / Mouse_input_tracker / Screen_width.
+local function Sr4_cfg_values(key)
 	if key == "mode" then
-		return { "auto", "steam", "eos" }
+		-- Only offer backends that are actually available (auto always works).
+		local vals = { "auto" }
+		if Sr4_is_steam_mode() or Sr4_steam_available() then
+			vals[#vals + 1] = "steam"
+		end
+		if Sr4_eos_available() then
+			vals[#vals + 1] = "eos"
+		end
+		return vals
 	end
-	return { "OFF", "ON" }
+	return { "0", "1" }
 end
 
-local function Sr4_cfg_index(key)
+local function Sr4_cfg_display(key, vals)
+	local out = {}
+	for i = 1, #vals do
+		local v = vals[i]
+		if key == "mode" then
+			if v == "steam" then
+				out[i] = "STEAM"
+			elseif v == "eos" then
+				out[i] = "EOS / EPIC"
+			else
+				out[i] = Sr4_trl("AUTO", "АВТО")
+			end
+		else
+			if v == "1" then
+				out[i] = Sr4_trl("ON", "УВІМК.")
+			else
+				out[i] = Sr4_trl("OFF", "ВИМК.")
+			end
+		end
+	end
+	return out
+end
+
+local function Sr4_cfg_index(key, vals)
 	local v = nil
 	if sr4fix_cfg_get ~= nil then
 		v = sr4fix_cfg_get(key)
 	end
+	if v ~= nil then
+		v = tostring(v)
+	end
 	if key == "mode" then
-		if v == "steam" then
-			return 2
-		elseif v == "eos" then
-			return 3
+		for i = 1, #vals do
+			if vals[i] == v then
+				return i
+			end
 		end
+		-- Saved value is not offered right now: show the first offered entry
+		-- (no write; picking a value saves it).
 		return 1
 	end
 	if v == "1" or v == "ON" or v == "on" or v == "true" then
@@ -1357,20 +2231,22 @@ local function Sr4_cfg_index(key)
 	return 1
 end
 
-local function Sr4_make_cfg_row(id, label, key)
+local function Sr4_make_cfg_row(id, label_en, label_uk, key)
+	local vals = Sr4_cfg_values(key)
 	return {
 		type = TYPE_TOGGLE,
-		label = label,
-		options = Sr4_cfg_options(key),
-		current_value = Sr4_cfg_index(key),
+		label = Sr4_trl(label_en, label_uk),
+		options = Sr4_cfg_display(key, vals),
+		option_values = vals,
+		current_value = Sr4_cfg_index(key, vals),
 		id = id,
 	}
 end
 
-local function Sr4_make_invite_row(id, label, disabled)
+local function Sr4_make_invite_row(id, label_en, label_uk, disabled)
 	return {
 		type = TYPE_BUTTON,
-		label = label,
+		label = Sr4_trl(label_en, label_uk),
 		id = id,
 		disabled = disabled,
 		toggle_disabled = disabled,
@@ -1399,7 +2275,301 @@ local function Sr4_cfg_key_for_id(id)
 	return nil
 end
 
-local function Sr4_apply_cfg_option(id)
+-- Native Settings-style description for the highlighted sr4fix.ini row
+-- (shown in the bottom info line; EN in auto, UK when language=uk).
+-- Kept short so the description and key hints fit on the bottom info line.
+local function Sr4_cfg_description(id)
+	if id == ID_CFG_MODE then
+		return Sr4_L("Online mode: auto, Steam or EOS. Restart required.",
+			"Мережевий режим: auto, Steam чи EOS. Перезапуск.")
+	elseif id == ID_CFG_STABILITY then
+		return Sr4_L("Stability patches: crashes, disconnects, loading. Saved.",
+			"Стабільність: збої, розриви, завантаження. Збережено.")
+	elseif id == ID_CFG_LOADING then
+		return Sr4_L("Loading patches: mods and cross-play missions. Saved.",
+			"Патчі завантаження: моди й крос-плей. Збережено.")
+	elseif id == ID_CFG_LOADING_ASYNC then
+		return Sr4_L("Async loading: experimental background missions. Saved.",
+			"Асинхронне завантаження: фонові місії. Збережено.")
+	elseif id == ID_CFG_DIAGNOSTICS then
+		return Sr4_L("Diagnostics: extra network and loading log details. Saved.",
+			"Діагностика: деталі мережі й завантаження. Збережено.")
+	elseif id == ID_CFG_VERBOSE then
+		return Sr4_L("Verbose log: detailed SR4 Fix messages in log. Saved.",
+			"Детальний журнал: повідомлення SR4 Fix. Збережено.")
+	end
+	return ""
+end
+
+local function Sr4_current_doc()
+	local doc = nil
+	if Header_obj ~= nil and Header_obj.doc_handle ~= nil and Header_obj.doc_handle ~= 0 then
+		doc = Header_obj.doc_handle
+	end
+	if (doc == nil or doc == 0 or doc == -1) and _GetAnyGlobalSilent ~= nil then
+		doc = _GetAnyGlobalSilent("Pause_menu_common_doc_h")
+	end
+	if doc == nil then
+		doc = -1
+	end
+	return doc
+end
+
+local function Sr4_set_anchor(doc, name, x, y)
+	if vint_object_find == nil or vint_set_property == nil then
+		return
+	end
+	local h = vint_object_find(name, 0, doc)
+	if h ~= nil and h ~= 0 and h ~= -1 then
+		vint_set_property(h, "anchor", x, y)
+	end
+end
+
+local function Sr4_crumb_handle()
+	if Header_obj == nil or Header_obj.handle == nil or vint_object_find == nil then
+		return nil
+	end
+	return vint_object_find("text_crumb", Header_obj.handle, Sr4_current_doc())
+end
+
+-- Pause CO-OP bottom info line. The header VDO's text_crumb is clipped to the
+-- header area (moving it off the header hides it) and the native hint bar is
+-- not drawn in this build, so the description + key legend are handed to the
+-- DirectWrite overlay (sr4fix_coop_info -> sr4_unicode_set_info_utf8), which
+-- draws them at the bottom-left of the frame on every Present. Plain UTF-8
+-- text; "" hides the line. No-op on the main-menu instance.
+local function Sr4_coop_info(txt)
+	if txt == nil then
+		txt = ""
+	end
+	if sr4fix_coop_info ~= nil then
+		sr4fix_coop_info(txt)
+	end
+end
+
+local function Sr4_coop_set_crumb(txt)
+	if Header_obj == nil or Header_obj.set_crumb == nil then
+		return
+	end
+	if txt == nil then
+		txt = ""
+	end
+	Header_obj:set_crumb(txt)
+	local crumb_h = Sr4_crumb_handle()
+	if crumb_h ~= nil and crumb_h ~= 0 and crumb_h ~= -1 and vint_set_property ~= nil then
+		vint_set_property(crumb_h, "visible", txt ~= "")
+	end
+end
+
+-- Compact pause co-op layout: header (130,64), list (100,121) so 10 rows fit
+-- above the bottom info line. No-op on the main-menu instance (In_pause_menu
+-- false).
+local function Sr4_coop_layout()
+	if In_pause_menu ~= true then
+		return
+	end
+	local doc = Sr4_current_doc()
+	Sr4_set_anchor(doc, "header", 130, 64)
+	Sr4_set_anchor(doc, "list", 100, 121)
+end
+
+local function Sr4_coop_set_tweens(y, header_y)
+	if Vdo_tween_object == nil then
+		return
+	end
+	if Screen_back_in_anim ~= nil and Screen_back_in_anim.handle ~= nil then
+		local list_back_in = Vdo_tween_object:new("back_in_twn2", Screen_back_in_anim.handle)
+		local header_back_in = Vdo_tween_object:new("back_in_twn3", Screen_back_in_anim.handle)
+		if list_back_in ~= nil then
+			list_back_in:set_property("start_value", 100, y)
+			list_back_in:set_property("end_value", 100, y)
+		end
+		if header_back_in ~= nil then
+			header_back_in:set_property("start_value", 130, header_y)
+			header_back_in:set_property("end_value", 130, header_y)
+		end
+	end
+	if Screen_slide_out_anim ~= nil and Screen_slide_out_anim.handle ~= nil then
+		local list_slide_out = Vdo_tween_object:new("screen_slide_out_twn2", Screen_slide_out_anim.handle)
+		local header_slide_out = Vdo_tween_object:new("screen_slide_out_twn3", Screen_slide_out_anim.handle)
+		if list_slide_out ~= nil then
+			list_slide_out:set_property("start_value", 100, y)
+			list_slide_out:set_property("end_value", 100, y)
+		end
+		if header_slide_out ~= nil then
+			header_slide_out:set_property("start_value", 130, header_y)
+			header_slide_out:set_property("end_value", 130, header_y)
+		end
+	end
+	if Screen_slide_in_anim ~= nil and Screen_slide_in_anim.handle ~= nil then
+		local list_slide_in = Vdo_tween_object:new("screen_slide_in_twn2", Screen_slide_in_anim.handle)
+		local header_slide_in = Vdo_tween_object:new("screen_slide_in_twn3", Screen_slide_in_anim.handle)
+		if list_slide_in ~= nil then
+			list_slide_in:set_property("start_value", 100, y)
+			list_slide_in:set_property("end_value", 100, y)
+		end
+		if header_slide_in ~= nil then
+			header_slide_in:set_property("start_value", 130, header_y)
+			header_slide_in:set_property("end_value", 130, header_y)
+		end
+	end
+end
+
+local function Sr4_coop_set_back_out(y, header_y)
+	if Vdo_tween_object == nil then
+		return
+	end
+	if Screen_back_out_anim == nil or Screen_back_out_anim.handle == nil then
+		return
+	end
+	local list_back_out = Vdo_tween_object:new("back_out_twn3", Screen_back_out_anim.handle)
+	local header_back_out = Vdo_tween_object:new("back_out_twn2", Screen_back_out_anim.handle)
+	if list_back_out ~= nil then
+		list_back_out:set_property("start_value", 100, y)
+		list_back_out:set_property("end_value", 100, y)
+	end
+	if header_back_out ~= nil then
+		header_back_out:set_property("start_value", 130, header_y)
+		header_back_out:set_property("end_value", 130, header_y)
+	end
+end
+
+-- Native hint bar (Vdo_hint_bar keycaps): B back always; X (restore defaults)
+-- only on sr4fix.ini rows on PC, matching native Settings. The native bar
+-- renders live; only the single description line goes to the C overlay at the
+-- native description position.
+local function Sr4_coop_refresh_hints()
+	if Menu_hint_bar == nil or Menu_hint_bar.set_hints == nil then
+		return
+	end
+	local hint_data = {
+		{CTRL_MENU_BUTTON_B, "MENU_BACK"},
+	}
+	local id = nil
+	if List ~= nil and List.get_id ~= nil then
+		id = List:get_id()
+	end
+	if game_get_platform() == "PC" and id ~= nil and Sr4_is_cfg_id(id) then
+		hint_data[#hint_data + 1] = {CTRL_BUTTON_X, "MENU_RESTORE_DEFAULTS"}
+	end
+	Menu_hint_bar:set_hints(hint_data)
+	if In_pause_menu == true and Menu_hint_bar.set_visible ~= nil then
+		Menu_hint_bar:set_visible(true)
+	end
+end
+
+local function Sr4_coop_refresh_crumb()
+	local id = nil
+	if List ~= nil and List.get_id ~= nil then
+		id = List:get_id()
+	end
+	if In_pause_menu == true then
+		-- Bottom description line drawn by the C overlay at the native
+		-- description spot: only for sr4fix.ini rows, cleared otherwise.
+		if id ~= nil and Sr4_is_cfg_id(id) then
+			Sr4_coop_info(Sr4_cfg_description(id))
+		else
+			Sr4_coop_info("")
+		end
+	elseif Header_obj == nil or Header_obj.set_crumb == nil then
+		return
+	elseif id ~= nil and Sr4_is_cfg_id(id) then
+		-- Main-menu CO-OP instance keeps its native bottom header crumb.
+		Sr4_coop_set_crumb(Sr4_make_label(Sr4_cfg_description(id)))
+	else
+		Sr4_coop_set_crumb("")
+		Sr4_coop_info("")
+	end
+end
+
+local function Sr4_coop_refresh_ui()
+	Sr4_coop_refresh_hints()
+	Sr4_coop_refresh_crumb()
+end
+
+local function Sr4_coop_bind_mouse()
+	if Mouse_input_tracker ~= nil then
+		Mouse_input_tracker:remove_all()
+		if Menu_hint_bar ~= nil and Menu_hint_bar.add_mouse_inputs ~= nil then
+			Menu_hint_bar:add_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
+		end
+		List:add_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
+		Mouse_input_tracker:subscribe(true)
+	end
+	if Menu_hint_bar ~= nil and Menu_hint_bar.set_highlight ~= nil then
+		Menu_hint_bar:set_highlight(0)
+	end
+end
+
+local function Sr4_coop_push_invite()
+	Sr4_state.coop_last_sel = List:get_selection()
+	if In_pause_menu == true then
+		-- Push animation of this screen uses back_out_twn2/3.
+		Sr4_coop_set_back_out(121, 64)
+		Sr4_coop_info("")
+	end
+	menu_common_transition_push("pause_invite_friends")
+end
+
+local function Sr4_coop_after_data_change(keep_id)
+	local sel = 1
+	if keep_id ~= nil then
+		for i = 1, #Data do
+			if Data[i].id == keep_id then
+				sel = i
+				break
+			end
+		end
+	end
+	if sel > #Data then
+		sel = #Data
+	end
+	if sel < 1 then
+		sel = 1
+	end
+	List:draw_items(Data, sel, Screen_width, 10)
+	Sr4_coop_bind_mouse()
+	Sr4_coop_refresh_ui()
+end
+
+-- Rebuild rows + redraw after a sr4fix.ini value changed so language-dependent
+-- labels/options/descriptions and offered backend modes update immediately.
+local function Sr4_cfg_after_change()
+	local cur_id = nil
+	if List ~= nil and List.get_id ~= nil then
+		cur_id = List:get_id()
+	end
+	pause_co_op_build_data()
+	Sr4_coop_after_data_change(cur_id)
+end
+
+local function Sr4_cfg_reset_defaults()
+	local defaults = {
+		{ "mode", "auto" },
+		{ "stability", "1" },
+		{ "loading", "0" },
+		{ "loading_async", "0" },
+		{ "diagnostics", "0" },
+		{ "verbose", "0" },
+	}
+	local ok = true
+	if sr4fix_cfg_set ~= nil then
+		for i = 1, #defaults do
+			if sr4fix_cfg_set(defaults[i][1], defaults[i][2]) ~= true then
+				ok = false
+			end
+		end
+	else
+		ok = false
+	end
+	if not ok then
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Could not save the SR4 Fix defaults to sr4fix.ini. Check that the game folder is writable.",
+			"Не вдалося зберегти типові налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."))
+	end
+end
+
+function Sr4_apply_cfg_option(id)
 	local key = Sr4_cfg_key_for_id(id)
 	if key == nil then
 		return
@@ -1409,25 +2579,29 @@ local function Sr4_apply_cfg_option(id)
 	if item ~= nil and item.current_value ~= nil then
 		idx = item.current_value
 	end
-	local value = "0"
-	if key == "mode" then
-		if idx == 2 then
-			value = "steam"
-		elseif idx == 3 then
-			value = "eos"
-		else
+	local value = nil
+	if item ~= nil and item.option_values ~= nil then
+		value = item.option_values[idx]
+	end
+	if value == nil then
+		if key == "mode" then
 			value = "auto"
+		elseif idx == 2 then
+			value = "1"
+		else
+			value = "0"
 		end
-	elseif idx == 2 then
-		value = "1"
 	end
 	local ok = false
 	if sr4fix_cfg_set ~= nil then
 		ok = sr4fix_cfg_set(key, value) == true
 	end
 	if not ok then
-		dialog_box_message("MENU_TITLE_WARNING", "Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.")
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.",
+			"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."))
 	end
+	Sr4_cfg_after_change()
 end
 
 local function Sr4_invite_checks(channel)
@@ -1466,7 +2640,6 @@ local function Sr4_invite_checks(channel)
 	return true
 end
 -- END SR4 Fix
-local Data = {}
 ''',
 )
 
@@ -1515,13 +2688,14 @@ PAUSE_COOP_BUILD_DATA_NEW = r'''function pause_co_op_build_data()
 		-- In Game, coop not started
 		if not game_is_syslink() and game_get_platform() ~= "NX64" and game_get_sub_platform() ~= "PCGP" then
 			if game_get_platform() == "PC" then
-				-- SR4 Fix: explicit Steam / Epic invite entries (separate friend lists + overlays).
+				-- SR4 Fix: explicit Steam / Epic invite entries, shown only when
+				-- that backend/store is available in this session.
 				local can_invite = (game_is_joinable() ~= false)
 				if Sr4_is_steam_mode() or Sr4_steam_available() then
-					Data[#Data + 1] = Sr4_make_invite_row(ID_INVITE_STEAM, "INVITE STEAM FRIENDS", not can_invite)
+					Data[#Data + 1] = Sr4_make_invite_row(ID_INVITE_STEAM, "INVITE STEAM FRIENDS", "ЗАПРОСИТИ ДРУЗІВ STEAM", not can_invite)
 				end
-				if not Sr4_is_steam_mode() then
-					Data[#Data + 1] = Sr4_make_invite_row(ID_INVITE_EPIC, "INVITE EPIC FRIENDS", not can_invite)
+				if (not Sr4_is_steam_mode()) and Sr4_eos_available() then
+					Data[#Data + 1] = Sr4_make_invite_row(ID_INVITE_EPIC, "INVITE EPIC FRIENDS", "ЗАПРОСИТИ ДРУЗІВ EPIC", not can_invite)
 				end
 			else
 				Data[#Data + 1] = Invite_button
@@ -1546,16 +2720,244 @@ PAUSE_COOP_BUILD_DATA_NEW = r'''function pause_co_op_build_data()
 	end
 	-- END DSFL
 
-	-- BEGIN SR4 Fix: sr4fix.ini settings editable in-game (saved immediately).
+	-- BEGIN SR4 Fix: sr4fix.ini settings editable in-game (native Settings style:
+	-- saved immediately; mode applies after restart, everything else live).
 	if game_get_platform() == "PC" then
-		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_MODE, "SR4 MODE (RESTART)", "mode")
-		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_STABILITY, "SR4 STABILITY PATCHES (RESTART)", "stability")
-		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_LOADING, "SR4 LOADING PATCHES (RESTART)", "loading")
-		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_LOADING_ASYNC, "SR4 ASYNC LOADING (RESTART)", "loading_async")
-		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_DIAGNOSTICS, "SR4 DIAGNOSTICS (RESTART)", "diagnostics")
-		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_VERBOSE, "SR4 VERBOSE LOG (LIVE)", "verbose")
+		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_MODE, "ONLINE MODE", "МЕРЕЖЕВИЙ РЕЖИМ", "mode")
+		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_STABILITY, "STABILITY PATCHES", "ПАТЧІ СТАБІЛЬНОСТІ", "stability")
+		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_LOADING, "LOADING PATCHES", "ПАТЧІ ЗАВАНТАЖЕННЯ", "loading")
+		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_LOADING_ASYNC, "ASYNC LOADING", "АСИНХРОННЕ ЗАВАНТАЖЕННЯ", "loading_async")
+		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_DIAGNOSTICS, "DIAGNOSTICS", "ДІАГНОСТИКА", "diagnostics")
+		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_VERBOSE, "VERBOSE LOG", "ДЕТАЛЬНИЙ ЖУРНАЛ", "verbose")
 	end
 	-- END SR4 Fix
+end'''
+
+PAUSE_COOP_INIT_NEW = r'''function pause_co_op_menu_init()
+	-- Subscribe to the button presses we need
+	
+	Input_tracker = Vdo_input_tracker:new()
+	Input_tracker:add_input("select", "pause_co_op_menu_button_a", 50)
+	-- Input_tracker:add_input("pause", "pause_co_op_menu_button_start", 50) -- HVS_TJW, disabling to prevent hang
+	Input_tracker:add_input("back", "pause_co_op_menu_button_b", 50)
+	Input_tracker:add_input("nav_up", "pause_co_op_menu_nav_up", 50)
+	Input_tracker:add_input("nav_down", "pause_co_op_menu_nav_down", 50)
+	Input_tracker:add_input("nav_left", "pause_co_op_menu_nav_left", 50)
+	Input_tracker:add_input("nav_right", "pause_co_op_menu_nav_right", 50)
+	if game_get_platform() == "PC" then
+		Input_tracker:add_input("alt_select", "pause_co_op_menu_button_x", 50)
+	end
+	Input_tracker:subscribe(false)
+
+	if vint_is_std_res() then
+		Screen_width = 750
+	else
+		Screen_width = 840
+	end
+
+	-- SR4 Fix: remember whether the compact pause-menu instance is open so
+	-- invite/back transitions return to the right anchors.
+	Sr4_state.coop_menu_open = (In_pause_menu == true)
+	
+	--Initialize Header
+	Header_obj:set_text("MAINMENU_COOP", Screen_width)
+
+	if In_pause_menu == true then
+		-- Shift the screen up (header 130,64 / list 100,121) so 10 rows fit
+		-- above the bottom info line; the shared pause tweens use the same anchors.
+		Sr4_coop_layout()
+		Sr4_coop_set_tweens(121, 64)
+	end
+
+	pause_co_op_build_data()
+
+	-- SR4 Fix: the native stack stores the row id (not the row index), and our
+	-- row ids (8, 9, 10..16) no longer match list positions.  Map the stored id
+	-- back to its current row so returning from the invite screen keeps the
+	-- cursor on the row that opened it.
+	local last_option_selected = menu_common_stack_get_index(Data)
+	
+	-- draw it up
+	List:draw_items(Data, last_option_selected, Screen_width, 10)
+	-- Hints (B back; X restore defaults on sr4fix.ini rows) + description crumb
+	Sr4_coop_refresh_ui()
+	
+	--Store some locals to the pause menu common for screen processing.
+	menu_common_set_list_style(List, Header_obj, Screen_width)
+	menu_common_set_screen_data(List, Header_obj, Input_tracker, Screen_back_out_anim, Screen_slide_out_anim)
+	
+	-- Add mouse input subscriptions for the PC
+	if game_get_platform() == "PC" then
+		Mouse_input_tracker = Vdo_input_tracker:new()
+		Sr4_coop_bind_mouse()
+	end
+	
+	if In_pause_menu then
+		Co_op_monitor_thread_h = thread_new("pause_co_op_monitor_co_op_active")
+	end
+end'''
+
+PAUSE_COOP_CLEANUP_NEW = r'''function pause_co_op_menu_cleanup()
+	-- Nuke all button subscriptions
+	Input_tracker:subscribe(false)
+	if Mouse_input_tracker ~= nil then
+		Mouse_input_tracker:subscribe(false)
+	end
+	List:enable_toggle_input(false)
+	
+	if Co_op_monitor_thread_h ~= -1 then
+		thread_kill(Co_op_monitor_thread_h)
+		Co_op_monitor_thread_h = -1
+	end
+
+	-- SR4 Fix: leaving the pause co-op screen restores the native anchors and
+	-- clears the bottom info line for the screens underneath (mirrors
+	-- pause_options_controls_cleanup).
+	if In_pause_menu == true and Sr4_state.coop_menu_open == true then
+		Sr4_coop_set_tweens(267, 210)
+		Sr4_coop_set_back_out(267, 210)
+		Sr4_coop_info("")
+	end
+	Sr4_state.coop_menu_open = false
+end'''
+
+PAUSE_COOP_GAINED_FOCUS_NEW = r'''function pause_co_op_menu_gained_focus()
+	-- SR4 Fix: the engine calls this when an invite screen is popped back to
+	-- the co-op menu. Re-apply the compact layout, refresh localized rows and
+	-- restore hints, description, selection and mouse inputs.
+	if In_pause_menu == true then
+		Sr4_state.coop_menu_open = true
+		Sr4_coop_layout()
+	end
+	pause_co_op_build_data()
+	local sel = Sr4_state.coop_last_sel
+	if type(sel) ~= "number" or sel < 1 then
+		sel = 1
+	end
+	if sel > #Data then
+		sel = #Data
+	end
+	if sel < 1 then
+		sel = 1
+	end
+	List:draw_items(Data, sel, Screen_width, 10)
+	Sr4_coop_refresh_ui()
+	if Mouse_input_tracker ~= nil then
+		Mouse_input_tracker:remove_all()
+		Menu_hint_bar:add_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
+		List:add_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
+		Mouse_input_tracker:subscribe(true)
+	end
+	if Menu_hint_bar ~= nil and Menu_hint_bar.set_highlight ~= nil then
+		Menu_hint_bar:set_highlight(0)
+	end
+end'''
+
+PAUSE_COOP_NAV_UP_NEW = r'''function pause_co_op_menu_nav_up(event, acceleration)
+	-- Move highlight up
+	List:move_cursor(-1)
+	Sr4_coop_refresh_ui()
+end'''
+
+PAUSE_COOP_NAV_DOWN_NEW = r'''function pause_co_op_menu_nav_down(event, acceleration)
+	-- Move highlight down
+	List:move_cursor(1)
+	Sr4_coop_refresh_ui()
+end'''
+
+PAUSE_COOP_KICK_COMPLETE_NEW = r'''function pause_co_op_kick_complete(kicked)
+	if kicked then
+		local last_option_selected = 1
+		if List ~= nil and List.get_selection ~= nil then
+			last_option_selected = List:get_selection()
+		end
+		pause_co_op_build_data()
+		-- draw it up
+		if type(last_option_selected) ~= "number" or last_option_selected < 1 then
+			last_option_selected = 1
+		end
+		if last_option_selected > #Data then
+			last_option_selected = #Data
+		end
+		if last_option_selected < 1 then
+			last_option_selected = 1
+		end
+		List:draw_items(Data, last_option_selected, Screen_width, 10)
+		Sr4_coop_refresh_ui()
+		
+		if Mouse_input_tracker ~= nil then
+			Mouse_input_tracker:remove_all()
+			Menu_hint_bar:add_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
+			List:add_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
+			Mouse_input_tracker:subscribe(true)
+		end
+	end
+end'''
+
+PAUSE_COOP_MONITOR_NEW = r'''function pause_co_op_monitor_co_op_active()
+
+	local prev_game_is_joinable = false
+	local prev_coop_is_active = false
+	
+	while true do
+		local cur_game_is_joinable = game_is_joinable()
+		local cur_coop_is_active = coop_is_active()
+		
+		if prev_coop_is_active ~= cur_coop_is_active or prev_game_is_joinable ~= cur_game_is_joinable then
+			local last_option_selected = 1
+			if List ~= nil and List.get_selection ~= nil then
+				last_option_selected = List:get_selection()
+			end
+			pause_co_op_build_data()
+			-- draw it up
+			if type(last_option_selected) ~= "number" or last_option_selected < 1 then
+				last_option_selected = 1
+			end
+			if last_option_selected > #Data then
+				last_option_selected = #Data
+			end
+			if last_option_selected < 1 then
+				last_option_selected = 1
+			end
+			List:draw_items(Data, last_option_selected, Screen_width, 10)
+			Sr4_coop_refresh_ui()
+			
+			if Mouse_input_tracker ~= nil then
+				Mouse_input_tracker:remove_all()
+				Menu_hint_bar:add_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
+				List:add_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
+				Mouse_input_tracker:subscribe(true)
+			end
+		end
+		
+		prev_game_is_joinable = cur_game_is_joinable
+		prev_coop_is_active = cur_coop_is_active
+		delay(1.0)
+	end
+
+end'''
+
+PAUSE_COOP_BUTTON_X_NEW = r'''function pause_co_op_menu_button_x(event, acceleration)
+	if game_get_platform() ~= "PC" then
+		return
+	end
+	if not Sr4_is_cfg_id(List:get_id()) then
+		return
+	end
+	dialog_box_confirmation("OPTIONS_MENU_DEFAULTS_TITLE", "OPTIONS_MENU_DEFAULTS_DESC", "pause_co_op_menu_revert", true, true, 1)
+end
+
+function pause_co_op_menu_revert(result, action)
+	if result ~= 0 then
+		return
+	end
+	Sr4_cfg_reset_defaults()
+	local cur_id = nil
+	if List ~= nil and List.get_id ~= nil then
+		cur_id = List:get_id()
+	end
+	pause_co_op_build_data()
+	Sr4_coop_after_data_change(cur_id)
 end'''
 
 PAUSE_COOP_NAV_LEFT_NEW = r'''function pause_co_op_menu_nav_left(event, acceleration)
@@ -1568,6 +2970,7 @@ PAUSE_COOP_NAV_LEFT_NEW = r'''function pause_co_op_menu_nav_left(event, accelera
 	List:move_slider(-1)
 	
 	update_option(List:get_id())
+	Sr4_coop_refresh_ui()
 end'''
 
 PAUSE_COOP_NAV_RIGHT_NEW = r'''function pause_co_op_menu_nav_right(event, acceleration)
@@ -1580,6 +2983,7 @@ PAUSE_COOP_NAV_RIGHT_NEW = r'''function pause_co_op_menu_nav_right(event, accele
 	List:move_slider(1)
 	
 	update_option(List:get_id())
+	Sr4_coop_refresh_ui()
 end'''
 
 PAUSE_COOP_BUTTON_A_NEW = r'''function pause_co_op_menu_button_a(event, acceleration)
@@ -1607,7 +3011,7 @@ PAUSE_COOP_BUTTON_A_NEW = r'''function pause_co_op_menu_button_a(event, accelera
 			end
 			Sr4_state.invite_channel = "steam"
 			Coop_connect_operation = COOP_INVITE_LIST
-			menu_common_transition_push("pause_invite_friends")
+			Sr4_coop_push_invite()
 			return
 		elseif current_id == ID_INVITE_EPIC then
 			-- SR4 Fix: Epic friends invite only (EOS friends overlay opens on the invite screen).
@@ -1616,7 +3020,7 @@ PAUSE_COOP_BUTTON_A_NEW = r'''function pause_co_op_menu_button_a(event, accelera
 			end
 			Sr4_state.invite_channel = "epic"
 			Coop_connect_operation = COOP_INVITE_LIST
-			menu_common_transition_push("pause_invite_friends")
+			Sr4_coop_push_invite()
 			return
 		elseif current_id == ID_INVITE then
 			-- Legacy single invite row (non-PC platforms).
@@ -1625,7 +3029,7 @@ PAUSE_COOP_BUTTON_A_NEW = r'''function pause_co_op_menu_button_a(event, accelera
 			end
 			Sr4_state.invite_channel = Sr4_invite_channel()
 			Coop_connect_operation = COOP_INVITE_LIST
-			menu_common_transition_push("pause_invite_friends")
+			Sr4_coop_push_invite()
 			return
 		elseif current_id == ID_KICK then
 			game_coop_kick_player("pause_co_op_kick_complete")
@@ -1636,6 +3040,55 @@ PAUSE_COOP_BUTTON_A_NEW = r'''function pause_co_op_menu_button_a(event, accelera
 			pause_co_op_menu_nav_right(event, acceleration)
 		end
 	end
+end'''
+
+PAUSE_COOP_MOUSE_CLICK_NEW = r'''function pause_co_op_menu_mouse_click(event, target_handle)
+	-- First check if the target_handle refers to the hint bar
+	local hint_index = Menu_hint_bar:get_hint_index(target_handle)
+	if hint_index == 1 then
+		pause_co_op_menu_button_b()
+	elseif hint_index == 2 then
+		pause_co_op_menu_button_x()
+	end
+
+	local new_index = List:get_button_index(target_handle)
+	if new_index ~= 0 then
+		-- Enter an option if the target_handle is in the Mega_list
+		List:set_selection(new_index)
+		local data = List:return_selected_data()
+		if data ~= nil and data.type == TYPE_TOGGLE then
+			pause_co_op_menu_nav_right()
+		else
+			Sr4_coop_refresh_ui()
+			pause_co_op_menu_button_a()
+		end
+		return
+	end
+	if List:is_left_arrow(target_handle) then
+		pause_co_op_menu_nav_left()
+	elseif List:is_right_arrow(target_handle) then
+		pause_co_op_menu_nav_right()
+	end
+end'''
+
+PAUSE_COOP_MOUSE_MOVE_NEW = r'''function pause_co_op_menu_mouse_move(event, target_handle)
+	-- Reset highlights
+	Menu_hint_bar:set_highlight(0)
+	
+	-- Check if the target_handle is the hint bar
+	local hint_index = Menu_hint_bar:get_hint_index(target_handle)
+	if hint_index ~= 0 then
+		Menu_hint_bar:set_highlight(hint_index)
+	end
+	
+	local new_index = List:get_button_index(target_handle)
+	if new_index ~= 0 then
+		-- Get the button's index and set it as the selected button
+		List:set_selection(new_index)
+		List:move_cursor(0, true)
+		Sr4_coop_refresh_ui()
+	end
+
 end'''
 
 PAUSE_COOP_UPDATE_OPTION_NEW = r'''function update_option(option_id)
@@ -1663,6 +3116,22 @@ def _replace_once(src: str, old: str, new: str, label: str) -> str:
     return src.replace(old, new, 1)
 
 
+def _replace_local_function(src: str, name: str, new_func: str, label: str) -> str:
+    marker = f"local function {name}("
+    start = src.find(marker)
+    if start < 0:
+        raise AssertionError(f"{label}: local function {name} not found")
+    if src.find(marker, start + 1) >= 0:
+        raise AssertionError(f"{label}: local function {name} occurs more than once")
+    end_pos = src.find("\nend", start)
+    if end_pos < 0:
+        raise AssertionError(f"{label}: end of local function {name} not found")
+    after = end_pos + len("\nend")
+    if after < len(src) and src[after] not in "\r\n":
+        raise AssertionError(f"{label}: non-top-level end marker for local function {name}")
+    return src[:start] + new_func + src[after:]
+
+
 def _replace_function(src: str, name: str, new_func: str, label: str) -> str:
     marker = f"function {name}("
     start = src.find(marker)
@@ -1678,6 +3147,323 @@ def _replace_function(src: str, name: str, new_func: str, label: str) -> str:
     if after < len(src) and src[after] not in "\r\n":
         raise AssertionError(f"{label}: non-top-level end marker for {name}")
     return src[:start] + new_func + src[after:]
+
+
+# SR4 Fix: the engine invokes pause_menu_common_open_invite from native code
+# when a hosted/joined co-op session starts loading (right after the lobby /
+# load begins).  Pushing the invite list on top of the loading screen stalled
+# loading behind the pause UI, auto-opened the Steam overlay and left the
+# search box over the loading screen.  Keep the function as a no-op; inviting
+# friends stays available in-game from pause -> Co-op options -> Invite.
+PAUSE_MENU_OPEN_INVITE_NEW = r'''function pause_menu_common_open_invite()
+	return
+end'''
+
+# ---- pause_options_menu.lua: add "SR4 FIX" entry to the regular Options list ----
+OPTIONS_MENU_ID_PATCH = (
+    "local ID_MOUSE\t\t\t\t\t= 7\n",
+    "local ID_MOUSE\t\t\t\t\t= 7\nlocal ID_SR4FIX\t\t\t\t\t= 8 -- SR4 Fix: mod settings submenu\n",
+)
+OPTIONS_MENU_ROW_PATCH = (
+    "\tAUDIO_INDEX = #Data\t\nend\n",
+    "\tAUDIO_INDEX = #Data\t\n\t\n"
+    "\t-- SR4 Fix: mod settings submenu (language, default subtitles, startup loading)\n"
+    "\tData[#Data + 1] = {\n"
+    "\t\ttype = TYPE_BUTTON,\n"
+    "\t\tlabel = Sr4_trl(\"SR4 FIX\", \"SR4 FIX\"),\n"
+    "\t\tid = ID_SR4FIX,\n"
+    "\t}\n"
+    "end\n",
+)
+OPTIONS_MENU_DIFFICULTY_PATCH = (
+    "\t\telseif current_id == ID_DIFFICULTY then\n"
+    "\t\t\tmenu_common_transition_push(\"pause_options_difficulty\")\t\t\t\n"
+    "\t\t\treturn\t\n",
+    "\t\telseif current_id == ID_DIFFICULTY then\n"
+    "\t\t\tSr4_state.options_fix_mode = false\n"
+    "\t\t\tmenu_common_transition_push(\"pause_options_difficulty\")\t\t\t\n"
+    "\t\t\treturn\t\n"
+    "\t\telseif current_id == ID_SR4FIX then\n"
+    "\t\t\tSr4_state.options_fix_mode = true\n"
+    "\t\t\tmenu_common_transition_push(\"pause_options_difficulty\")\n"
+    "\t\t\treturn\n",
+)
+
+# ---- pause_options_difficulty.lua: reuse the native Gameplay options screen
+# (shared by main menu and pause) for the "SR4 FIX" submenu when opened from
+# pause_options_menu with Sr4_state.options_fix_mode = true. ----
+OPTIONS_DIFF_INIT_PATCH = (
+    "\tpause_options_difficulty_set_tool_tip(Data[1].tool_tip_text) --(\"X XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX X\") -- Use this to figure out the correct anchor for In_pause_menu\n",
+    "\tif Sr4_state.options_fix_mode == true then\n"
+    "\t\tSr4_fix_screen_enter()\n"
+    "\t\treturn\n"
+    "\tend\n\n"
+    "\tpause_options_difficulty_set_tool_tip(Data[1].tool_tip_text) --(\"X XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX X\") -- Use this to figure out the correct anchor for In_pause_menu\n",
+)
+OPTIONS_DIFF_UPDATE_PATCH = (
+    "function options_controls_update_option_value()\n\tlocal current_idx = List:get_selection()\n",
+    "function options_controls_update_option_value()\n"
+    "\tif Sr4_state.options_fix_mode == true then\n"
+    "\t\tSr4_fix_apply_option()\n"
+    "\t\treturn\n"
+    "\tend\n"
+    "\tlocal current_idx = List:get_selection()\n",
+)
+OPTIONS_DIFF_BACK_PATCH = (
+    "function options_difficulty_button_b(event, acceleration)\n\t--back up a screen\n",
+    "function options_difficulty_button_b(event, acceleration)\n"
+    "\tif Sr4_state.options_fix_mode == true then\n"
+    "\t\tSr4_fix_screen_leave()\n"
+    "\t\treturn\n"
+    "\tend\n"
+    "\t--back up a screen\n",
+)
+OPTIONS_DIFF_REVERT_PATCH = (
+    "function options_difficulty_revert(result, action)\n\tif result == 0 then\n",
+    "function options_difficulty_revert(result, action)\n"
+    "\tif Sr4_state.options_fix_mode == true then\n"
+    "\t\tSr4_fix_revert(result, action)\n"
+    "\t\treturn\n"
+    "\tend\n"
+    "\tif result == 0 then\n",
+)
+OPTIONS_DIFF_POPULATE_PATCH = (
+    "function options_difficulty_populate(airplane, subtitles, radio, minimap, pause_focus, film_grain)\n",
+    "function options_difficulty_populate(airplane, subtitles, radio, minimap, pause_focus, film_grain)\n"
+    "\tif Sr4_state.options_fix_mode == true then\n"
+    "\t\treturn\n"
+    "\tend\n",
+)
+
+OPTIONS_DIFF_FIX_BLOCK = r'''
+-- BEGIN SR4 Fix: "SR4 FIX" options submenu (language / subtitles / startup)
+local SR4_FIX_ID_LANGUAGE = 101
+local SR4_FIX_ID_SUBTITLES = 102
+local SR4_FIX_ID_SKIPBOOT = 103
+
+local function Sr4_fix_lang_entries()
+	local codes = {}
+	local names = {}
+	if sr4fix_lang_count ~= nil and sr4fix_lang_code ~= nil and sr4fix_lang_name ~= nil then
+		local n = tonumber(sr4fix_lang_count()) or 0
+		for i = 1, n do
+			local code = sr4fix_lang_code(tostring(i))
+			local name = sr4fix_lang_name(tostring(i))
+			if code ~= nil and name ~= nil then
+				code = tostring(code)
+				name = tostring(name)
+				if code == "auto" then
+					name = Sr4_L("AUTO (GAME)", "АВТО (ГРА)")
+				end
+				codes[#codes + 1] = code
+				names[#names + 1] = Sr4_make_label(name, "")
+			end
+		end
+	end
+	if #codes == 0 then
+		codes = { "auto", "uk" }
+		names = { Sr4_make_label(Sr4_L("AUTO (GAME)", "АВТО (ГРА)"), ""), Sr4_make_label("УКРАЇНСЬКА", "") }
+	end
+	return codes, names
+end
+
+local function Sr4_fix_cfg_is_on(key)
+	local v = nil
+	if sr4fix_cfg_get ~= nil then
+		v = sr4fix_cfg_get(key)
+	end
+	return v == "1" or v == "ON" or v == "on" or v == "true" or v == true
+end
+
+local function Sr4_fix_make_toggle(id, key, label, options, values, current, tip)
+	return {
+		type = TYPE_TOGGLE,
+		label = label,
+		options = options,
+		option_values = values,
+		current_value = current,
+		tool_tip_text = tip,
+		id = id,
+		sr4_key = key,
+	}
+end
+
+local function Sr4_fix_build_data()
+	local idx_lang = 1
+	local lang_codes, lang_names = Sr4_fix_lang_entries()
+	local cur_lang = "auto"
+	if sr4fix_cfg_get ~= nil then
+		local v = sr4fix_cfg_get("language")
+		if v ~= nil then cur_lang = tostring(v) end
+	end
+	for i = 1, #lang_codes do
+		if lang_codes[i] == cur_lang then
+			idx_lang = i
+		end
+	end
+	local onoff = { Sr4_trl("OFF", "ВИМК."), Sr4_trl("ON", "УВІМК.") }
+	Data = {}
+	Data[#Data + 1] = Sr4_fix_make_toggle(SR4_FIX_ID_LANGUAGE, "language",
+		Sr4_trl("LANGUAGE", "МОВА"), lang_names, lang_codes, idx_lang,
+		Sr4_trl("Language: official ones load next launch; Ukrainian is live.",
+			"Мова: офіційні — наступний запуск; українська — одразу."))
+	Data[#Data + 1] = Sr4_fix_make_toggle(SR4_FIX_ID_SUBTITLES, "subtitles_en",
+		Sr4_trl("DEFAULT SUBTITLES", "СУБТИТРИ ЗА ЗАМОВЧУВАННЯМ"),
+		onoff, { "0", "1" }, Sr4_fix_cfg_is_on("subtitles_en") and 2 or 1,
+		Sr4_trl("Default subtitles: English in cutscenes, any language.",
+			"Англійські субтитри в роликах за будь-якої мови."))
+	Data[#Data + 1] = Sr4_fix_make_toggle(SR4_FIX_ID_SKIPBOOT, "skip_boot",
+		Sr4_trl("SKIP STARTUP LOADING", "ПРОПУСТИТИ СТАРТОВЕ ЗАВАНТАЖЕННЯ"),
+		onoff, { "0", "1" }, Sr4_fix_cfg_is_on("skip_boot") and 2 or 1,
+		Sr4_trl("Skip startup loading: no logos; menu sooner. Next launch.",
+			"Пропуск логотипів; меню швидше. Наступний запуск."))
+end
+
+local function Sr4_fix_set_tooltip_index(idx)
+	local row = Data[idx]
+	if row ~= nil and row.tool_tip_text ~= nil then
+		pause_options_difficulty_set_tool_tip(row.tool_tip_text)
+	end
+end
+
+local function Sr4_fix_rebind_mouse()
+	if Mouse_input_tracker ~= nil and game_get_platform() == "PC" then
+		Mouse_input_tracker:remove_all()
+		List:add_mouse_inputs("pause_options_difficulty", Mouse_input_tracker)
+		Menu_hint_bar:add_mouse_inputs("pause_options_difficulty", Mouse_input_tracker)
+		Mouse_input_tracker:subscribe(true)
+	end
+end
+
+function Sr4_fix_redraw(keep_sel)
+	Sr4_fix_build_data()
+	if keep_sel == nil or Data[keep_sel] == nil then
+		keep_sel = 1
+	end
+	if Header_obj ~= nil then
+		Header_obj:set_text(Sr4_trl("SR4 FIX", "SR4 FIX"), Screen_width)
+	end
+	List:draw_items(Data, keep_sel, Screen_width)
+	Sr4_fix_set_tooltip_index(keep_sel)
+	Sr4_fix_rebind_mouse()
+end
+
+function Sr4_fix_screen_enter()
+	Data = {}
+	Sr4_fix_build_data()
+	pause_options_difficulty_set_tool_tip(Data[1].tool_tip_text)
+	local anim_h = vint_object_find("animate_in", 0, Difficulty_doc_handle)
+	lua_play_anim(anim_h, 0, Difficulty_doc_handle)
+	Header_obj:set_text(Sr4_trl("SR4 FIX", "SR4 FIX"), Screen_width)
+
+	Input_tracker = Vdo_input_tracker:new()
+	Input_tracker:add_input("select", "options_difficulty_button_a", 50)
+	Input_tracker:add_input("back", "options_difficulty_button_b", 50)
+	if In_pause_menu then
+		Input_tracker:add_input("pause", "options_difficulty_button_start", 50)
+	end
+	Input_tracker:add_input("alt_select", "options_difficulty_button_x", 50)
+	Input_tracker:add_input("nav_up", "options_difficulty_nav_up", 50)
+	Input_tracker:add_input("nav_down", "options_difficulty_nav_down", 50)
+	Input_tracker:add_input("nav_left", "options_difficulty_nav_left", 50)
+	Input_tracker:add_input("nav_right", "options_difficulty_nav_right", 50)
+	Input_tracker:subscribe(false)
+
+	local hint_data = {
+		{CTRL_MENU_BUTTON_B, "MENU_BACK"},
+	}
+	if game_get_platform() == "PC" then
+		hint_data[2] = {CTRL_BUTTON_X, "MENU_RESTORE_DEFAULTS"}
+	end
+	Menu_hint_bar:set_hints(hint_data)
+
+	List:draw_items(Data, 1, Screen_width)
+	menu_common_set_list_style(List, Header_obj, Screen_width)
+	menu_common_set_screen_data(List, Header_obj, Input_tracker, Screen_back_out_anim, Screen_slide_out_anim)
+
+	if game_get_platform() == "PC" then
+		Menu_hint_bar:set_highlight(0)
+		Mouse_input_tracker = Vdo_input_tracker:new()
+		List:add_mouse_inputs("pause_options_difficulty", Mouse_input_tracker)
+		Menu_hint_bar:add_mouse_inputs("pause_options_difficulty", Mouse_input_tracker)
+		Mouse_input_tracker:subscribe(true)
+	end
+end
+
+function Sr4_fix_screen_leave()
+	List:button_b()
+	Input_tracker:subscribe(false)
+	if Mouse_input_tracker ~= nil then
+		Mouse_input_tracker:subscribe(false)
+	end
+	List:enable_toggle_input(false)
+	local anim_h = vint_object_find("animate_out", 0, Difficulty_doc_handle)
+	lua_play_anim(anim_h, 0, Difficulty_doc_handle)
+	menu_common_stack_remove()
+	menu_common_transition_pop(1)
+end
+
+function Sr4_fix_apply_option()
+	local idx = List:get_selection()
+	local row = Data[idx]
+	if row == nil or row.sr4_key == nil then
+		return
+	end
+	local item = nil
+	if List ~= nil and List.get_data_from_id ~= nil and row.id ~= nil then
+		item = List:get_data_from_id(row.id)
+	end
+	if item == nil then
+		item = row
+	end
+	local value = nil
+	if item.option_values ~= nil and item.current_value ~= nil then
+		value = item.option_values[item.current_value]
+	end
+	if value == nil then
+		return
+	end
+	local ok = false
+	if sr4fix_cfg_set ~= nil then
+		ok = sr4fix_cfg_set(row.sr4_key, tostring(value)) == true
+	end
+	if not ok then
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.",
+			"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."))
+	end
+	Sr4_fix_redraw(idx)
+end
+
+function Sr4_fix_revert(result, action)
+	if result ~= 0 then
+		return
+	end
+	local defaults = {
+		{ "language", "auto" },
+		{ "subtitles_en", "0" },
+		{ "skip_boot", "0" },
+	}
+	local ok = true
+	if sr4fix_cfg_set ~= nil then
+		for i = 1, #defaults do
+			if sr4fix_cfg_set(defaults[i][1], defaults[i][2]) ~= true then
+				ok = false
+			end
+		end
+	else
+		ok = false
+	end
+	if not ok then
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Could not save the SR4 Fix defaults to sr4fix.ini. Check that the game folder is writable.",
+			"Не вдалося зберегти типові налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."))
+	end
+	local keep = List:get_selection()
+	Sr4_fix_redraw(keep)
+end
+-- END SR4 Fix options submenu
+'''
 
 
 def load_originals(originals_dir: Path) -> dict[str, str]:
@@ -1700,8 +3486,10 @@ def patch_all(originals: dict[str, str]) -> dict[str, str]:
     s = originals["main_menu_common.lua"]
     out["main_menu_common.lua"] = s
 
-    # ---- pause_menu_common.lua: append helper block for pause-only path ----
+    # ---- pause_menu_common.lua: append helper block + suppress auto-invite ----
     s = originals["pause_menu_common.lua"]
+    s = _replace_function(s, "pause_menu_common_open_invite", PAUSE_MENU_OPEN_INVITE_NEW,
+                           "pause_menu_common open_invite")
     out["pause_menu_common.lua"] = s
 
     # ---- main_menu_coop_top.lua ----
@@ -1721,8 +3509,17 @@ def patch_all(originals: dict[str, str]) -> dict[str, str]:
     s = originals["pause_invite_friends.lua"]
     for i, (old, new) in enumerate(INVITE_PATCHES, 1):
         s = _replace_once(s, old, new, f"pause_invite_friends patch {i}")
+    s = _replace_local_function(s, "build_hint_bar", INVITE_HINT_BAR_NEW, "pause_invite_friends build_hint_bar")
+    s = _replace_function(s, "pause_invite_friends_init", INVITE_INIT_NEW, "pause_invite_friends init")
+    s = _replace_function(s, "pause_invite_friends_get_list", INVITE_GET_LIST_NEW, "pause_invite_friends get_list")
+    s = _replace_function(s, "pause_invite_friends_do_responder", INVITE_DO_RESPONDER_NEW, "pause_invite_friends do_responder")
     s = _replace_function(s, "pause_invite_friends_button_a", INVITE_BUTTON_A_NEW, "pause_invite_friends button_a")
     s = _replace_function(s, "pause_invite_refresh_syslink", INVITE_REFRESH_NEW, "pause_invite_refresh_syslink")
+    s = _replace_function(s, "pause_invite_friends_exited", INVITE_EXITED_NEW, "pause_invite_friends exited")
+    s = _replace_function(s, "pause_invite_friends_mouse_click", INVITE_MOUSE_CLICK_NEW, "pause_invite_friends mouse_click")
+    s = _replace_function(s, "pause_invite_friends_button_b", INVITE_BUTTON_B_NEW, "pause_invite_friends button_b")
+    if "function pause_invite_friends_search_poll(" not in s:
+        s = s.rstrip("\n") + "\n\n" + INVITE_SEARCH_POLL_NEW + "\n\n" + INVITE_FILTER_FUNCS + "\n"
     out["pause_invite_friends.lua"] = s
 
     # ---- pause_co_op_menu.lua: split Steam/Epic invites + in-game sr4fix.ini settings ----
@@ -1730,10 +3527,25 @@ def patch_all(originals: dict[str, str]) -> dict[str, str]:
     s = _replace_once(s, PAUSE_COOP_ID_PATCH[0], PAUSE_COOP_ID_PATCH[1], "pause_co_op_menu IDs")
     s = _replace_once(s, PAUSE_COOP_HELPERS_PATCH[0], PAUSE_COOP_HELPERS_PATCH[1], "pause_co_op_menu helpers")
     s = _replace_function(s, "pause_co_op_build_data", PAUSE_COOP_BUILD_DATA_NEW, "pause_co_op_build_data")
+    s = _replace_function(s, "pause_co_op_menu_init", PAUSE_COOP_INIT_NEW, "pause_co_op_menu_init")
+    s = _replace_function(s, "pause_co_op_menu_cleanup", PAUSE_COOP_CLEANUP_NEW, "pause_co_op_menu_cleanup")
+    s = _replace_function(s, "pause_co_op_menu_nav_up", PAUSE_COOP_NAV_UP_NEW, "pause_co_op_menu_nav_up")
+    s = _replace_function(s, "pause_co_op_menu_nav_down", PAUSE_COOP_NAV_DOWN_NEW, "pause_co_op_menu_nav_down")
     s = _replace_function(s, "pause_co_op_menu_nav_left", PAUSE_COOP_NAV_LEFT_NEW, "pause_co_op_menu_nav_left")
     s = _replace_function(s, "pause_co_op_menu_nav_right", PAUSE_COOP_NAV_RIGHT_NEW, "pause_co_op_menu_nav_right")
     s = _replace_function(s, "pause_co_op_menu_button_a", PAUSE_COOP_BUTTON_A_NEW, "pause_co_op_menu_button_a")
+    s = _replace_function(s, "pause_co_op_kick_complete", PAUSE_COOP_KICK_COMPLETE_NEW, "pause_co_op_kick_complete")
     s = _replace_function(s, "update_option", PAUSE_COOP_UPDATE_OPTION_NEW, "update_option")
+    s = _replace_function(s, "pause_co_op_menu_mouse_click", PAUSE_COOP_MOUSE_CLICK_NEW, "pause_co_op_menu_mouse_click")
+    s = _replace_function(s, "pause_co_op_menu_mouse_move", PAUSE_COOP_MOUSE_MOVE_NEW, "pause_co_op_menu_mouse_move")
+    s = _replace_function(s, "pause_co_op_monitor_co_op_active", PAUSE_COOP_MONITOR_NEW, "pause_co_op_monitor_co_op_active")
+    # SR4 Fix: gained_focus runs when an invite screen pops back to this
+    # screen (new global function; engine invokes <screen>_gained_focus).
+    if "function pause_co_op_menu_gained_focus(" not in s:
+        s = s.rstrip("\n") + "\n\n" + PAUSE_COOP_GAINED_FOCUS_NEW + "\n"
+    # X (restore defaults) confirmation handler (new global functions).
+    if "function pause_co_op_menu_button_x(" not in s:
+        s = s.rstrip("\n") + "\n\n" + PAUSE_COOP_BUTTON_X_NEW + "\n"
     out["pause_co_op_menu.lua"] = s
 
     # ---- pause_options_display_cal.lua ----
@@ -1742,14 +3554,44 @@ def patch_all(originals: dict[str, str]) -> dict[str, str]:
         s = _replace_once(s, old, new, f"pause_options_display_cal patch {i}")
     out["pause_options_display_cal.lua"] = s
 
+    # ---- pause_options_menu.lua: add SR4 FIX entry to regular Options ----
+    s = originals["pause_options_menu.lua"]
+    s = _replace_once(s, OPTIONS_MENU_ID_PATCH[0], OPTIONS_MENU_ID_PATCH[1], "pause_options_menu ID")
+    s = _replace_once(s, OPTIONS_MENU_ROW_PATCH[0], OPTIONS_MENU_ROW_PATCH[1], "pause_options_menu row")
+    s = _replace_once(s, OPTIONS_MENU_DIFFICULTY_PATCH[0], OPTIONS_MENU_DIFFICULTY_PATCH[1],
+                      "pause_options_menu button_a")
+    out["pause_options_menu.lua"] = s
+
+    # ---- pause_options_difficulty.lua: SR4 FIX submenu branch ----
+    s = originals["pause_options_difficulty.lua"]
+    for i, (old, new) in enumerate((
+        OPTIONS_DIFF_INIT_PATCH,
+        OPTIONS_DIFF_UPDATE_PATCH,
+        OPTIONS_DIFF_BACK_PATCH,
+        OPTIONS_DIFF_REVERT_PATCH,
+        OPTIONS_DIFF_POPULATE_PATCH,
+    ), 1):
+        s = _replace_once(s, old, new, f"pause_options_difficulty patch {i}")
+    s = s.rstrip("\n") + "\n\n" + OPTIONS_DIFF_FIX_BLOCK + "\n"
+    out["pause_options_difficulty.lua"] = s
+
     # ---- game_lobby.lua ----
     s = originals["game_lobby.lua"]
     for i, (old, new) in enumerate(GAME_LOBBY_PATCHES, 1):
         s = _replace_once(s, old, new, f"game_lobby patch {i}")
+    s = _replace_local_function(s, "build_hint_bar", GAME_LOBBY_HINT_BAR_NEW, "game_lobby build_hint_bar")
+    s = _replace_function(s, "game_lobby_cleanup", GAME_LOBBY_CLEANUP_NEW, "game_lobby cleanup")
+    s = _replace_function(s, "game_lobby_show_main", GAME_LOBBY_SHOW_MAIN_NEW, "game_lobby show_main")
+    s = _replace_function(s, "game_lobby_retrieve_invite", GAME_LOBBY_RETRIEVE_INVITE_NEW, "game_lobby retrieve_invite")
     s = _replace_function(s, "game_lobby_show_invite", GAME_LOBBY_SHOW_INVITE_NEW, "game_lobby show_invite")
     s = _replace_function(s, "game_lobby_invite_populate", GAME_LOBBY_POPULATE_NEW, "game_lobby invite_populate")
     s = _replace_function(s, "game_lobby_invite_friend", GAME_LOBBY_INVITE_FRIEND_NEW, "game_lobby invite_friend")
     s = _replace_function(s, "game_lobby_button_a", GAME_LOBBY_BUTTON_A_NEW, "game_lobby button_a")
+    s = _replace_function(s, "game_lobby_button_x", GAME_LOBBY_BUTTON_X_NEW, "game_lobby button_x")
+    s = _replace_function(s, "game_lobby_mouse_click", GAME_LOBBY_MOUSE_CLICK_NEW, "game_lobby mouse_click")
+    # SR4 Fix: F1/F2/F3 friend-list filter handlers + search revision poll.
+    if "function game_lobby_filter_apply(" not in s:
+        s = s.rstrip("\n") + "\n\n" + GAME_LOBBY_FILTER_FUNCS + "\n\n" + GAME_LOBBY_SEARCH_POLL_NEW + "\n"
     out["game_lobby.lua"] = s
 
     # Every patched script carries the helper block so that each entry-point

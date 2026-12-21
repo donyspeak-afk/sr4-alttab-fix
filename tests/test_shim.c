@@ -404,7 +404,8 @@ int main(void) {
         rec_reset();
         memset(upopts, 0, sizeof(upopts));
         put32(upopts, 0, 1);
-        put64(upopts, 8, (uint64_t)(uintptr_t)"LocalEpicSession");
+        /* UpdateSession options (SDK 1.x): Api@0, SessionModificationHandle@8 */
+        put64(upopts, 8, 0);
         put64(upopts, 0x10, 0);
         CHECK(sh_EOS_Sessions_UpdateSession(0, (sr4_u64)(uintptr_t)upopts, 0xABCD, (sr4_u64)(uintptr_t)rec_cb, 0,0,0,0) == 0, "UpdateSession bad mod accepted (async)");
         CHECK(g_ev_n == 0, "UpdateSession completion queued, not inline");

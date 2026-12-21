@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that a sr_hv.exe matches the build supported by SR4 Alt+Tab + Online Fix 1.1.2.
+"""Verify that a sr_hv.exe matches the build supported by SR4 Alt+Tab + Online Fix 1.2.0.
 
 Checks:
   - file SHA-256 and size (the loader's build lock)
@@ -25,7 +25,7 @@ import re
 import struct
 import sys
 
-LOADER_VERSION = "1.1.2"
+LOADER_VERSION = "1.2.0"
 EXPECTED_SHA256 = "3528a583c78fc6586ef121c15d7a0136b80c1a8c18f7003b68abaa0f1e3df20b"
 EXPECTED_SIZE = 28780032
 EXPECTED_TIMESTAMP = 0x642AD908          # 2023-04-03T13:47:52Z
@@ -83,6 +83,17 @@ EXTRA_PATCHES = {
          "00 00 00 8b d5 49 8b cf c7 47 08 80 00 00 00 89", 14, "00", "40", 0xC09682),
         ("cf_read_pool_force_pool",
          "00 33 ed 41 f6 40 0c 01 0f 84 0f 03 00 00 48 8b", 8, "0f 84 0f 03 00 00", "90 90 90 90 90 90", 0xC09917),
+    ],
+    # Startup-only group ([ui] skip_boot=1), mirrors src/sr4_boot_skip.c.
+    "boot_skip": [
+        ("logo_skip_videos",
+         "48 83 ec 28 80 3d 41 5b ac 05 01 75 0f c7 05 dd 91 da 05 03 00 00 00", 11, "75 0f", "90 90", 0x4B6E1B),
+        ("boot_overlay_timer1_1ms",
+         "e8 26 a1 ed ff ba e8 03 00 00 48 8d 4d 6f e8 18 f9 8a 00", 6, "e8 03 00 00", "01 00 00 00", 0x3648BB),
+        ("boot_overlay_timer2_1ms",
+         "ba c4 09 00 00 48 8d 4d 6f e8 05 f8 8a 00", 1, "c4 09 00 00", "01 00 00 00", 0x3649CE),
+        ("boot_overlay_timer3_1ms",
+         "ba e8 03 00 00 48 8d 4d 6f e8 5f f7 8a 00 bf", 1, "e8 03 00 00", "01 00 00 00", 0x364A74),
     ],
 }
 
@@ -265,6 +276,38 @@ def main():
             overlaps += 1
     if overlaps == 0:
         print("PASS: no patch byte range overlaps another patch (%d ranges) or the EOS IAT" % len(ranges))
+
+    # Runtime hook targets verified in memory by the loader (src/sr4_loc.c,
+    # src/sr4_unicode.cpp): loc_get prologue, subtitles flag setter, glyph code
+    # decoder and the engine language index global pre-seeded before init.
+    def raw_at_rva(rva, n):
+        for name, vaddr, vsize, rptr, rsize in pe.secs:
+            if vaddr <= rva < vaddr + max(vsize, rsize):
+                o = rptr + (rva - vaddr)
+                return data[o:o + n]
+        return None
+
+    hook_checks = [
+        ("loc_get prologue", 0x4B5570, "40 57 48 83 ec 20"),
+        ("subtitles flag setter", 0x3D1E60, "88 0d de 18 40 01 c3"),
+        ("glyph->unicode helper", 0x4B69E0, "66 83 f9 7f 72 2a"),
+    ]
+    for name, rva, hexpat in hook_checks:
+        want = hx(hexpat)
+        got = raw_at_rva(rva, len(want))
+        if got == want:
+            print("PASS: hook target '%s': RVA 0x%X %s" % (name, rva, want.hex()))
+        else:
+            print("FAIL: hook target '%s': RVA 0x%X expected %s, found %s" %
+                  (name, rva, want.hex(), got.hex() if got else "None"))
+            ok = False
+    lang = raw_at_rva(0x1826368, 4)
+    if lang == b"\xff\xff\xff\xff":
+        print("PASS: engine language index global (RVA 0x1826368) initial value -1 (auto-detect; pre-seed valid)")
+    else:
+        print("FAIL: engine language index global (RVA 0x1826368) initial value %s (expected ffffffff)" %
+              (lang.hex() if lang else "None"))
+        ok = False
 
     print("")
     if ok:

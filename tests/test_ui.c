@@ -16,8 +16,8 @@
 #include "sr4_online.h"
 #include "sr4_log.h"
 
-/* sr4_online.c is not linked here; sr4_ui.c reads the final backend. */
-volatile LONG g_sr4_backend = SR4_BACKEND_NONE;
+/* g_sr4_backend is defined by sr4_online.c (linked here so sr4_ui.c's
+ * sr4fix_eos_available / steam_available bridges resolve). */
 
 static int g_ok = 0, g_fail = 0;
 
@@ -564,6 +564,106 @@ static void test_unicode_overlay_helpers(void) {
     CHECK(sr4_unicode_test_prepare_text(ascii, 5, out, 0) == 0);
 }
 
+static void test_unicode_search(void) {
+    /* Case-insensitive Unicode substring matching used by the inline friend
+     * list search (ASCII, Cyrillic, Greek, CJK, UTF-16 surrogate pairs). */
+    static const unsigned short n_ascii[] = { 'A', 'l', 'i', 'c', 'e' };
+    static const unsigned short q_lic[] = { 'L', 'I', 'C' };
+    static const unsigned short q_bob[] = { 'b', 'o', 'b' };
+    static const unsigned short n_olex[] = { 0x041E, 0x043B, 0x0435, 0x043A, 0x0441, 0x0456, 0x0439 };
+    static const unsigned short q_olek_up[] = { 0x041E, 0x041B, 0x0415, 0x041A };
+    static const unsigned short q_olek_lo[] = { 0x043E, 0x043B, 0x0435, 0x043A };
+    static const unsigned short q_petro[] = { 0x043F, 0x0435, 0x0442, 0x0440, 0x043E };
+    static const unsigned short n_ivan[] = { 0x0406, 0x0432, 0x0430, 0x043D };
+    static const unsigned short q_ivan_lo[] = { 0x0456, 0x0432, 0x0430, 0x043D };
+    static const unsigned short n_cjk[] = { 0x9648, 0x6587, 0x660E };
+    static const unsigned short q_cjk[] = { 0x6587, 0x660E };
+    static const unsigned short q_chen[] = { 0x9648 };
+    static const unsigned short q_li[] = { 0x674E };
+    static const unsigned short n_hiero[] = { 0xD80C, 0xDC00, 'A' };
+    static const unsigned short q_hiero[] = { 0xD80C, 0xDC00 };
+    static const unsigned short q_hiero_bad[] = { 0xD80C, 0xDC01 };
+    static const unsigned short n_greek[] = { 0x03A9, 0x03BC, 0x03AD, 0x03B3, 0x03B1 };
+    static const unsigned short q_greek_lo[] = { 0x03C9, 0x03BC, 0x03AD, 0x03B3, 0x03B1 };
+    static const unsigned short n_xabcx[] = { 'x', 'a', 'b', 'c', 'x' };
+    static const unsigned short q_abc[] = { 'a', 'b', 'c' };
+    static const unsigned short q_abcd[] = { 'a', 'b', 'c', 'd' };
+    unsigned short out[64], qbig[64], qback[8];
+    char u8[128];
+    int i, r0, n;
+
+    CHECK(sr4_unicode_test_search_match(n_ascii, 5, q_lic, 3) == 1);
+    CHECK(sr4_unicode_test_search_match(n_ascii, 5, q_bob, 3) == 0);
+    CHECK(sr4_unicode_test_search_match(n_ascii, 5, NULL, 0) == 1);
+    CHECK(sr4_unicode_test_search_match(n_ascii, 5, q_lic, 0) == 1);
+    CHECK(sr4_unicode_test_search_match(n_ascii, 0, q_lic, 3) == 0);
+    CHECK(sr4_unicode_test_search_match(NULL, 5, q_lic, 3) == 0);
+    CHECK(sr4_unicode_test_search_match(n_xabcx, 5, q_abc, 3) == 1);
+    CHECK(sr4_unicode_test_search_match(n_ascii, 5, q_abcd, 4) == 0);
+
+    CHECK(sr4_unicode_test_search_match(n_olex, 7, q_olek_lo, 4) == 1);
+    CHECK(sr4_unicode_test_search_match(n_olex, 7, q_olek_up, 4) == 1);
+    CHECK(sr4_unicode_test_search_match(n_olex, 7, q_petro, 5) == 0);
+    CHECK(sr4_unicode_test_search_match(n_ivan, 4, q_ivan_lo, 4) == 1);
+
+    CHECK(sr4_unicode_test_search_match(n_cjk, 3, q_cjk, 2) == 1);
+    CHECK(sr4_unicode_test_search_match(n_cjk, 3, q_chen, 1) == 1);
+    CHECK(sr4_unicode_test_search_match(n_cjk, 3, q_li, 1) == 0);
+
+    CHECK(sr4_unicode_test_search_match(n_hiero, 3, q_hiero, 2) == 1);
+    CHECK(sr4_unicode_test_search_match(n_hiero, 3, q_hiero_bad, 2) == 0);
+
+    CHECK(sr4_unicode_test_search_match(n_greek, 5, q_greek_lo, 5) == 1);
+
+    /* Live query state + UTF-8 bridge helpers. */
+    sr4_unicode_search_end();
+    r0 = sr4_unicode_search_revision();
+    sr4_unicode_search_begin(223.0f, 107.0f, 826.0f, "Search friends...");
+    CHECK(sr4_unicode_search_has_query() == 0);
+    CHECK(sr4_unicode_search_query_utf8(u8, (int)sizeof(u8)) == 0 && u8[0] == 0);
+    CHECK(sr4_unicode_search_match_utf8("Alice") == 1);
+
+    sr4_unicode_test_search_set(q_olek_lo, 4);
+    CHECK(sr4_unicode_search_has_query() == 1);
+    CHECK(sr4_unicode_search_revision() > r0);
+    memset(out, 0, sizeof(out));
+    n = sr4_unicode_test_search_query(out, 64);
+    CHECK(n == 4 && memcmp(out, q_olek_lo, 8) == 0 && out[4] == 0);
+    CHECK(sr4_unicode_search_query_utf8(u8, (int)sizeof(u8)) == 8);
+    CHECK(memcmp(u8, "\xD0\xBE\xD0\xBB\xD0\xB5\xD0\xBA", 8) == 0 && u8[8] == 0);
+    CHECK(sr4_unicode_search_match_utf8("Олексій") == 1);
+    CHECK(sr4_unicode_search_match_utf8("Петро") == 0);
+
+    /* Max length clamp (48 UTF-16 units) and small output buffer NUL. */
+    for (i = 0; i < 60; i++) qbig[i] = (unsigned short)('A' + (i % 26));
+    r0 = sr4_unicode_search_revision();
+    sr4_unicode_test_search_set(qbig, 60);
+    CHECK(sr4_unicode_search_revision() > r0);
+    memset(out, 0, sizeof(out));
+    n = sr4_unicode_test_search_query(out, 64);
+    CHECK(n == 48 && memcmp(out, qbig, 96) == 0);
+    CHECK(sr4_unicode_search_query_utf8(u8, 8) == 0 && u8[0] == 0);
+
+    /* Begin clears a pending query and bumps the revision. */
+    r0 = sr4_unicode_search_revision();
+    sr4_unicode_search_begin(223.0f, 107.0f, 826.0f, "Search friends...");
+    CHECK(sr4_unicode_search_has_query() == 0);
+    CHECK(sr4_unicode_search_revision() > r0);
+
+    /* End clears the query and hides the box; empty end is a no-op. */
+    r0 = sr4_unicode_search_revision();
+    sr4_unicode_search_end();
+    CHECK(sr4_unicode_search_has_query() == 0);
+    CHECK(sr4_unicode_search_revision() == r0);
+    sr4_unicode_test_search_set(q_abc, 3);
+    CHECK(sr4_unicode_search_has_query() == 1);
+    r0 = sr4_unicode_search_revision();
+    sr4_unicode_search_end();
+    CHECK(sr4_unicode_search_has_query() == 0);
+    CHECK(sr4_unicode_search_revision() > r0);
+    (void)qback;
+}
+
 static void test_install_safe(void) {
     /* The test executable is not sr_hv.exe: install must fail cleanly. */
     g_sr4_backend = SR4_BACKEND_STEAM;
@@ -594,6 +694,7 @@ int main(void) {
     test_label();
     test_label_coverage();
     test_unicode_overlay_helpers();
+    test_unicode_search();
     test_install_safe();
 
     printf("== test_ui: %d ok, %d failed ==\n", g_ok, g_fail);

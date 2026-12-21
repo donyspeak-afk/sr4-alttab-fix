@@ -18,6 +18,9 @@
 #include "../src/sr4_config.h"
 #include "../src/sr4_online.h"
 #include "../src/sr4_iat.h"
+#include "../src/sr4_loc.h"
+#include "../src/sr4_loc_data.h"
+#include "../src/sr4_sub_data.h"
 
 static DWORD (WINAPI *g_orig_pid)(void) = NULL;
 static int g_wrap_calls = 0;
@@ -68,6 +71,33 @@ static int read_ini(char *buf, int cap) {
     CloseHandle(h);
     buf[got] = 0;
     return 1;
+}
+
+static int touch_near_exe(const wchar_t *name) {
+    wchar_t exe[MAX_PATH];
+    wchar_t path[MAX_PATH + 64];
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return 0;
+    while (n > 0 && exe[n - 1] != L'\\' && exe[n - 1] != L'/') n--;
+    exe[n] = 0;
+    wsprintfW(path, L"%s%s", exe, name);
+    {
+        HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) return 0;
+        CloseHandle(h);
+    }
+    return 1;
+}
+
+static void remove_near_exe(const wchar_t *name) {
+    wchar_t exe[MAX_PATH];
+    wchar_t path[MAX_PATH + 64];
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return;
+    while (n > 0 && exe[n - 1] != L'\\' && exe[n - 1] != L'/') n--;
+    exe[n] = 0;
+    wsprintfW(path, L"%s%s", exe, name);
+    DeleteFileW(path);
 }
 
 int main(void) {
@@ -152,12 +182,19 @@ int main(void) {
     CHECK(g_sr4_cfg.online_mode == SR4_ONLINE_STEAM, "mode=steam-native alias");
 
     /* ---- 3. online selection ---- */
-    /* config currently forces steam */
+    remove_near_exe(L"steam_api64.dll");
+    remove_near_exe(L"EOSSDK-Win64-Shipping.dll");
+    /* config currently forces steam (even without steam_api64.dll present) */
     g_sr4_backend = SR4_BACKEND_NONE;
     CHECK(sr4_online_select_backend() == SR4_BACKEND_STEAM, "config steam overrides everything");
     CHECK(strcmp(sr4_online_backend_name(SR4_BACKEND_STEAM), "steam-shim") == 0, "backend name");
+    CHECK(sr4_online_has_steam_api() == 0, "no steam_api64.dll next to test exe");
+    CHECK(sr4_online_eos_available() == 0, "eos unavailable in steam shim without EOSSDK dll");
+    CHECK(touch_near_exe(L"EOSSDK-Win64-Shipping.dll") == 1, "create dummy EOSSDK dll");
+    CHECK(sr4_online_eos_available() == 1, "eos offered when EOSSDK dll ships next to exe");
+    remove_near_exe(L"EOSSDK-Win64-Shipping.dll");
 
-    /* auto with no markers -> steam */
+    /* auto without steam_api64.dll falls back to real EOS/Epic paths */
     write_ini("");
     sr4_config_load();
     g_sr4_backend = SR4_BACKEND_NONE;
@@ -166,8 +203,19 @@ int main(void) {
     SetEnvironmentVariableA("SteamAppId", NULL);
     SetEnvironmentVariableA("SteamClientDll", NULL);
     SetEnvironmentVariableA("SteamClientDll64", NULL);
-    CHECK(sr4_online_select_backend() == SR4_BACKEND_STEAM, "auto no markers -> steam");
+    CHECK(sr4_online_select_backend() == SR4_BACKEND_PASSTHROUGH, "auto no steam_api64.dll -> EOS passthrough");
+    CHECK(sr4_online_eos_available() == 1, "passthrough backend reports EOS available");
+    g_sr4_backend = SR4_BACKEND_NONE;
+    SetEnvironmentVariableA("SteamClientLaunch", "1");
+    CHECK(sr4_online_select_backend() == SR4_BACKEND_PASSTHROUGH, "auto Steam env without steam_api64.dll -> EOS");
+    SetEnvironmentVariableA("SteamClientLaunch", NULL);
+
+    /* with steam_api64.dll next to the exe, auto defaults to the Steam shim */
+    CHECK(touch_near_exe(L"steam_api64.dll") == 1, "create dummy steam_api64.dll");
+    g_sr4_backend = SR4_BACKEND_NONE;
+    CHECK(sr4_online_select_backend() == SR4_BACKEND_STEAM, "auto no markers + steam_api64.dll -> steam");
     CHECK(sr4_online_select_backend() == SR4_BACKEND_STEAM, "idempotent");
+    CHECK(sr4_online_steam_live() == 0, "steam not live until the DLL is loaded");
 
     /* auto with Steam env -> steam */
     g_sr4_backend = SR4_BACKEND_NONE;
@@ -180,6 +228,137 @@ int main(void) {
     SetEnvironmentVariableA("SteamGameId", "206420");
     CHECK(sr4_online_select_backend() == SR4_BACKEND_STEAM, "auto SteamGameId=206420 -> steam");
     SetEnvironmentVariableA("SteamGameId", NULL);
+    remove_near_exe(L"steam_api64.dll");
+
+    /* ---- 4. Ukrainian localization tables + live [ui] language ---- */
+    {
+        int i;
+        int sorted = 1;
+        int all_text = 1;
+        unsigned int prev = 0;
+        for (i = 0; i < g_sr4_loc_hash_count; i++) {
+            if (i > 0 && g_sr4_loc_hash[i].hash <= prev) sorted = 0;
+            if (g_sr4_loc_hash[i].text == NULL || g_sr4_loc_hash[i].text[0] == 0) all_text = 0;
+            prev = g_sr4_loc_hash[i].hash;
+        }
+        CHECK(g_sr4_loc_hash_count == 295, "295 Ukrainian tag translations generated");
+        CHECK(g_sr4_loc_text_count > 20, "raw UI translation table generated");
+        CHECK(sorted, "tag hashes strictly ascending (binary search precondition)");
+        CHECK(all_text, "every tag translation non-empty");
+        for (i = 0; i < g_sr4_loc_text_count; i++) {
+            CHECK(g_sr4_loc_text[i].en != NULL && g_sr4_loc_text[i].en[0] != 0 &&
+                  g_sr4_loc_text[i].uk != NULL && g_sr4_loc_text[i].uk[0] != 0,
+                  "raw UI translation entry non-empty");
+        }
+        {
+            /* CrcVolition("menu_back") = 0x2b5d5d2c? verify through the table itself:
+             * lookup via a freshly computed CRC must find the Ukrainian string. */
+            unsigned int crc = 0;
+            const char *tag = "MENU_BACK";
+            const char *p;
+            const wchar_t *uk;
+            for (p = tag; *p; p++) {
+                unsigned char ch = (unsigned char)*p;
+                int b;
+                if (ch >= 'A' && ch <= 'Z') ch = (unsigned char)(ch - 'A' + 'a');
+                crc ^= ch;
+                for (b = 0; b < 8; b++) crc = (crc >> 1) ^ ((crc & 1) ? 0xEDB88320u : 0u);
+            }
+            uk = sr4_loc_lookup_uk(crc);
+            CHECK(uk != NULL && uk[0] == 0x041D && uk[1] == 0x0410 && uk[2] == 0x0417,
+                  "sr4_loc_lookup_uk(CRC) returns Ukrainian MENU_BACK (НАЗАД)");
+        }
+        CHECK(sr4_loc_lookup_uk(0xDEADBEEFu) == NULL, "unknown tag hash -> NULL");
+        CHECK(strcmp(sr4_loc_lookup_uk_text("AUTO"), "\xD0\x90\xD0\x92\xD0\xA2\xD0\x9E") == 0,
+              "raw text lookup AUTO -> АВТО (UTF-8)");
+        CHECK(sr4_loc_lookup_uk_text("no such string") == NULL, "unknown raw text -> NULL");
+        CHECK(sr4_loc_lookup_uk_text(NULL) == NULL, "NULL raw text -> NULL");
+
+        g_sr4_cfg.ui_language = SR4_LANG_AUTO;
+        CHECK(sr4_config_set("language", "uk") == 1 && g_sr4_cfg.ui_language == SR4_LANG_UK,
+              "cfg live-set language=uk flips the hook flag");
+        write_ini("");
+        sr4_config_load();
+        CHECK(g_sr4_cfg.ui_language == SR4_LANG_AUTO, "default language=auto");
+        write_ini("[ui]\nlanguage=uk\n");
+        sr4_config_load();
+        CHECK(g_sr4_cfg.ui_language == SR4_LANG_UK, "language=uk parsed");
+        CHECK(sr4_config_set("language", "auto") == 1 && g_sr4_cfg.ui_language == SR4_LANG_AUTO,
+              "cfg live-set language=auto clears the hook flag");
+        CHECK(strcmp(sr4_config_language_name(SR4_LANG_UK), "uk") == 0, "language name uk");
+
+        /* 10-entry language list (auto + 8 engine-supported official + uk) and
+         * the engine language index pre-seed mapping. */
+        CHECK(sr4_lang_option_count() == 10, "10 language options");
+        CHECK(strcmp(sr4_lang_option_code(1), "auto") == 0, "option 1 auto");
+        CHECK(strcmp(sr4_lang_option_code(2), "us") == 0, "option 2 us");
+        CHECK(strcmp(sr4_lang_option_code(3), "fr") == 0, "option 3 fr");
+        CHECK(strcmp(sr4_lang_option_code(4), "de") == 0, "option 4 de");
+        CHECK(strcmp(sr4_lang_option_code(5), "it") == 0, "option 5 it");
+        CHECK(strcmp(sr4_lang_option_code(6), "es") == 0, "option 6 es");
+        CHECK(strcmp(sr4_lang_option_code(7), "pl") == 0, "option 7 pl");
+        CHECK(strcmp(sr4_lang_option_code(8), "ru") == 0, "option 8 ru");
+        CHECK(strcmp(sr4_lang_option_code(9), "jp") == 0, "option 9 jp");
+        CHECK(strcmp(sr4_lang_option_code(10), "uk") == 0, "option 10 uk");
+        CHECK(sr4_lang_engine_index(SR4_LANG_AUTO) == -1, "engine index auto untouched");
+        CHECK(sr4_lang_engine_index(1) == 0, "engine index us=0");
+        CHECK(sr4_lang_engine_index(2) == 5, "engine index fr=5");
+        CHECK(sr4_lang_engine_index(3) == 4, "engine index de=4");
+        CHECK(sr4_lang_engine_index(4) == 2, "engine index it=2");
+        CHECK(sr4_lang_engine_index(5) == 1, "engine index es=1");
+        CHECK(sr4_lang_engine_index(6) == 10, "engine index pl=10");
+        CHECK(sr4_lang_engine_index(7) == 12, "engine index ru=12");
+        CHECK(sr4_lang_engine_index(8) == 3, "engine index jp=3");
+        CHECK(sr4_lang_engine_index(SR4_LANG_UK) == 0, "engine index uk=0 (US base + uk overlay)");
+        write_ini("[ui]\nlanguage=en\n");
+        sr4_config_load();
+        CHECK(g_sr4_cfg.ui_language == 1, "alias en -> us");
+        write_ini("[ui]\nlanguage=ja\n");
+        sr4_config_load();
+        CHECK(g_sr4_cfg.ui_language == 8, "alias ja -> jp");
+        write_ini("[ui]\nlanguage=ua\n");
+        sr4_config_load();
+        CHECK(g_sr4_cfg.ui_language == SR4_LANG_UK, "alias ua -> uk");
+        write_ini("[ui]\nlanguage=nl\n");
+        sr4_config_load();
+        CHECK(g_sr4_cfg.ui_language == SR4_LANG_AUTO, "legacy nl falls back to auto");
+        write_ini("[ui]\nlanguage=cs\n");
+        sr4_config_load();
+        CHECK(g_sr4_cfg.ui_language == SR4_LANG_AUTO, "legacy cs falls back to auto");
+        write_ini("[ui]\nlanguage=ru\n");
+        sr4_config_load();
+        CHECK(g_sr4_cfg.ui_language == 7, "language=ru parsed");
+        g_sr4_cfg.ui_language = SR4_LANG_AUTO;
+
+        /* Baked English subtitle/caption table. */
+        {
+            int i, sorted = 1, all_ok = 1, found = 0;
+            unsigned int prev = 0;
+            const char *tags[] = { "Story_00_In_01_Narrator", "MENU_BACK" };
+            CHECK(g_sr4_sub_hash_count == 17573, "17573 English subtitle/caption entries");
+            for (i = 0; i < g_sr4_sub_hash_count; i++) {
+                if (i > 0 && g_sr4_sub_hash[i].hash <= prev) sorted = 0;
+                if (g_sr4_sub_hash[i].text == NULL) all_ok = 0; /* source tables contain one intentionally empty line */
+                prev = g_sr4_sub_hash[i].hash;
+            }
+            CHECK(sorted, "subtitle hashes strictly ascending");
+            CHECK(all_ok, "subtitle texts non-NULL");
+            for (i = 0; i < 2; i++) {
+                unsigned int crc = 0;
+                const char *p;
+                for (p = tags[i]; *p; p++) {
+                    unsigned char ch = (unsigned char)*p;
+                    int b;
+                    if (ch >= 'A' && ch <= 'Z') ch = (unsigned char)(ch - 'A' + 'a');
+                    crc ^= ch;
+                    for (b = 0; b < 8; b++) crc = (crc >> 1) ^ ((crc & 1) ? 0xEDB88320u : 0u);
+                }
+                if (sr4_loc_lookup_sub(crc) != NULL) found++;
+            }
+            CHECK(found == 1, "cutscene subtitle tag found; non-subtitle tag not in table");
+            CHECK(sr4_loc_lookup_sub(0xDEADBEEFu) == NULL, "unknown hash not in subtitle table");
+        }
+    }
 
     sr4_log_close();
     delete_ini();

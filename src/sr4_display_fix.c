@@ -34,10 +34,12 @@
 #include "sr4_config.h"
 #include "sr4_online.h"
 #include "sr4_extra_patches.h"
+#include "sr4_boot_skip.h"
 #include "sr4_eos_shim.h"
 #include "sr4_ui.h"
+#include "sr4_loc.h"
 
-#define SR4FIX_VERSION "1.1.2"
+#define SR4FIX_VERSION "1.2.0"
 
 /* Supported game build lock. The loader is allowed to patch memory / run the
    hotplug thread only when the main EXE matches this exact build. On any other
@@ -956,9 +958,10 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         sr4_config_load();
         sr4_log_set_verbose(g_sr4_cfg.verbose);
         sr4_log_banner("SR4 Alt+Tab + Online Fix loader", SR4FIX_VERSION);
-        sr4_log(SR4_LOG_INFO, "config: file_loaded=%d created=%d mode=%s stability=%d loading=%d loading_async=%d diagnostics=%d verbose=%d",
+        sr4_log(SR4_LOG_INFO, "config: file_loaded=%d created=%d mode=%s stability=%d loading=%d loading_async=%d diagnostics=%d verbose=%d language=%s",
                 g_sr4_cfg.loaded, g_sr4_cfg.created, sr4_config_online_mode_name(g_sr4_cfg.online_mode),
-                g_sr4_cfg.stability, g_sr4_cfg.loading, g_sr4_cfg.loading_async, g_sr4_cfg.diagnostics, g_sr4_cfg.verbose);
+                g_sr4_cfg.stability, g_sr4_cfg.loading, g_sr4_cfg.loading_async, g_sr4_cfg.diagnostics, g_sr4_cfg.verbose,
+                sr4_config_language_name(g_sr4_cfg.ui_language));
         init_dpi_awareness();
         apply_all_patches();
         if (g_build_ok && g_patches_ok) {
@@ -976,6 +979,8 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
             sr4_log(SR4_LOG_INFO, "display patches: %s (hotplug thread %s)",
                     g_patches_ok ? "all applied" : "INCOMPLETE", (g_build_ok && g_patches_ok) ? "started" : "disabled");
             sr4_extra_patches_apply(g_sr4_cfg.stability, g_sr4_cfg.loading, g_sr4_cfg.loading_async);
+            sr4_boot_skip_apply(g_sr4_cfg.skip_boot); /* logo + boot overlay timers; next launch */
+            sr4_loc_install(); /* Ukrainian override hook; live-gated on [ui] language=uk */
             if (sr4_online_select_backend() == SR4_BACKEND_STEAM) {
                 if (sr4_eos_shim_install()) {
                     sr4_log(SR4_LOG_INFO, "online: Steam-native shim active (Steam lobbies + Steam P2P); Epic cross-play requires mode=eos");

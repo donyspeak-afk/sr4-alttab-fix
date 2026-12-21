@@ -147,6 +147,7 @@ function ENV.default_conf()
 		native_responder = false,
 		epic_available = false,
 		epic_refresh_status = 1,
+		eos_available = true,
 	}
 end
 
@@ -158,8 +159,26 @@ function ENV.default_cfg()
 		loading_async = "0",
 		diagnostics = "0",
 		verbose = "0",
+		language = "auto",
+		subtitles_en = "0",
+		skip_boot = "0",
 	}
 end
+
+-- Selectable UI languages returned by the sr4fix_lang_* bridge (the real DLL
+-- builds this from the game language table in sr4_config.c).
+ENV.lang_options = {
+	{ code = "auto", name = "AUTO (GAME)" },
+	{ code = "us", name = "ENGLISH" },
+	{ code = "fr", name = "FRANÇAIS" },
+	{ code = "de", name = "DEUTSCH" },
+	{ code = "it", name = "ITALIANO" },
+	{ code = "es", name = "ESPAÑOL" },
+	{ code = "pl", name = "POLSKI" },
+	{ code = "ru", name = "РУССКИЙ" },
+	{ code = "jp", name = "日本語" },
+	{ code = "uk", name = "УКРАЇНСЬКА" },
+}
 
 function ENV.clear_events()
 	H = {
@@ -173,6 +192,10 @@ function ENV.clear_events()
 		overlay = { steam = 0, epic = 0 }, cfg_sets = {}, label_calls = {},
 		epic_invites = {}, epic_joins = {}, epic_refresh_calls = 0,
 		epic_refresh_last = nil,
+		crumbs = {}, tween_props = {}, tween_last = {}, mouse_adds = {},
+		inputs = {}, highlights = {}, confirm_calls = {}, coop_infos = {},
+		search_begin = {}, search_show = {}, search_end = {},
+		search = { active = false, x = 0, y = 0, w = 0, placeholder = "", query = "", revision = 0 },
 	}
 end
 
@@ -182,11 +205,31 @@ function ENV.reset()
 	FRIENDS = {}
 	EPIC_FRIENDS = {}
 	EPIC_REMOTE = {}
+	ENV.obj_handles = { header = 101, list = 102, text_crumb = 103 }
+	ENV.obj_props = {}
+	ENV.next_handle = 1000
+	ENV.hint_targets = {}
+	ENV.arrow_targets = {}
+	ENV.button_targets = {}
 	ENV.delay_stop = false
 	ENV.delay_stop_value = nil
 	ENV.delay_stop_after = nil
+	ENV.on_delay = nil
 	ENV.clear_events()
 	_rawset(_G, "Online_validator_result", 0)
+	-- Native friend-list row colours (runtime-overridden by Sr4_apply_colors).
+	_rawset(_G, "COLOR_ONLINE_UNSELECTED", { R = 0.1, G = 0.2, B = 0.3 })
+	_rawset(_G, "COLOR_ONLINE_SELECTED", { R = 0.4, G = 0.5, B = 0.6 })
+	_rawset(_G, "COLOR_JOINABLE_UNSELECTED", { R = 0.7, G = 0.8, B = 0.9 })
+	_rawset(_G, "COLOR_JOINABLE_SELECTED", { R = 1, G = 1, B = 1 })
+	_rawset(_G, "Screen_in_anim", { handle = 1, play = function() end })
+	_rawset(_G, "Screen_out_anim", { handle = 1 })
+	_rawset(_G, "Screen_back_in_anim", { handle = 1 })
+	_rawset(_G, "Screen_back_out_anim", { handle = 1 })
+	_rawset(_G, "Screen_slide_in_anim", { handle = 1 })
+	_rawset(_G, "Screen_slide_out_anim", { handle = 1 })
+	_rawset(_G, "In_pause_menu", false)
+	_rawset(_G, "First_time", false)
 end
 
 -- Direct helpers for tests (bypass script-level nil rules).
@@ -240,15 +283,19 @@ end
 -- ---------------------------------------------------------------------------
 local function new_input_tracker(name)
 	local t = { _name = name, inputs = {}, sub = nil, removed = 0 }
-	function t:add_input(ev, fn, pri)
-		self.inputs[#self.inputs + 1] = { ev = ev, fn = fn, pri = pri }
+	function t:add_input(ev, fn, pri, ...)
+		local extra = { ... }
+		self.inputs[#self.inputs + 1] = { ev = ev, fn = fn, pri = pri, extra = extra }
+		H.inputs[#H.inputs + 1] = { tracker = name, ev = ev, fn = fn, pri = pri, extra = extra }
 	end
 	function t:subscribe(flag)
 		self.sub = flag
 		H.subscribes[#H.subscribes + 1] = { name = self._name, flag = flag }
 	end
 	function t:remove_all() self.removed = self.removed + 1 end
-	function t:add_mouse_inputs() end
+	function t:add_mouse_inputs(...)
+		H.mouse_adds[#H.mouse_adds + 1] = { target = name, args = { ... } }
+	end
 	return t
 end
 
@@ -259,14 +306,14 @@ local function make_tracker()
 end
 
 local LIST = {}
-function LIST:draw_items(data, selection, width, ...)
+function LIST:draw_items(data, selection, width, max_buttons, ...)
 	self.drawn = data
 	self.data = data
 	self.selection = selection or 1
 	if data[self.selection] ~= nil then
 		self.id = data[self.selection].id
 	end
-	H.draws[#H.draws + 1] = { data = data, selection = selection, width = width }
+	H.draws[#H.draws + 1] = { data = data, selection = selection, width = width, max_buttons = max_buttons }
 end
 function LIST:return_data() return self.drawn end
 function LIST:return_selected_data()
@@ -281,8 +328,15 @@ function LIST:get_id()
 	return self.id
 end
 function LIST:set_visible(v) self.visible = v end
-function LIST:get_button_index() return 0 end
-function LIST:move_cursor() end
+function LIST:get_button_index(h) return ENV.button_targets[h] or 0 end
+function LIST:move_cursor(direction, snap)
+	if direction == nil or direction == 0 then return end
+	local n = self.drawn and #self.drawn or 0
+	if n == 0 then return end
+	local s = (self.selection or 1) + direction
+	if s > n then s = n elseif s < 1 then s = 1 end
+	self.selection = s
+end
 function LIST:move_slider(direction)
 	if direction == nil then return end
 	local item = self.data and self.data[self.selection or 1]
@@ -301,9 +355,14 @@ function LIST:move_slider(direction)
 		end
 	end
 end
+function LIST:button_a() end
 function LIST:button_b() end
 function LIST:set_highlight_color() end
-function LIST:add_mouse_inputs() end
+function LIST:add_mouse_inputs(owner, tracker)
+	H.mouse_adds[#H.mouse_adds + 1] = { target = "list", args = { owner, tracker } }
+end
+function LIST:is_left_arrow(h) return ENV.arrow_targets[h] == "left" end
+function LIST:is_right_arrow(h) return ENV.arrow_targets[h] == "right" end
 function LIST:enable_toggle_input() end
 function LIST:highlight_show() end
 function LIST:list_is_playing() return false end
@@ -319,12 +378,15 @@ function LIST:update_mouse_inputs() end
 function LIST:scroll_list() end
 function LIST:get_visible_indices() return 1 end
 
-local HEADER = { texts = {} }
+local HEADER = { texts = {}, handle = 1, doc_handle = 1 }
 function HEADER:set_text(s, w)
 	self.text = s
 	H.headers[#H.headers + 1] = { s, w }
 end
-function HEADER:set_crumb(c) self.crumb = c end
+function HEADER:set_crumb(c)
+	self.crumb = c
+	H.crumbs[#H.crumbs + 1] = c
+end
 function HEADER:set_visible(v) self.visible = v end
 
 local HINTBAR = { hints = nil }
@@ -334,12 +396,29 @@ function HINTBAR:set_hints(h)
 end
 function HINTBAR:set_width_max() end
 function HINTBAR:set_visible(v) self.visible = v end
-function HINTBAR:set_highlight() end
-function HINTBAR:add_mouse_inputs() end
+function HINTBAR:set_highlight(i)
+	self.highlight = i or 0
+	H.highlights[#H.highlights + 1] = self.highlight
+end
+function HINTBAR:add_mouse_inputs(...)
+	H.mouse_adds[#H.mouse_adds + 1] = { target = "hint", args = { ... } }
+end
 function HINTBAR:cleanup() end
-function HINTBAR:get_hint_index() return 0 end
+function HINTBAR:get_hint_index(target)
+	return ENV.hint_targets[target] or 0
+end
 
-local function new_tween() return { handle = 1, set_property = function() end, set_end_event = function() end } end
+local function new_tween(name, handle)
+	local t = { name = name, handle = handle or 1, props = {} }
+	function t:set_property(prop, ...)
+		local args = { ... }
+		t.props[prop] = args
+		H.tween_props[#H.tween_props + 1] = { name = name, handle = handle, prop = prop, args = args }
+		H.tween_last[_tostring(name) .. ":" .. _tostring(prop)] = args
+	end
+	function t:set_end_event() end
+	return t
+end
 
 local ANY = new_input_tracker("any")
 
@@ -349,7 +428,7 @@ Vdo_mega_list = { new = function() return LIST end }
 Vdo_pause_header = { new = function() return HEADER end }
 Vdo_pause_header_mini = { new = function() return HEADER end }
 Vdo_hint_bar = { new = function() return HINTBAR end }
-Vdo_tween_object = { new = function() return new_tween() end }
+Vdo_tween_object = { new = function(_, name, handle) return new_tween(name, handle) end }
 Vdo_anim_object = { new = function() return { handle = 1 } end }
 
 function ENV.reset_widgets()
@@ -360,10 +439,36 @@ function ENV.reset_widgets()
 	LIST.visible = nil
 	LIST.on_move_cursor = nil
 	HEADER.text = nil
+	HEADER.crumb = nil
+	HEADER.handle = 1
+	HEADER.doc_handle = 1
 	HINTBAR.hints = nil
+	HINTBAR.highlight = 0
+	HINTBAR.visible = nil
+	-- Document defaults for text_crumb (anchor relative to header, scale 1.0).
+	ENV.obj_props = { [ENV.obj_handles.text_crumb] = { anchor = { 2, -43 }, scale = { 1, 1 } } }
 	ENV.setg("List", LIST)
 	ENV.setg("Header_obj", HEADER)
 	ENV.setg("Menu_hint_bar", HINTBAR)
+end
+
+function ENV.obj_prop(name, prop)
+	local h = ENV.obj_handles and ENV.obj_handles[name]
+	local p = h and ENV.obj_props and ENV.obj_props[h]
+	return p and p[prop]
+end
+
+function ENV.tween_value(name, prop, idx)
+	local a = H.tween_last[_tostring(name) .. ":" .. _tostring(prop)]
+	if a == nil then return nil end
+	return a[idx or 1]
+end
+
+function ENV.find_input(fnname)
+	for _, i in _ipairs(H.inputs) do
+		if i.fn == fnname then return i end
+	end
+	return nil
 end
 
 -- ---------------------------------------------------------------------------
@@ -376,6 +481,8 @@ CTRL_MENU_BUTTON_A = 1
 CTRL_MENU_BUTTON_B = 2
 CTRL_BUTTON_X = 3
 CTRL_BUTTON_Y = 4
+CTRL_BUTTON_LB = 5
+CTRL_BUTTON_RB = 6
 ONLINE_VALIDATOR_IN_PROGRESS = 0
 ONLINE_VALIDATOR_PASSED = 1
 MENU_TITLE_NOTICE = "MENU_TITLE_NOTICE"
@@ -397,6 +504,7 @@ end
 
 function sr4fix_is_steam_mode() return CONF.steam_mode == true end
 function sr4fix_steam_available() return CONF.steam_available == true end
+function sr4fix_eos_available() return CONF.eos_available == true end
 function sr4fix_steam_friend_count() return #FRIENDS end
 function sr4fix_steam_friend(i)
 	local f = FRIENDS[i]
@@ -441,12 +549,105 @@ function sr4fix_cfg_set(key, value)
 	CFG[key] = _tostring(value)
 	return true
 end
+function sr4fix_lang_count() return #ENV.lang_options end
+function sr4fix_lang_code(i)
+	local e = ENV.lang_options[tonumber(i) or 0]
+	return e and e.code or nil
+end
+function sr4fix_lang_name(i)
+	local e = ENV.lang_options[tonumber(i) or 0]
+	return e and e.name or nil
+end
 function sr4fix_label(s, suffix)
 	if s == nil then s = "" end
 	if suffix == nil then suffix = "" end
 	H.label_calls[#H.label_calls + 1] = { name = s, suffix = suffix }
 	if suffix == "" then return s end
 	return _tostring(s) .. suffix
+end
+-- C overlay bottom description line (pause CO-OP sr4fix.ini rows).
+function sr4fix_coop_info(s)
+	H.coop_infos[#H.coop_infos + 1] = _tostring(s or "")
+end
+function ENV.coop_info()
+	return H.coop_infos[#H.coop_infos]
+end
+
+-- Inline friend-list search bridge (C overlay + WH_KEYBOARD_LL in the DLL).
+local function utf8_lower(s)
+	local out = {}
+	local i = 1
+	local n = #s
+	while i <= n do
+		local b = string.byte(s, i)
+		if b < 0x80 then
+			if b >= 65 and b <= 90 then b = b + 32 end
+			out[#out + 1] = string.char(b)
+			i = i + 1
+		elseif b >= 0xC0 and b < 0xE0 and i + 1 <= n then
+			local b2 = string.byte(s, i + 1)
+			local cp = (b - 0xC0) * 64 + (b2 - 0x80)
+			if (cp >= 0x410 and cp <= 0x42F) then
+				cp = cp + 32
+			elseif (cp >= 0x400 and cp <= 0x40F) then
+				cp = cp + 80
+			elseif cp == 0x490 then
+				cp = 0x491
+			end
+			out[#out + 1] = string.char(0xC0 + math.floor(cp / 64), 0x80 + (cp % 64))
+			i = i + 2
+		else
+			out[#out + 1] = string.char(b)
+			i = i + 1
+		end
+	end
+	return table.concat(out)
+end
+ENV.utf8_lower = utf8_lower
+
+function sr4fix_search_begin(x, y, w, placeholder)
+	H.search_begin[#H.search_begin + 1] = { x = _tonumber(x), y = _tonumber(y), w = _tonumber(w), placeholder = placeholder }
+	H.search.active = true
+	H.search.x = _tonumber(x) or 0
+	H.search.y = _tonumber(y) or 0
+	H.search.w = _tonumber(w) or 0
+	H.search.placeholder = placeholder or ""
+	H.search.query = ""
+	H.search.revision = 0
+end
+function sr4fix_search_show(x, y, w, placeholder)
+	H.search_show[#H.search_show + 1] = { x = _tonumber(x), y = _tonumber(y), w = _tonumber(w), placeholder = placeholder }
+	H.search.x = _tonumber(x) or 0
+	H.search.y = _tonumber(y) or 0
+	H.search.w = _tonumber(w) or 0
+	H.search.placeholder = placeholder or ""
+end
+function sr4fix_search_end()
+	H.search_end[#H.search_end + 1] = true
+	H.search.active = false
+	if H.search.query ~= "" then
+		H.search.query = ""
+		H.search.revision = H.search.revision + 1
+	end
+end
+function sr4fix_search_revision()
+	return H.search.revision
+end
+function sr4fix_search_has_query()
+	return H.search.query ~= ""
+end
+function sr4fix_search_match(name)
+	if H.search.query == "" then return true end
+	if _type(name) ~= "string" then return false end
+	return string.find(utf8_lower(name), utf8_lower(H.search.query), 1, true) ~= nil
+end
+-- Test helpers for typing into the mock search field.
+function ENV.search_set_query(q)
+	H.search.query = q or ""
+	H.search.revision = H.search.revision + 1
+end
+function ENV.search_query()
+	return H.search.query
 end
 
 -- EOS-direct Epic friends bridge (1.1.2): real Epic friends queried/pushed by
@@ -572,6 +773,14 @@ function game_send_party_invites() end
 function game_show_party_ui() end
 function game_show_community_sessions_ui() end
 function game_get_language() return "EN" end
+function game_get_key_name(code)
+	if code == 1 then return "ESC" end
+	if code == 57 then return "Space" end
+	if code == 59 then return "F1" end
+	if code == 60 then return "F2" end
+	if code == 61 then return "F3" end
+	return "KEY" .. _tostring(code)
+end
 function game_invite_friends_refresh() end
 function get_hvs_voice_coop_mode_override() return -1 end
 
@@ -580,7 +789,8 @@ function dialog_box_message(title, body, ...)
 	H.dialogs[#H.dialogs + 1] = { title = title, body = body, args = { ... } }
 end
 function dialog_box_confirmation(title, body, cb, ...)
-	H.dialogs[#H.dialogs + 1] = { title = title, body = body, cb = cb, confirmation = true }
+	H.confirm_calls[#H.confirm_calls + 1] = cb
+	H.dialogs[#H.dialogs + 1] = { title = title, body = body, cb = cb, confirmation = true, args = { ... } }
 end
 function dialog_box_open(...) H.dialogs[#H.dialogs + 1] = { open = { ... } } end
 function vint_insert_values_in_string(tag, vals)
@@ -605,6 +815,7 @@ function thread_kill(id) H.killed_threads[#H.killed_threads + 1] = id end
 function thread_yield() end
 function delay(d)
 	H.delays[#H.delays + 1] = d
+	if ENV.on_delay ~= nil then ENV.on_delay(d) end
 	local hit = (ENV.delay_stop_value ~= nil and d == ENV.delay_stop_value)
 	if hit and ENV.delay_stop_after ~= nil then
 		ENV.delay_stop_after = ENV.delay_stop_after - 1
@@ -635,6 +846,10 @@ function menu_common_set_screen_data(...) end
 function menu_common_anim_in_cb() end
 function menu_common_anim_out_cb() end
 function pause_menu_accept_options() H.misc[#H.misc + 1] = { "accept_options" } end
+function pause_menu_update_option(menu, idx, bool_val, float_val) H.misc[#H.misc + 1] = { "update_option", menu, idx, bool_val, float_val } end
+function pause_menu_restore_defaults(menu) H.misc[#H.misc + 1] = { "restore_defaults", menu } end
+function game_difficulty_select(v) H.misc[#H.misc + 1] = { "difficulty_select", v } end
+function get_current_difficulty() return 1 end
 function pause_menu_lut_effect() end
 function pause_menu_control_scheme_init() end
 function online_and_privilege_validator_begin(...)
@@ -656,15 +871,28 @@ function game_peg_load_with_cb() end
 function game_peg_unload() end
 function os_set_gpu_reserve_state() end
 function vint_is_std_res() return true end
-function vint_object_find() return 1 end
+function vint_object_find(name, ...)
+	if ENV.obj_handles[name] == nil then
+		ENV.obj_handles[name] = ENV.next_handle
+		ENV.next_handle = ENV.next_handle + 1
+	end
+	return ENV.obj_handles[name]
+end
 function vint_document_find() return 1 end
 function vint_document_set_depth() end
 function vint_apply_start_values() end
 function vint_set_property(h, prop, ...)
 	local args = { ... }
 	H.props[#H.props + 1] = { h = h, prop = prop, args = args }
+	if ENV.obj_props[h] == nil then ENV.obj_props[h] = {} end
+	ENV.obj_props[h][prop] = args
 end
-function vint_get_property() return 0, 0 end
+function vint_get_property(h, prop)
+	local p = ENV.obj_props[h]
+	local a = p and p[prop]
+	if a ~= nil then return unpack(a) end
+	return 0, 0
+end
 function vint_dataitem_get() return 0 end
 function lua_play_anim() end
 function lua_stop_anim() end

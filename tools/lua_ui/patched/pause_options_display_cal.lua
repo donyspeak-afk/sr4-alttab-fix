@@ -504,7 +504,7 @@ end
 -- _CatchNilAssignment when it returns nil (__newindex fires even for nil).
 -- Only create the global once; later loads reuse it via _GetDynamicGlobal.
 if _GetAnyGlobalSilent("Sr4_state") == nil then
-	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "" }
+	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false }
 end
 
 function Sr4_is_steam_mode()
@@ -535,6 +535,216 @@ function Sr4_make_label(name, suffix)
 		return name .. suffix
 	end
 	return name
+end
+
+-- Picks the English or Ukrainian string for live [ui] language (auto|uk).
+function Sr4_L(en, uk)
+	if en == nil then
+		en = ""
+	end
+	if uk == nil then
+		uk = en
+	end
+	if sr4fix_cfg_get ~= nil and sr4fix_cfg_get("language") == "uk" then
+		return uk
+	end
+	return en
+end
+
+-- Localized custom SR4 Fix menu label. Always goes through Sr4_make_label so
+-- the returned text is a VINT compact-wide blob that the DirectWrite overlay
+-- renders in any locale (Cyrillic, Latin, CJK, symbols, emoji).
+function Sr4_trl(en, uk)
+	return Sr4_make_label(Sr4_L(en, uk))
+end
+
+-- Inline friend-list search helpers. The C overlay draws the search field
+-- above the list and captures keyboard input (WH_KEYBOARD_LL + ToUnicodeEx);
+-- Lua only drives show/hide/revision polling and case-insensitive Unicode
+-- substring matching of raw friend names.
+function Sr4_search_placeholder()
+	return Sr4_L("Search friends...", "Пошук друзів...")
+end
+
+function Sr4_search_begin(x, y, w, placeholder)
+	if sr4fix_search_begin ~= nil then
+		sr4fix_search_begin(tostring(x), tostring(y), tostring(w), placeholder or "")
+	end
+end
+
+function Sr4_search_show(x, y, w, placeholder)
+	if sr4fix_search_show ~= nil then
+		sr4fix_search_show(tostring(x), tostring(y), tostring(w), placeholder or "")
+	end
+end
+
+function Sr4_search_end()
+	if sr4fix_search_end ~= nil then
+		sr4fix_search_end()
+	end
+end
+
+function Sr4_search_revision()
+	if sr4fix_search_revision ~= nil then
+		local r = sr4fix_search_revision()
+		if type(r) == "number" then
+			return r
+		end
+	end
+	return 0
+end
+
+function Sr4_search_has_query()
+	if sr4fix_search_has_query ~= nil then
+		return sr4fix_search_has_query() == true
+	end
+	return false
+end
+
+function Sr4_search_matches(name)
+	if name == nil then
+		return false
+	end
+	if not Sr4_search_has_query() then
+		return true
+	end
+	if sr4fix_search_match ~= nil then
+		return sr4fix_search_match(name) == true
+	end
+	return true
+end
+
+-- Friend-list row colours (native Vdo_mega_list invite_flags mapping):
+--   online only (idle)      -> normal text grey, selected dark purple
+--   in game / joinable      -> main SR4 purple accent, selected black
+-- Called at runtime (screen init / populate / hint refresh) so the writes
+-- update the engine's existing COLOR_* globals rather than creating shadows.
+function Sr4_apply_colors()
+	COLOR_ONLINE_UNSELECTED = { R = 190/255, G = 190/255, B = 190/255 }
+	COLOR_ONLINE_SELECTED = { R = 86/255, G = 19/255, B = 108/255 }
+	COLOR_JOINABLE_UNSELECTED = { R = 148/255, G = 0/255, B = 197/255 }
+	COLOR_JOINABLE_SELECTED = { R = 0/255, G = 0/255, B = 0/255 }
+end
+
+-- Native keycap hint bar data for friend lists: Esc BACK always, plus
+-- F1 ALL / F2 STEAM / F3 EPIC only on the common lists when both backends
+-- are available (allow_filter == true). Third tuple element is the PC keycap
+-- text drawn by Vdo_hint_button:pc_set_key_text.
+function Sr4_invite_hint_data(allow_filter)
+	Sr4_apply_colors()
+	local hint_data = {
+		{CTRL_MENU_BUTTON_B, "MENU_BACK"},
+	}
+	if allow_filter == true and Sr4_filter_has_both() then
+		hint_data[#hint_data + 1] = {CTRL_BUTTON_X, Sr4_trl("ALL", "УСІ"), "F1"}
+		hint_data[#hint_data + 1] = {CTRL_BUTTON_Y, Sr4_trl("STEAM", "STEAM"), "F2"}
+		hint_data[#hint_data + 1] = {CTRL_BUTTON_LB, Sr4_trl("EPIC", "EPIC"), "F3"}
+	end
+	return hint_data
+end
+
+-- Compact co-op pause layout: header (130,64), list (100,121) so 10 rows fit
+-- above the bottom info line. Invite screens return to these anchors when the co-op
+-- screen is the pause-menu one currently open underneath.
+function Sr4_coop_back_y()
+	if Sr4_state.coop_menu_open == true then
+		return 121
+	end
+	return 267
+end
+
+function Sr4_coop_back_header_y()
+	if Sr4_state.coop_menu_open == true then
+		return 64
+	end
+	return 210
+end
+
+function Sr4_eos_available()
+	if sr4fix_eos_available ~= nil then
+		return sr4fix_eos_available() == true
+	end
+	if Sr4_is_steam_mode() then
+		return false
+	end
+	return Sr4_epic_available()
+end
+
+-- Friend list filter for the merged lists (Join list + lobby invite sub-view):
+-- "all" = Steam + Epic, "steam" = Steam only, "epic" = Epic only.
+-- Separate Steam/Epic invite screens ignore the filter (never cross-list).
+function Sr4_filter_has_both()
+	local steam_ok = Sr4_is_steam_mode() or Sr4_steam_available()
+	local epic_ok = (not Sr4_is_steam_mode()) and (Sr4_epic_available() or game_is_pc_epicstore() == true)
+	return steam_ok and epic_ok
+end
+
+function Sr4_filter_state()
+	local f = Sr4_state.list_filter
+	if f == "steam" or f == "epic" then
+		return f
+	end
+	return "all"
+end
+
+function Sr4_filter_set(f)
+	if f ~= "steam" and f ~= "epic" then
+		f = "all"
+	end
+	if not Sr4_filter_has_both() then
+		f = "all"
+	end
+	Sr4_state.list_filter = f
+	return f
+end
+
+function Sr4_filter_cycle()
+	local f = Sr4_filter_state()
+	if not Sr4_filter_has_both() then
+		Sr4_state.list_filter = "all"
+		return "all"
+	end
+	if f == "all" then
+		f = "steam"
+	elseif f == "steam" then
+		f = "epic"
+	else
+		f = "all"
+	end
+	Sr4_state.list_filter = f
+	return f
+end
+
+function Sr4_filter_allows(ch)
+	local f = Sr4_filter_state()
+	if f == "all" then
+		return true
+	end
+	return f == ch
+end
+
+function Sr4_update_filter_crumb(allow)
+	local both = Sr4_filter_has_both()
+	local doc = _GetAnyGlobalSilent("Pause_menu_common_doc_h")
+	local crumb_h = nil
+	if doc ~= nil and vint_object_find ~= nil and Header_obj ~= nil and Header_obj.handle ~= nil then
+		crumb_h = vint_object_find("text_crumb", Header_obj.handle, doc)
+	end
+	if crumb_h ~= nil and crumb_h ~= 0 and crumb_h ~= -1 and vint_set_property ~= nil then
+		vint_set_property(crumb_h, "visible", allow and both)
+	end
+	if allow and both and Header_obj ~= nil and Header_obj.set_crumb ~= nil then
+		local f = Sr4_filter_state()
+		local txt
+		if f == "steam" then
+			txt = Sr4_trl("Filter: Steam only", "Фільтр: лише Steam")
+		elseif f == "epic" then
+			txt = Sr4_trl("Filter: Epic only", "Фільтр: лише Epic")
+		else
+			txt = Sr4_trl("Filter: all friends", "Фільтр: усі друзі")
+		end
+		Header_obj:set_crumb(txt)
+	end
 end
 
 -- Channel of an open invite list ("steam" or "epic"). Explicitly chosen by
@@ -588,11 +798,13 @@ function Sr4_open_overlay_for_channel(ch)
 end
 
 function Sr4_notice_steam_unavailable()
-	return "Steam is not available. Start Steam and launch the game through Steam, or set mode=eos in sr4fix.ini to play through Epic Online Services."
+	return Sr4_trl("Steam is not available. Start Steam and launch the game through Steam, or set mode=eos in sr4fix.ini to play through Epic Online Services.",
+		"Steam недоступний. Запустіть Steam і гру через Steam або встановіть mode=eos у sr4fix.ini, щоб грати через Epic Online Services.")
 end
 
 function Sr4_notice_epic_unavailable()
-	return "Epic Online Services is disabled while sr4fix.ini uses mode=steam. To play with Epic Games friends or cross-play, set mode=eos in sr4fix.ini and restart the game."
+	return Sr4_trl("Epic Online Services is disabled while sr4fix.ini uses mode=steam. To play with Epic Games friends or cross-play, set mode=eos in sr4fix.ini and restart the game.",
+		"Epic Online Services вимкнено, поки sr4fix.ini діє mode=steam. Щоб грати з друзями з Epic чи в крос-плеї, встановіть mode=eos у sr4fix.ini і перезапустіть гру.")
 end
 
 local function Sr4_steam_friend_rank(row, list_kind)
@@ -690,7 +902,13 @@ function Sr4_append_steam_friend_rows(data, count, list_kind, merge_labels)
 			count = count + 1
 		end
 	end
-	local friend_count = sr4fix_steam_friend_count()
+	local friend_count = 0
+	if list_kind == "join" or list_kind == "merged" then
+		if not Sr4_filter_allows("steam") then
+			return count
+		end
+	end
+	friend_count = sr4fix_steam_friend_count()
 	if type(friend_count) ~= "number" then
 		friend_count = 0
 	end
@@ -704,7 +922,7 @@ function Sr4_append_steam_friend_rows(data, count, list_kind, merge_labels)
 			else
 				keep = (online == true) or (playing == true) or (joinable == true)
 			end
-			if keep then
+			if keep and Sr4_search_matches(name) then
 				local row = {
 					type = TYPE_BUTTON,
 					label = Sr4_make_label(name, " (Steam)"),
@@ -744,6 +962,11 @@ function Sr4_append_epic_friend_rows(data, count, list_kind)
 			count = count + 1
 		end
 	end
+	if list_kind == "join" or list_kind == "merged" then
+		if not Sr4_filter_allows("epic") then
+			return count
+		end
+	end
 	if not Sr4_epic_available() or sr4fix_epic_friend_count == nil or sr4fix_epic_friend == nil then
 		return count
 	end
@@ -761,7 +984,7 @@ function Sr4_append_epic_friend_rows(data, count, list_kind)
 			else
 				keep = (online == true) or (playing == true) or (joinable == true)
 			end
-			if keep then
+			if keep and Sr4_search_matches(name) then
 				local row = {
 					type = TYPE_BUTTON,
 					label = Sr4_make_label(name, " (Epic)"),
@@ -798,7 +1021,9 @@ function Sr4_join_steam_friend(tag)
 	end
 	if not ok then
 		pause_invite_friends_lock_input(false)
-		dialog_box_message("MENU_TITLE_WARNING", "Could not join the Steam friend. Make sure the friend is hosting a joinable co-op game and try again.")
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Could not join the Steam friend. Make sure the friend is hosting a joinable co-op game and try again.",
+			"Не вдалося приєднатися до друга у Steam. Переконайтеся, що друг проводить гру в кооперативі й до неї можна приєднатися, і спробуйте ще раз."))
 	end
 	return ok
 end
@@ -814,7 +1039,9 @@ function Sr4_join_epic_friend(epic_id)
 	end
 	if not ok then
 		pause_invite_friends_lock_input(false)
-		dialog_box_message("MENU_TITLE_WARNING", "Could not join the Epic friend. Make sure the friend is hosting a joinable co-op game and try again.")
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Could not join the Epic friend. Make sure the friend is hosting a joinable co-op game and try again.",
+			"Не вдалося приєднатися до друга в Epic. Переконайтеся, що друг проводить гру в кооперативі й до неї можна приєднатися, і спробуйте ще раз."))
 	end
 	return ok
 end
