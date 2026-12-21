@@ -238,9 +238,20 @@ in this environment):
     lobby invite view + overlay channel fallback, display_cal deferred join, pause co-op
     operation, "(Steam)"/"(Epic)" suffixes;
   - embedded Lua data matches tools\lua_ui\patch_lua.py output; banned-stdlib check clean.
-  - Local single-account launch checks (1.1.1): auto-create of sr4fix.ini, log lines
-    created=1/file_loaded=1, bridge 12 functions, patched Lua scripts loaded, in-game
-    co-op options rows and invite-header/overlay calls (recorded in sr4_fix.log).
+  - Local single-account launch checks (1.1.1, Windows 11, installed Steam copy, mode=auto
+    and mode=eos): launch with no sr4fix.ini auto-created the 636-byte default template
+    (config: created default sr4fix.ini (636 bytes); file_loaded=1 created=1); the six
+    SR4 setting rows and INVITE STEAM FRIENDS / INVITE EPIC FRIENDS rows rendered in the
+    in-game Co-op options; toggling SR4 VERBOSE LOG (LIVE) wrote verbose=1 and selecting
+    SR4 MODE = eos wrote mode=eos in place (config: set ... changed=1 saved=1, comments
+    preserved); the next launch loaded mode=eos (file_loaded=1 created=0, online:
+    backend=eos-passthrough, bridge 12 functions, 8 patched Lua scripts); INVITE EPIC
+    FRIENDS listed only Epic friends with the header INVITE EPIC FRIENDS and logged
+    ui: EOS_UI_ShowFriends requested (Epic overlay) / completed (result=0) while the EOS
+    Social overlay opened on screen; INVITE STEAM FRIENDS listed only Steam friends with
+    the header INVITE STEAM FRIENDS and logged ui: Steam overlay friends dialog requested
+    while the Steam friends overlay opened on screen; a non-ASCII Epic name (e__ with an
+    accented e) rendered correctly through the VINT label encoder.
   - NOT YET DONE: live two-account testing of Steam<->Steam, Epic<->Epic, Steam mode=eos <->
-    Epic crossplay, Shift+Tab / Shift+F3 overlays, invites/joins, Cyrillic names, mission
-    loading and disconnect behaviour.
+    Epic crossplay, actual invite delivery/accept and join, Cyrillic names on a live friend
+    account, mission loading and disconnect behaviour.

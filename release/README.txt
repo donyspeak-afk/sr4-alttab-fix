@@ -168,7 +168,10 @@ VERIFICATION STATUS / NOTES / LIMITATIONS
 - 1.1.1 is verified offline: clean /W4 build, 19/19 patch sites verified by
   tools/verify_build.py, unit tests (test_core, test_shim 190/190, test_ui 117/117),
   Lua 5.1 mock UI suite (25/25 scenarios, 400 checks), patch simulations, plus local
-  single-account launch checks of the loader, bridge and patched UI.
+  single-account launch checks: auto-created sr4fix.ini, in-game setting rows saving to
+  the file, Epic invite screen opening the EOS Social overlay (EOS_UI_ShowFriends
+  result=0) with an Epic-only list, and Steam invite screen opening the Steam friends
+  overlay with a Steam-only list.
 - Live two-account co-op testing (Steam<->Steam, Epic<->Epic, Steam mode=eos <->
   Epic crossplay, overlays Shift+Tab / Shift+F3, invites/joins, Cyrillic names,
   mission loading and disconnect behaviour) is still required with two accounts. If
