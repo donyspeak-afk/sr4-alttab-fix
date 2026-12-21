@@ -499,7 +499,7 @@ end
 -- _CatchNilAssignment when it returns nil (__newindex fires even for nil).
 -- Only create the global once; later loads reuse it via _GetDynamicGlobal.
 if _GetAnyGlobalSilent("Sr4_state") == nil then
-	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "" }
+	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "" }
 end
 
 function Sr4_is_steam_mode()
@@ -508,6 +508,78 @@ end
 
 function Sr4_steam_available()
 	return sr4fix_steam_available() == true
+end
+
+-- Encodes a friend name (+ optional ASCII suffix such as " (Steam)") as a
+-- VINT compact-wide string blob so Cyrillic/Unicode names render as proper
+-- UTF-16 even under the game's "C" locale (see sr4fix_label in sr4_ui.c).
+function Sr4_make_label(name, suffix)
+	if name == nil then
+		name = ""
+	end
+	if suffix == nil then
+		suffix = ""
+	end
+	if sr4fix_label ~= nil then
+		local out = sr4fix_label(name, suffix)
+		if out ~= nil then
+			return out
+		end
+	end
+	if suffix ~= "" then
+		return name .. suffix
+	end
+	return name
+end
+
+-- Channel of an open invite list ("steam" or "epic"). Explicitly chosen by
+-- the Steam/Epic invite rows in pause_co_op_menu; falls back to mode/coop
+-- channel when the screen was pushed from elsewhere.
+function Sr4_invite_channel()
+	local ch = Sr4_state.invite_channel
+	if ch == "steam" then
+		if Sr4_is_steam_mode() or Sr4_steam_available() then
+			return "steam"
+		end
+		return "epic"
+	elseif ch == "epic" then
+		if not Sr4_is_steam_mode() then
+			return "epic"
+		end
+		return "steam"
+	end
+	if Sr4_is_steam_mode() then
+		return "steam"
+	end
+	if Sr4_state.coop_channel == "steam" and Sr4_steam_available() then
+		return "steam"
+	end
+	return "epic"
+end
+
+-- Channel used for the lobby invite sub-view overlay: follows the online
+-- entry row chosen in the main menu (Steam/Epic), mode fallback = Epic.
+function Sr4_lobby_invite_channel()
+	if Sr4_is_steam_mode() then
+		return "steam"
+	end
+	if Sr4_state.coop_channel == "steam" and Sr4_steam_available() then
+		return "steam"
+	end
+	return "epic"
+end
+
+function Sr4_open_overlay_for_channel(ch)
+	if ch == "steam" then
+		if sr4fix_open_steam_overlay ~= nil then
+			return sr4fix_open_steam_overlay() == true
+		end
+		return false
+	end
+	if sr4fix_open_epic_overlay ~= nil then
+		return sr4fix_open_epic_overlay() == true
+	end
+	return false
 end
 
 function Sr4_notice_steam_unavailable()
@@ -575,7 +647,7 @@ local function Sr4_sort_steam_rows(rows)
 	end
 end
 
-function Sr4_append_steam_friend_rows(data, count, list_kind)
+function Sr4_append_steam_friend_rows(data, count, list_kind, merge_labels)
 	if data == nil then
 		data = {}
 	end
@@ -602,7 +674,8 @@ function Sr4_append_steam_friend_rows(data, count, list_kind)
 			if keep then
 				local row = {
 					type = TYPE_BUTTON,
-					label = name,
+					label = Sr4_make_label(name),
+					raw_label = name,
 					invite_tag = name,
 					channel = "steam",
 					tag = tag,
@@ -628,7 +701,7 @@ function Sr4_append_steam_friend_rows(data, count, list_kind)
 		data[count] = row
 		added = added + 1
 	end
-	if added > 0 then
+	if added > 0 and merge_labels == true then
 		local epic_count = 0
 		for i = 1, old_count do
 			if data[i] ~= nil and data[i].channel == "epic" then
@@ -638,11 +711,13 @@ function Sr4_append_steam_friend_rows(data, count, list_kind)
 		if epic_count > 0 then
 			for i = 1, old_count do
 				if data[i] ~= nil and data[i].channel == "epic" then
-					data[i].label = data[i].label .. " [Epic]"
+					data[i].label = Sr4_make_label(data[i].raw_label or data[i].label, " (Epic)")
 				end
 			end
 			for i = old_count + 1, count do
-				data[i].label = data[i].label .. " [Steam]"
+				if data[i] ~= nil then
+					data[i].label = Sr4_make_label(data[i].raw_label or data[i].label, " (Steam)")
+				end
 			end
 		end
 	end

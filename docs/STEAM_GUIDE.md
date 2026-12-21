@@ -15,7 +15,7 @@ Steam Community → Saints Row IV → **Guides** → **Create your own** (або
 
 ```bbcode
 [b]SR4 Alt+Tab + Monitor Hot-Plug + Online Fix[/b]
-Version 1.1.0 — borderless fullscreen, flicker-free Alt+Tab, monitor selection and hot-plug fallback, plus a Steam-native online backend with Epic/EOS passthrough for Saints Row IV: Re-Elected.
+Version 1.1.1 — borderless fullscreen, flicker-free Alt+Tab, monitor selection and hot-plug fallback, plus a Steam-native online backend with Epic/EOS passthrough for Saints Row IV: Re-Elected.
 
 [url=https://github.com/donyspeak-afk/sr4-alttab-fix]GitHub repository[/url] · [url=https://github.com/donyspeak-afk/sr4-alttab-fix/releases/latest]Download (GitHub Releases)[/url] · [url=<NEXUS_LINK>]Nexus Mods[/url]
 
@@ -52,13 +52,16 @@ At startup the loader checks the SHA-256 of sr_hv.exe. On any other build (a Ste
 [*][b]Clean[/b] — no game files are modified, nothing is installed into Windows, no service, no autostart, no registry changes. Only the running game process memory is patched and log files are created in the game folder.
 [/list]
 
-[b]Online fix (new in 1.1.0)[/b]
+[b]Online fix (new in 1.1.0, invite/overlay/Unicode/config refinements in 1.1.1)[/b]
 [list]
 [*][b]Steam-native co-op backend[/b] (mode=auto on Steam launches, or mode=steam) — all 92 EOSSDK-Win64-Shipping.dll imports of sr_hv.exe are answered in memory by an EOS-compatible layer built on Steamworks: Steam lobbies (create/update/search/join/leave, invites), Steam friends and rich presence, and Steam Datagram Relay P2P (ISteamNetworkingSockets v012). EOSSDK-Win64-Shipping.dll stays installed and untouched on disk; nothing is deleted, renamed or replaced.
 [*][b]Epic/EOS passthrough preserved[/b] (Epic launches, or mode=eos) — the EOS import table is left untouched and the original Re-Elected EOS online works as before: Epic friends, Epic invites, EOS lobbies and P2P, and the Epic overlay (Shift+F3).
 [*][b]Crossplay Steam ↔ Epic[/b] — EOS is the common transport. An Epic player keeps the defaults. A Steam player who wants to play with Epic players sets [online] mode=eos in sr4fix.ini and restarts; mode=steam is Steam ↔ Steam only. The mode is chosen once at game start.
-[*][b]Mode-aware Network menu[/b] — a Steam entry and an Epic entry sit next to the untouched System Link entry, with mode-aware notices and tooltips. The friend/invite list shows friends from the active channel and merges Steam and Epic friends when both channels are usable (rows are labelled [Steam] / [Epic] only when both are present). Steam invites/joins use Steam rich presence ("connect") and the Steam friends list; Epic invites/joins use the original EOS paths. The UI changes are made in memory (embedded patched Lua interface scripts) — no game files are changed.
-[*][b]Overlays[/b] — Steam overlay Shift+Tab works on Steam launches; the Epic overlay Shift+F3 is provided by the real EOS SDK in passthrough mode (mode=eos or Epic launch). On a Steam launch with mode=eos both overlays coexist.
+[*][b]Mode-aware Network menu[/b] — a Steam entry and an Epic entry sit next to the untouched System Link entry, with mode-aware notices and tooltips. The common Join friend screen shows friends from both channels when both are usable (rows are labelled " (Steam)" / " (Epic)" only when both are present). Steam invites/joins use Steam rich presence ("connect") and the Steam friends list; Epic invites/joins use the original EOS paths. The UI changes are made in memory (embedded patched Lua interface scripts) — no game files are changed.
+[*][b]Separate Steam and Epic invite entries (1.1.1)[/b] — in the in-game co-op options (co-op not started) there are two invite rows: [b]INVITE STEAM FRIENDS[/b] (Steam-only friend list, never Epic friends) and [b]INVITE EPIC FRIENDS[/b] (Epic-only native friend list, never Steam friends). Both are disabled while the game is not joinable; the Epic row is hidden in mode=steam. The lobby "Invite Friends" sub-view still merges both channels (for inviting either) with " (Epic)" / " (Steam)" suffixes.
+[*][b]Overlays[/b] — Steam overlay Shift+Tab works on Steam launches; the Epic overlay Shift+F3 is provided by the real EOS SDK in passthrough mode (mode=eos or Epic launch). On a Steam launch with mode=eos both overlays coexist. Opening an invite list automatically opens the matching friends overlay: EOS_UI_ShowFriends (Epic overlay) for the Epic invite list, ISteamFriends::ActivateGameOverlay("friends") (Steam overlay) for the Steam invite list; the lobby invite view opens the overlay of the active channel.
+[*][b]Unicode / Cyrillic friend names (1.1.1)[/b] — friend names and channel suffixes are re-encoded as VINT compact-wide UTF-16 strings (sr4fix_label), repairing UTF-8 and double-encoded EOS names under the game's "C" locale. Suffixes use parentheses, not square brackets (brackets are VINT token markup and showed as "[unrecognized: 'Steam']").
+[*][b]In-game sr4fix.ini settings (1.1.1)[/b] — six toggle rows on the PC co-op options screen edit the config in-game: SR4 MODE (RESTART) [auto/steam/eos], SR4 STABILITY PATCHES (RESTART), SR4 LOADING PATCHES (RESTART), SR4 ASYNC LOADING (RESTART), SR4 DIAGNOSTICS (RESTART) [OFF/ON] and SR4 VERBOSE LOG (LIVE) [OFF/ON]. Changes are saved to sr4fix.ini immediately (comments and unknown lines preserved); verbose applies live, the rest after a restart.
 [*][b]Stability patches, on by default[/b] (stability=1) — partner watchdog timeouts 20 s -> 120 s (two sites), presence/joinability refresh 3000 -> 1000 ms, Connect_Login retry 20000 -> 10000 ms. Optional loading patches are off by default (loading=1, loading_async=1; for A/B testing only, loading_async is medium risk).
 [*][b]DLC untouched[/b] — no DLC file, table, save or entitlement is modified, and no DLC ownership check is added or bypassed. DLC missions still require the DLC content to be present in the hosting player's install.
 [/list]
@@ -72,12 +75,12 @@ At startup the loader checks the SHA-256 of sr_hv.exe. On any other build (a Ste
 [*]Download [b]SR4_AltTab_Fix.zip[/b] from [url=https://github.com/donyspeak-afk/sr4-alttab-fix/releases/latest]GitHub Releases[/url] (or Nexus Mods) and extract it.
 [*]Copy [b]dinput8.dll[/b] into the game folder — the folder containing sr_hv.exe. In Steam: Library -> right-click Saints Row IV -> Manage -> Browse local files.
 [*]Start the game through Steam (or through Epic if you play on an Epic install).
-[*]Optional: create [b]sr4fix.ini[/b] next to dinput8.dll to choose an online mode or enable extra patches (see Configuration below). Without it, the defaults are used.
+[*]On first launch [b]sr4fix.ini[/b] is created automatically next to sr_hv.exe with the default settings (no manual file creation needed); edit it by hand or change the settings in-game (see Configuration below).
 [/list]
 
 The archive contains:
 [list]
-[*][b]dinput8.dll[/b] — the fix (version 1.1.0, 467,456 bytes, SHA-256 972F33AE4E5A8210E912C953EC512695DFEB4FBA43A4A17B1C6B91AA317F8AB6)
+[*][b]dinput8.dll[/b] — the fix (version 1.1.1, 502,784 bytes, SHA-256 0BDA445ACC555FE9223BC21BDF9C7606AA2DAF8576444D090479867733D4F8D4)
 [*][b]README.txt[/b] — installation, verification and uninstall notes
 [*][b]SUPPORTED_BUILD.txt[/b] — exact supported build identity and hashes
 [*][b]remove-fix.bat[/b] — optional uninstaller (drag the game folder onto it; no need to copy it into the game folder)
@@ -85,9 +88,9 @@ The archive contains:
 
 [line]
 
-[h2]CONFIGURATION — sr4fix.ini (optional)[/h2]
+[h2]CONFIGURATION — sr4fix.ini (auto-created, editable in-game)[/h2]
 
-Create sr4fix.ini next to sr_hv.exe. Missing keys use the defaults below; unknown keys are ignored.
+sr4fix.ini lives next to sr_hv.exe. If it is missing at launch, the loader creates it automatically with the commented defaults below (an existing file is never overwritten at startup). Missing keys use the defaults; unknown keys and comments are preserved when settings are saved.
 [code]
 [online]
 ; auto  = Steam-native shim on Steam launches, real EOS otherwise (default)
@@ -99,12 +102,12 @@ mode=auto
 stability=1       ; co-op watchdog/presence/connect-retry patches (default on)
 loading=0         ; scheduler/join Sleep(0) patches (opt-in)
 loading_async=0   ; experimental overlapped-cfile read pool set 1A (opt-in, medium risk)
-diagnostics=0     ; reserved diagnostics flag (no hook consumer in 1.1.0)
+diagnostics=0     ; reserved diagnostics flag (no hook consumer yet)
 
 [log]
 verbose=0         ; 1 = also write DEBUG lines to sr4_fix.log
 [/code]
-The online mode is selected once at game start and cannot be switched from the menu without restarting; an inactive channel in the Network menu shows a notice with instructions.
+On PC the same settings can be changed in-game: pause menu -> Co-op options (and the main-menu co-op options) shows the SR4 MODE (RESTART), SR4 STABILITY PATCHES (RESTART), SR4 LOADING PATCHES (RESTART), SR4 ASYNC LOADING (RESTART), SR4 DIAGNOSTICS (RESTART) and SR4 VERBOSE LOG (LIVE) toggle rows; toggling saves sr4fix.ini immediately. The online mode is selected once at game start and takes effect after a restart; an inactive channel in the Network menu shows a notice with instructions.
 
 [line]
 
@@ -113,7 +116,7 @@ The online mode is selected once at game start and cannot be switched from the m
 After launching the game, open [b]sr4_display_fix.log[/b] in the game folder. On the supported build it should start with:
 [code]
 dpi: pmv2_call=0 fallback_call=1
-SR4 Alt+Tab display fix loader 1.1.0
+SR4 Alt+Tab display fix loader 1.1.1
 build check: OK (Saints Row IV Steam app 206420 build 10919019, sr_hv.exe 1.0.7.1 (28,780,032 B, PE 2023-04-03))
 sr_hv.exe sha256=3528a583c78fc6586ef121c15d7a0136b80c1a8c18f7003b68abaa0f1e3df20b size=28780032
 ...
@@ -123,8 +126,8 @@ hotplug monitor thread: started
 
 The new features are logged to a separate [b]sr4_fix.log[/b] in the same folder. On a default Steam launch it contains:
 [code]
-===== SR4 Alt+Tab + Online Fix loader 1.1.0 (pid ...) =====
-config: file_loaded=0 mode=auto stability=1 loading=0 loading_async=0 diagnostics=0 verbose=0
+===== SR4 Alt+Tab + Online Fix loader 1.1.1 (pid ...) =====
+config: file_loaded=1 created=0 mode=auto stability=1 loading=0 loading_async=0 diagnostics=0 verbose=0
 display patches: all applied (hotplug thread started)
 patches[stability]: 4/4 applied
 patches[loading]: disabled by config
@@ -133,7 +136,7 @@ online: backend=steam-shim (...)
 online: Steam-native shim active (Steam lobbies + Steam P2P); Epic cross-play requires mode=eos
 ui: luaL_loadbuffer detour active at rva 0xd04110 (5-byte rel32 jmp), 8 embedded Lua scripts
 ui: game_is_pc_epicstore patched to false (STEAM mode; byte at rva 0x4f083f)
-ui: sr4fix_* bridge ready (7 functions, registered raw into globals per patched-script load)
+ui: sr4fix_* bridge ready (12 functions, registered raw into globals per patched-script load)
 loader init complete
 [/code]
 On an Epic launch or with mode=eos the online lines read [i]online: backend=eos-passthrough (...)[/i], [i]online: real EOS passthrough (EOS IAT untouched)[/i] and [i]ui: game_is_pc_epicstore left unchanged (EOS passthrough mode)[/i].
@@ -146,7 +149,7 @@ If you see [b]build check: UNSUPPORTED game build[/b], the game was updated or i
 
 [list]
 [*][b]Online modes are per launch.[/b] The Steam-native backend and real EOS cannot run at the same time in one process: mode=auto on a Steam launch (or mode=steam) uses the Steam-native backend, an Epic launch or mode=eos uses real EOS. Crossplay Steam ↔ Epic requires the Steam player to set mode=eos. A Steam-native player cannot see or join an Epic/EOS-mode player (expected, not a bug).
-[*][b]Live verification status.[/b] Version 1.1.0 is verified offline only (clean /W4 build, 19/19 patch sites verified, unit tests, Lua 5.1 mock UI scenarios, patch simulations). Real two-account co-op testing (Steam ↔ Steam, Epic ↔ Epic, Steam mode=eos ↔ Epic, overlays Shift+Tab / Shift+F3, invites/joins, mission loading and disconnect behaviour) has not been performed yet and is still required. If something misbehaves, set verbose=1 in sr4fix.ini and attach sr4_fix.log.
+[*][b]Live verification status.[/b] Version 1.1.1 is verified offline (clean /W4 build, 19/19 patch sites verified, unit tests, Lua 5.1 mock UI scenarios 25/25, patch simulations) plus local single-account launch checks of the loader, bridge and patched UI. Real two-account co-op testing (Steam ↔ Steam, Epic ↔ Epic, Steam mode=eos ↔ Epic, overlays Shift+Tab / Shift+F3, invites/joins, Cyrillic names, mission loading and disconnect behaviour) is still required with two accounts. If something misbehaves, set verbose=1 (in sr4fix.ini or in-game via SR4 VERBOSE LOG) and attach sr4_fix.log.
 [*][b]DLC is untouched.[/b] No DLC file, table, save or entitlement is modified and no DLC ownership check is added or bypassed; DLC missions require the DLC content on the hosting player's install.
 [*]In Fullscreen mode the resolution in display.ini must match the monitor resolution (for example 1920x1080), otherwise the borderless window does not cover the whole screen. Use the game's Windowed mode for other resolutions.
 [*]Only one dinput8.dll can be in the game folder. It conflicts with other mods/loaders that use the same dinput8.dll proxy name.

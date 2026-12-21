@@ -8,6 +8,14 @@ local ID_FF							= 4
 local ID_VIEW_GAMERCARD			= 5
 local ID_CHECK_MESSAGES 		= 6
 local ID_DISABLE_XPLAY          = 7 -- DSFL p.wuttke: Option to disable cross-play for Epic build
+local ID_INVITE_STEAM           = 8 -- SR4 Fix: Steam friends invite entry
+local ID_INVITE_EPIC            = 9 -- SR4 Fix: Epic friends invite entry
+local ID_CFG_MODE               = 10 -- SR4 Fix: sr4fix.ini online mode
+local ID_CFG_STABILITY          = 11 -- SR4 Fix: sr4fix.ini stability patches
+local ID_CFG_LOADING            = 12 -- SR4 Fix: sr4fix.ini loading patches
+local ID_CFG_LOADING_ASYNC      = 13 -- SR4 Fix: sr4fix.ini async loading patches
+local ID_CFG_DIAGNOSTICS        = 14 -- SR4 Fix: sr4fix.ini diagnostics
+local ID_CFG_VERBOSE            = 15 -- SR4 Fix: sr4fix.ini verbose log (live)
 
 local Anims = {}
 local Check_messages_button = {
@@ -60,6 +68,142 @@ local Disable_xplay_button = {
 	current_value = game_get_coop_disable_xplay() and 2 or 1,
 }
 -- END DSFL
+-- BEGIN SR4 Fix: in-game sr4fix.ini settings + separate Steam/Epic invite rows
+local function Sr4_cfg_options(key)
+	if key == "mode" then
+		return { "auto", "steam", "eos" }
+	end
+	return { "OFF", "ON" }
+end
+
+local function Sr4_cfg_index(key)
+	local v = nil
+	if sr4fix_cfg_get ~= nil then
+		v = sr4fix_cfg_get(key)
+	end
+	if key == "mode" then
+		if v == "steam" then
+			return 2
+		elseif v == "eos" then
+			return 3
+		end
+		return 1
+	end
+	if v == "1" or v == "ON" or v == "on" or v == "true" then
+		return 2
+	end
+	return 1
+end
+
+local function Sr4_make_cfg_row(id, label, key)
+	return {
+		type = TYPE_TOGGLE,
+		label = label,
+		options = Sr4_cfg_options(key),
+		current_value = Sr4_cfg_index(key),
+		id = id,
+	}
+end
+
+local function Sr4_make_invite_row(id, label, disabled)
+	return {
+		type = TYPE_BUTTON,
+		label = label,
+		id = id,
+		disabled = disabled,
+		toggle_disabled = disabled,
+	}
+end
+
+local function Sr4_is_cfg_id(id)
+	return id == ID_CFG_MODE or id == ID_CFG_STABILITY or id == ID_CFG_LOADING
+		or id == ID_CFG_LOADING_ASYNC or id == ID_CFG_DIAGNOSTICS or id == ID_CFG_VERBOSE
+end
+
+local function Sr4_cfg_key_for_id(id)
+	if id == ID_CFG_MODE then
+		return "mode"
+	elseif id == ID_CFG_STABILITY then
+		return "stability"
+	elseif id == ID_CFG_LOADING then
+		return "loading"
+	elseif id == ID_CFG_LOADING_ASYNC then
+		return "loading_async"
+	elseif id == ID_CFG_DIAGNOSTICS then
+		return "diagnostics"
+	elseif id == ID_CFG_VERBOSE then
+		return "verbose"
+	end
+	return nil
+end
+
+local function Sr4_apply_cfg_option(id)
+	local key = Sr4_cfg_key_for_id(id)
+	if key == nil then
+		return
+	end
+	local item = List:get_data_from_id(id)
+	local idx = 1
+	if item ~= nil and item.current_value ~= nil then
+		idx = item.current_value
+	end
+	local value = "0"
+	if key == "mode" then
+		if idx == 2 then
+			value = "steam"
+		elseif idx == 3 then
+			value = "eos"
+		else
+			value = "auto"
+		end
+	elseif idx == 2 then
+		value = "1"
+	end
+	local ok = false
+	if sr4fix_cfg_set ~= nil then
+		ok = sr4fix_cfg_set(key, value) == true
+	end
+	if not ok then
+		dialog_box_message("MENU_TITLE_WARNING", "Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.")
+	end
+end
+
+local function Sr4_invite_checks(channel)
+	if game_is_connected_to_network() == false then
+		if game_get_platform() ~= "NX64" then
+			dialog_box_message("MENU_TITLE_WARNING", "NO_NETWORK_CONNECTION")
+		end
+		return false
+	end
+	if channel == "epic" and game_is_connected_to_service() == false then
+		if game_get_platform() == "NX64" then
+			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_NX64")
+		elseif game_is_pc_epicstore() == true then
+			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_EPIC")
+		elseif game_get_platform() == "PC" and (game_get_sub_platform() ~= "PCGP") then
+			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN")
+		elseif (game_get_platform() == "XBOX360") or (game_get_platform() == "XBOX3") or (game_get_sub_platform() == "PCGP") then
+			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_XBOX")
+		else
+			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_PS3")
+		end
+		return false
+	end
+	if game_is_signed_in() == false then
+		if game_get_platform() == "NX64" then
+			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN_NX64")
+		elseif game_get_platform() == "PC" and (game_get_sub_platform() ~= "PCGP") then
+			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN")
+		elseif (game_get_platform() == "XBOX360") or (game_get_platform() == "XBOX3") or (game_get_sub_platform() == "PCGP") then
+			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN")
+		else
+			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN_PS3")
+		end
+		return false
+	end
+	return true
+end
+-- END SR4 Fix
 local Data = {}
 local Input_tracker
 local Mouse_input_tracker
@@ -114,13 +258,24 @@ function pause_co_op_build_data()
 	else
 		-- In Game, coop not started
 		if not game_is_syslink() and game_get_platform() ~= "NX64" and game_get_sub_platform() ~= "PCGP" then
-			Data[#Data + 1] = Invite_button
-			if game_is_joinable() == false then
-				Data[#Data].disabled = true
-				Data[#Data].toggle_disabled = true
+			if game_get_platform() == "PC" then
+				-- SR4 Fix: explicit Steam / Epic invite entries (separate friend lists + overlays).
+				local can_invite = (game_is_joinable() ~= false)
+				if Sr4_is_steam_mode() or Sr4_steam_available() then
+					Data[#Data + 1] = Sr4_make_invite_row(ID_INVITE_STEAM, "INVITE STEAM FRIENDS", not can_invite)
+				end
+				if not Sr4_is_steam_mode() then
+					Data[#Data + 1] = Sr4_make_invite_row(ID_INVITE_EPIC, "INVITE EPIC FRIENDS", not can_invite)
+				end
 			else
-				Data[#Data].disabled = false
-				Data[#Data].toggle_disabled = false
+				Data[#Data + 1] = Invite_button
+				if game_is_joinable() == false then
+					Data[#Data].disabled = true
+					Data[#Data].toggle_disabled = true
+				else
+					Data[#Data].disabled = false
+					Data[#Data].toggle_disabled = false
+				end
 			end
 		end
 		if game_get_platform() ~= "NX64" and game_get_sub_platform() ~= "PCGP" then -- DSFL n.pfaff: remove privacy choice
@@ -134,6 +289,17 @@ function pause_co_op_build_data()
 		Data[#Data + 1] = Disable_xplay_button
 	end
 	-- END DSFL
+
+	-- BEGIN SR4 Fix: sr4fix.ini settings editable in-game (saved immediately).
+	if game_get_platform() == "PC" then
+		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_MODE, "SR4 MODE (RESTART)", "mode")
+		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_STABILITY, "SR4 STABILITY PATCHES (RESTART)", "stability")
+		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_LOADING, "SR4 LOADING PATCHES (RESTART)", "loading")
+		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_LOADING_ASYNC, "SR4 ASYNC LOADING (RESTART)", "loading_async")
+		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_DIAGNOSTICS, "SR4 DIAGNOSTICS (RESTART)", "diagnostics")
+		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_VERBOSE, "SR4 VERBOSE LOG (LIVE)", "verbose")
+	end
+	-- END SR4 Fix
 end
 
 function pause_co_op_menu_init()
@@ -215,8 +381,8 @@ function pause_co_op_menu_nav_down(event, acceleration)
 end
 
 function pause_co_op_menu_nav_left(event, acceleration)
-	-- only host can change this guy
-	if not game_get_is_host() and In_pause_menu == true then
+	-- only host can change this guy (SR4 Fix settings rows are exempt)
+	if not game_get_is_host() and In_pause_menu == true and not Sr4_is_cfg_id(List:get_id()) then
 		return
 	end
 
@@ -227,8 +393,8 @@ function pause_co_op_menu_nav_left(event, acceleration)
 end
 
 function pause_co_op_menu_nav_right(event, acceleration)
-	-- only host can change this guy
-	if not game_get_is_host() and In_pause_menu == true then
+	-- only host can change this guy (SR4 Fix settings rows are exempt)
+	if not game_get_is_host() and In_pause_menu == true and not Sr4_is_cfg_id(List:get_id()) then
 		return
 	end
 
@@ -247,51 +413,39 @@ function pause_co_op_menu_button_a(event, acceleration)
 			return
 		end
 	
-		if not game_get_is_host() and In_pause_menu == true then
+		if not game_get_is_host() and In_pause_menu == true and not Sr4_is_cfg_id(current_id) then
 			return
 		end
 		
 		--set the screen data to the list data
 		Data = List:return_data()
 		
-		local current_id = List:get_id()
+		current_id = List:get_id()
 		menu_common_stack_add(current_id)
-		if current_id == ID_INVITE then
-			-- See if we're connected to the network even...
-			if game_is_connected_to_network() == false then
-				if game_get_platform() ~= "NX64" then -- DSFL jfk
-					dialog_box_message("MENU_TITLE_WARNING", "NO_NETWORK_CONNECTION")
-				end
+		if current_id == ID_INVITE_STEAM then
+			-- SR4 Fix: Steam friends invite only (Steam overlay opens on the invite screen).
+			if Sr4_invite_checks("steam") == false then
 				return
 			end
-			-- See if we're connected to PSN or XBL
-			if game_is_connected_to_service() == false then
-				if game_get_platform() == "NX64" then
-					dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_NX64")
-				elseif game_is_pc_epicstore() == true then
-					dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_EPIC")
-				elseif game_get_platform() == "PC" and (game_get_sub_platform() ~= "PCGP") then
-					dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN")
-				elseif (game_get_platform() == "XBOX360") or (game_get_platform() == "XBOX3") or (game_get_sub_platform() == "PCGP") then
-					dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_XBOX")
-				else 				
-					dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_PS3")
-				end
+			Sr4_state.invite_channel = "steam"
+			Coop_connect_operation = COOP_INVITE_LIST
+			menu_common_transition_push("pause_invite_friends")
+			return
+		elseif current_id == ID_INVITE_EPIC then
+			-- SR4 Fix: Epic friends invite only (EOS friends overlay opens on the invite screen).
+			if Sr4_invite_checks("epic") == false then
 				return
 			end
-			--see if we're on a profile
-			if game_is_signed_in() == false then
-				if game_get_platform() == "NX64" then
-					dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN_NX64")
-				elseif game_get_platform() == "PC" and (game_get_sub_platform() ~= "PCGP") then
-					dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN")
-				elseif (game_get_platform() == "XBOX360") or (game_get_platform() == "XBOX3") or (game_get_sub_platform() == "PCGP") then
-					dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN")
-				else
-					dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN_PS3")
-				end
+			Sr4_state.invite_channel = "epic"
+			Coop_connect_operation = COOP_INVITE_LIST
+			menu_common_transition_push("pause_invite_friends")
+			return
+		elseif current_id == ID_INVITE then
+			-- Legacy single invite row (non-PC platforms).
+			if Sr4_invite_checks("epic") == false then
 				return
 			end
+			Sr4_state.invite_channel = Sr4_invite_channel()
 			Coop_connect_operation = COOP_INVITE_LIST
 			menu_common_transition_push("pause_invite_friends")
 			return
@@ -331,8 +485,12 @@ function update_option(option_id)
 	-- BEGIN DSFL p.wuttke: Option to disable cross-play for Epic build
 	elseif option_id == ID_DISABLE_XPLAY then
 		game_set_coop_disable_xplay(List:get_data_from_id(ID_DISABLE_XPLAY).current_value > 1)
-	end
 	-- END DSFL
+	-- BEGIN SR4 Fix: persist sr4fix.ini toggles
+	elseif Sr4_is_cfg_id(option_id) then
+		Sr4_apply_cfg_option(option_id)
+	-- END SR4 Fix
+	end
 end
 
 function pause_co_op_menu_button_b(event, acceleration)
@@ -440,7 +598,7 @@ end
 -- _CatchNilAssignment when it returns nil (__newindex fires even for nil).
 -- Only create the global once; later loads reuse it via _GetDynamicGlobal.
 if _GetAnyGlobalSilent("Sr4_state") == nil then
-	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "" }
+	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "" }
 end
 
 function Sr4_is_steam_mode()
@@ -449,6 +607,78 @@ end
 
 function Sr4_steam_available()
 	return sr4fix_steam_available() == true
+end
+
+-- Encodes a friend name (+ optional ASCII suffix such as " (Steam)") as a
+-- VINT compact-wide string blob so Cyrillic/Unicode names render as proper
+-- UTF-16 even under the game's "C" locale (see sr4fix_label in sr4_ui.c).
+function Sr4_make_label(name, suffix)
+	if name == nil then
+		name = ""
+	end
+	if suffix == nil then
+		suffix = ""
+	end
+	if sr4fix_label ~= nil then
+		local out = sr4fix_label(name, suffix)
+		if out ~= nil then
+			return out
+		end
+	end
+	if suffix ~= "" then
+		return name .. suffix
+	end
+	return name
+end
+
+-- Channel of an open invite list ("steam" or "epic"). Explicitly chosen by
+-- the Steam/Epic invite rows in pause_co_op_menu; falls back to mode/coop
+-- channel when the screen was pushed from elsewhere.
+function Sr4_invite_channel()
+	local ch = Sr4_state.invite_channel
+	if ch == "steam" then
+		if Sr4_is_steam_mode() or Sr4_steam_available() then
+			return "steam"
+		end
+		return "epic"
+	elseif ch == "epic" then
+		if not Sr4_is_steam_mode() then
+			return "epic"
+		end
+		return "steam"
+	end
+	if Sr4_is_steam_mode() then
+		return "steam"
+	end
+	if Sr4_state.coop_channel == "steam" and Sr4_steam_available() then
+		return "steam"
+	end
+	return "epic"
+end
+
+-- Channel used for the lobby invite sub-view overlay: follows the online
+-- entry row chosen in the main menu (Steam/Epic), mode fallback = Epic.
+function Sr4_lobby_invite_channel()
+	if Sr4_is_steam_mode() then
+		return "steam"
+	end
+	if Sr4_state.coop_channel == "steam" and Sr4_steam_available() then
+		return "steam"
+	end
+	return "epic"
+end
+
+function Sr4_open_overlay_for_channel(ch)
+	if ch == "steam" then
+		if sr4fix_open_steam_overlay ~= nil then
+			return sr4fix_open_steam_overlay() == true
+		end
+		return false
+	end
+	if sr4fix_open_epic_overlay ~= nil then
+		return sr4fix_open_epic_overlay() == true
+	end
+	return false
 end
 
 function Sr4_notice_steam_unavailable()
@@ -516,7 +746,7 @@ local function Sr4_sort_steam_rows(rows)
 	end
 end
 
-function Sr4_append_steam_friend_rows(data, count, list_kind)
+function Sr4_append_steam_friend_rows(data, count, list_kind, merge_labels)
 	if data == nil then
 		data = {}
 	end
@@ -543,7 +773,8 @@ function Sr4_append_steam_friend_rows(data, count, list_kind)
 			if keep then
 				local row = {
 					type = TYPE_BUTTON,
-					label = name,
+					label = Sr4_make_label(name),
+					raw_label = name,
 					invite_tag = name,
 					channel = "steam",
 					tag = tag,
@@ -569,7 +800,7 @@ function Sr4_append_steam_friend_rows(data, count, list_kind)
 		data[count] = row
 		added = added + 1
 	end
-	if added > 0 then
+	if added > 0 and merge_labels == true then
 		local epic_count = 0
 		for i = 1, old_count do
 			if data[i] ~= nil and data[i].channel == "epic" then
@@ -579,11 +810,13 @@ function Sr4_append_steam_friend_rows(data, count, list_kind)
 		if epic_count > 0 then
 			for i = 1, old_count do
 				if data[i] ~= nil and data[i].channel == "epic" then
-					data[i].label = data[i].label .. " [Epic]"
+					data[i].label = Sr4_make_label(data[i].raw_label or data[i].label, " (Epic)")
 				end
 			end
 			for i = old_count + 1, count do
-				data[i].label = data[i].label .. " [Steam]"
+				if data[i] ~= nil then
+					data[i].label = Sr4_make_label(data[i].raw_label or data[i].label, " (Steam)")
+				end
 			end
 		end
 	end

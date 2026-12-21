@@ -1,10 +1,11 @@
 SR4 Alt+Tab + monitor hot-plug + online fix — supported game build
 ==================================================================
 
-Loader : SR4 Alt+Tab + Online Fix 1.1.0 (x64 dinput8.dll proxy)
+Loader : SR4 Alt+Tab + Online Fix 1.1.1 (x64 dinput8.dll proxy)
 Project: https://github.com/donyspeak-afk/sr4-alttab-fix
 Saved  : 2026-12-21 (display fix 1.0.x test notes 2026-12-20; online shim + Lua UI +
-         extra patch groups 1.1.0 2026-12-21)
+         extra patch groups 1.1.0 2026-12-21; invite/overlay/Unicode/config
+         follow-up 1.1.1 2026-12-21)
 
 IMPORTANT
 ---------
@@ -55,15 +56,17 @@ Original display.ini used during tests (3,541 bytes)
   Values         : ResolutionWidth=1920, ResolutionHeight=1080, RefreshRate=60,
                    Fullscreen=true, DisplayIndex=0
 
-Loader release 1.1.0
+Loader release 1.1.1
 --------------------
 DLL            : dinput8.dll (x64 proxy + loader + online shim + Lua UI layer)
-  Size         : 467,456 bytes
-  SHA-256      : 972F33AE4E5A8210E912C953EC512695DFEB4FBA43A4A17B1C6B91AA317F8AB6
+  Size         : 502,784 bytes
+  SHA-256      : 0BDA445ACC555FE9223BC21BDF9C7606AA2DAF8576444D090479867733D4F8D4
   Install path : <game folder>\dinput8.dll
-  Optional cfg : <game folder>\sr4fix.ini ([online] mode=auto|steam|eos;
-                 [patches] stability=1, loading=0, loading_async=0, diagnostics=0;
-                 [log] verbose=0)
+  Config       : <game folder>\sr4fix.ini — auto-created on first launch with the
+                 commented default template (never overwritten at startup);
+                 editable in-game (pause menu -> Co-op options -> SR4 ... rows) or
+                 by hand: [online] mode=auto|steam|eos; [patches] stability=1,
+                 loading=0, loading_async=0, diagnostics=0; [log] verbose=0
   Logs         : <game folder>\sr4_display_fix.log (display fix / hotplug, unchanged
                                               from 1.0.x, appended every launch)
                  <game folder>\sr4_fix.log (config, online backend, patch groups,
@@ -84,7 +87,7 @@ Expected log on this build
 --------------------------
 sr4_display_fix.log:
   dpi: pmv2_call=0 fallback_call=1
-  SR4 Alt+Tab display fix loader 1.1.0
+  SR4 Alt+Tab display fix loader 1.1.1
   build check: OK (Saints Row IV Steam app 206420 build 10919019, sr_hv.exe 1.0.7.1 (28,780,032 B, PE 2023-04-03))
   sr_hv.exe sha256=3528a583c78fc6586ef121c15d7a0136b80c1a8c18f7003b68abaa0f1e3df20b size=28780032
   ...
@@ -92,8 +95,8 @@ sr4_display_fix.log:
   hotplug monitor thread: started
 
 sr4_fix.log (lines prefixed with [HH:MM:SS.mmm][pid:tid][INF]):
-  ===== SR4 Alt+Tab + Online Fix loader 1.1.0 (pid ...) =====
-  config: file_loaded=0 mode=auto stability=1 loading=0 loading_async=0 diagnostics=0 verbose=0
+  ===== SR4 Alt+Tab + Online Fix loader 1.1.1 (pid ...) =====
+  config: file_loaded=1 created=0 mode=auto stability=1 loading=0 loading_async=0 diagnostics=0 verbose=0
   display patches: all applied (hotplug thread started)
   patches[stability]: 4/4 applied
   patches[loading]: disabled by config
@@ -106,11 +109,12 @@ sr4_fix.log (lines prefixed with [HH:MM:SS.mmm][pid:tid][INF]):
   ui: luaL_loadbuffer detour active at rva 0xd04110 (5-byte rel32 jmp), 8 embedded Lua scripts
   ui: game_is_pc_epicstore patched to false (STEAM mode; byte at rva 0x4f083f)
     or: ui: game_is_pc_epicstore left unchanged (EOS passthrough mode)
-  ui: sr4fix_* bridge ready (7 functions, registered raw into globals per patched-script load)
+  ui: sr4fix_* bridge ready (12 functions, registered raw into globals per patched-script load)
   loader init complete
+  (first launch with no sr4fix.ini: config: file_loaded=1 created=1 ...)
 
 On any other sr_hv.exe the first lines are instead:
-  SR4 Alt+Tab display fix loader 1.1.0
+  SR4 Alt+Tab display fix loader 1.1.1
   build check: UNSUPPORTED game build, sr_hv.exe sha256=<actual> size=<actual>
   supported build: Saints Row IV Steam app 206420 build 10919019, sr_hv.exe 1.0.7.1 (...)
   expected sr_hv.exe sha256=3528a583c78fc6586ef121c15d7a0136b80c1a8c18f7003b68abaa0f1e3df20b
@@ -211,24 +215,32 @@ Tested 2026-12-20 (display fix 1.0.2, unchanged in 1.1.0):
     UNSUPPORTED and no patches;
   - installed display.ini remained byte-identical to the original after tests.
 
-Verified offline 2026-12-21 (release 1.1.0; no live two-account co-op test was possible
+Verified offline 2026-12-21 (release 1.1.1; no live two-account co-op test was possible
 in this environment):
-  - all 16 src\*.c compile clean with MSVC x64 /W4 (link.cmd -> dinput8_test.dll 467,456 B;
-    build.ps1 -> dist\dinput8.dll 467,456 B SHA-256 972F33AE...F8AB6 + zip);
+  - all 16 src\*.c compile clean with MSVC x64 /W4 (build.ps1 -> dist\dinput8.dll 502,784 B
+    SHA-256 0BDA445A...F8D4 + zip);
   - tools\verify_build.py on the installed sr_hv.exe: PASS for SHA-256/size/PE fields and
     all 19 patch sites (9 display + 4 stability + 3 loading + 3 loading_async), no range
-    overlaps, no overlap with the EOS IAT (0x1400110..0x14003E8);
-  - test_core.exe: RESULT: ALL OK (config/online/IAT helpers);
+    overlaps, no overlap with the EOS IAT (0x1400110..0x14003E8); prints loader 1.1.1;
+  - test_core.exe: RESULT: ALL OK — includes sr4fix.ini auto-create (default template,
+    create-only-once), get/set/validation, in-place save preserving comments and unknown
+    keys, duplicate removal, missing key append;
   - test_shim.exe: RESULT: ALL OK (190 ok, 0 failed) — identity codec, callback queue,
     async auth/connect, sessions/search/invites, presence, friends/userinfo, P2P, Steam
     layer, callback layouts + ring-tail zeroing, Shutdown/Release/Platform_Create lifecycle;
-  - test_ui.exe: 95 ok, 0 failed — chunkname matching, strict SteamID decimal parsing,
-    connect-string parsing, safe install-failure path on a non-game module;
-  - tools\lua_ui\test_ui_mock.py (lupa Lua 5.1): ALL OK 21/21 scenarios, 282 checks —
-    top-menu Steam/Epic rows, tooltips, notices, friend list merge/sort, invite/join flows,
-    lobby invite view, display_cal deferred join, pause co-op operation;
-  - sim_extra_patches.py pass; 07_manifest_sim.py ALL CHECKS PASSED; embedded Lua data
-    matches tools\lua_ui\patch_lua.py output; banned-stdlib check clean.
+  - test_ui.exe: 117 ok, 0 failed — chunkname matching, strict SteamID decimal parsing,
+    connect-string parsing, safe install-failure path, CGameID AppID mask, VINT label
+    encoder (Cyrillic UTF-8, mojibake repair, suffixes, emoji surrogate pairs, truncation);
+  - tools\lua_ui\test_ui_mock.py (lupa Lua 5.1): ALL OK 25/25 scenarios, 400 checks —
+    top-menu Steam/Epic rows, tooltips, notices, friend list merge/sort, channel-separated
+    invite lists (Epic-only / Steam-only + overlays, headers), split invite rows on all
+    mode/availability/joinability combinations, in-game config rows/toggles/save failure,
+    lobby invite view + overlay channel fallback, display_cal deferred join, pause co-op
+    operation, "(Steam)"/"(Epic)" suffixes;
+  - embedded Lua data matches tools\lua_ui\patch_lua.py output; banned-stdlib check clean.
+  - Local single-account launch checks (1.1.1): auto-create of sr4fix.ini, log lines
+    created=1/file_loaded=1, bridge 12 functions, patched Lua scripts loaded, in-game
+    co-op options rows and invite-header/overlay calls (recorded in sr4_fix.log).
   - NOT YET DONE: live two-account testing of Steam<->Steam, Epic<->Epic, Steam mode=eos <->
-    Epic crossplay, Shift+Tab / Shift+F3 overlays, invites/joins, mission loading and
-    disconnect behaviour.
+    Epic crossplay, Shift+Tab / Shift+F3 overlays, invites/joins, Cyrillic names, mission
+    loading and disconnect behaviour.

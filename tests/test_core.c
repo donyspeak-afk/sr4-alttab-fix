@@ -30,19 +30,44 @@ static DWORD WINAPI my_GetCurrentProcessId(void) {
 static int g_fail = 0;
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s (line %d)\n", msg, __LINE__); g_fail++; } else { printf("ok: %s\n", msg); } } while (0)
 
-static void write_ini(const char *text) {
-    wchar_t exe[MAX_PATH], path[MAX_PATH + 32];
+static void ini_full_path(wchar_t *path) {
+    wchar_t exe[MAX_PATH];
     DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
-    HANDLE h;
-    DWORD wr = 0;
     while (n > 0 && exe[n - 1] != L'\\' && exe[n - 1] != L'/') n--;
     exe[n] = 0;
     wsprintfW(path, L"%ssr4fix.ini", exe);
+}
+
+static void delete_ini(void) {
+    wchar_t path[MAX_PATH + 32];
+    ini_full_path(path);
+    DeleteFileW(path);
+}
+
+static void write_ini(const char *text) {
+    wchar_t path[MAX_PATH + 32];
+    HANDLE h;
+    DWORD wr = 0;
+    ini_full_path(path);
     h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h != INVALID_HANDLE_VALUE) {
         WriteFile(h, text, (DWORD)strlen(text), &wr, NULL);
         CloseHandle(h);
     }
+}
+
+static int read_ini(char *buf, int cap) {
+    wchar_t path[MAX_PATH + 32];
+    HANDLE h;
+    DWORD got = 0;
+    ini_full_path(path);
+    buf[0] = 0;
+    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (!ReadFile(h, buf, (DWORD)(cap - 1), &got, NULL)) got = 0;
+    CloseHandle(h);
+    buf[got] = 0;
+    return 1;
 }
 
 int main(void) {
@@ -76,13 +101,49 @@ int main(void) {
     sr4_iat_uninstall(&e, 1);
 
     /* ---- 2. config ---- */
+    {
+        char buf[1024], val[32];
+        delete_ini();
+        sr4_config_load();
+        CHECK(g_sr4_cfg.created == 1 && g_sr4_cfg.loaded == 1, "missing ini auto-created");
+        CHECK(g_sr4_cfg.online_mode == SR4_ONLINE_AUTO && g_sr4_cfg.stability == 1 && g_sr4_cfg.loading == 0 &&
+              g_sr4_cfg.loading_async == 0 && g_sr4_cfg.diagnostics == 0 && g_sr4_cfg.verbose == 0,
+              "auto-created ini uses defaults");
+        CHECK(read_ini(buf, (int)sizeof(buf)) && strstr(buf, "[online]") && strstr(buf, "mode=auto") &&
+              strstr(buf, "stability=1"), "created ini file has default template");
+        sr4_config_load();
+        CHECK(g_sr4_cfg.created == 0 && g_sr4_cfg.loaded == 1, "existing ini is not re-created");
+        CHECK(sr4_config_get("mode", val, (int)sizeof(val)) && strcmp(val, "auto") == 0, "cfg_get mode=auto");
+        CHECK(sr4_config_get("stability", val, (int)sizeof(val)) && strcmp(val, "1") == 0, "cfg_get stability=1");
+        CHECK(!sr4_config_get("bogus", val, (int)sizeof(val)), "cfg_get unknown key fails");
+        CHECK(sr4_config_set("stability", "0") == 1 && g_sr4_cfg.stability == 0, "cfg_set stability=0");
+        CHECK(sr4_config_set("mode", "eos") == 1 && g_sr4_cfg.online_mode == SR4_ONLINE_EOS, "cfg_set mode=eos");
+        CHECK(sr4_config_set("loading", "on") == 1 && g_sr4_cfg.loading == 1, "cfg_set loading=on");
+        CHECK(sr4_config_set("loading_async", "1") == 1 && g_sr4_cfg.loading_async == 1, "cfg_set loading_async=1");
+        CHECK(sr4_config_set("verbose", "1") == 1 && g_sr4_cfg.verbose == 1, "cfg_set verbose=1");
+        CHECK(sr4_config_set("mode", "bogus") == 0 && g_sr4_cfg.online_mode == SR4_ONLINE_EOS, "cfg_set rejects bad mode");
+        CHECK(sr4_config_set("bogus", "1") == 0, "cfg_set rejects unknown key");
+        sr4_config_set("verbose", "0");
+        sr4_config_load();
+        CHECK(g_sr4_cfg.created == 0 && g_sr4_cfg.loaded == 1 && g_sr4_cfg.online_mode == SR4_ONLINE_EOS &&
+              g_sr4_cfg.stability == 0 && g_sr4_cfg.loading == 1 && g_sr4_cfg.loading_async == 1 &&
+              g_sr4_cfg.verbose == 0, "cfg_set values persisted to ini");
+    }
+    write_ini("; test config\r\n[online]\r\nmode = steam ; inline comment\r\ncustom = keepme\r\n[patches]\r\nstability = 0\r\nloading = on\r\ndiagnostics = 1\r\n[log]\r\nverbose = true\r\n");
     sr4_config_load();
-    CHECK(!g_sr4_cfg.loaded && g_sr4_cfg.online_mode == SR4_ONLINE_AUTO && g_sr4_cfg.stability == 1 && g_sr4_cfg.loading == 0 && g_sr4_cfg.diagnostics == 0 && g_sr4_cfg.verbose == 0, "defaults without ini");
-    write_ini("; test config\r\n[online]\r\nmode = steam ; inline comment\r\n[patches]\r\nstability = 0\r\nloading = on\r\ndiagnostics = 1\r\n[log]\r\nverbose = true\r\n");
-    sr4_config_load();
-    CHECK(g_sr4_cfg.loaded, "ini loaded");
+    CHECK(g_sr4_cfg.loaded && g_sr4_cfg.created == 0, "ini loaded");
     CHECK(g_sr4_cfg.online_mode == SR4_ONLINE_STEAM, "mode=steam parsed");
     CHECK(g_sr4_cfg.stability == 0 && g_sr4_cfg.loading == 1 && g_sr4_cfg.diagnostics == 1 && g_sr4_cfg.verbose == 1, "patches/log parsed");
+    {
+        char buf[1024];
+        CHECK(sr4_config_set("diagnostics", "0") == 1, "in-place save succeeds");
+        CHECK(read_ini(buf, (int)sizeof(buf)) && strstr(buf, "; test config") && strstr(buf, "custom = keepme"), "save preserves comments/unknown keys");
+        CHECK(strstr(buf, "[patches]") && strstr(buf, "loading_async=0"), "save appends missing keys");
+        sr4_config_load();
+        CHECK(g_sr4_cfg.online_mode == SR4_ONLINE_STEAM && g_sr4_cfg.stability == 0 && g_sr4_cfg.loading == 1 &&
+              g_sr4_cfg.loading_async == 0 && g_sr4_cfg.diagnostics == 0 && g_sr4_cfg.verbose == 1,
+              "saved config reloads with updated value and preserved others");
+    }
     write_ini("[online]\nmode=eos\n");
     sr4_config_load();
     CHECK(g_sr4_cfg.online_mode == SR4_ONLINE_EOS && g_sr4_cfg.stability == 1 && g_sr4_cfg.loading == 0, "mode=eos parsed; defaults restored");
@@ -121,7 +182,7 @@ int main(void) {
     SetEnvironmentVariableA("SteamGameId", NULL);
 
     sr4_log_close();
-    remove("sr4fix.ini");
+    delete_ini();
     printf(g_fail ? "RESULT: %d FAILURES\n" : "RESULT: ALL OK\n", g_fail);
     return g_fail ? 1 : 0;
 }

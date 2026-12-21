@@ -117,6 +117,7 @@ end
 -- ---------------------------------------------------------------------------
 CONF = {}
 H = {}
+CFG = {}
 FRIENDS = {}
 EPIC_FRIENDS = {}
 
@@ -138,9 +139,22 @@ function ENV.default_conf()
 		validator_result = 1,
 		is_host = true,
 		coop_starting = false,
+		coop_active = false,
+		cfg_save_ok = true,
 		syslink = false,
 		online_privilege = true,
 		native_responder = false,
+	}
+end
+
+function ENV.default_cfg()
+	return {
+		mode = "auto",
+		stability = "1",
+		loading = "0",
+		loading_async = "0",
+		diagnostics = "0",
+		verbose = "0",
 	}
 end
 
@@ -153,11 +167,13 @@ function ENV.clear_events()
 		syslink_start = 0, syslink_stop = 0, syslink_join = {}, gamercard = {},
 		joiner_in_progress = {}, audio = {}, misc = {}, props = {}, respawn = {},
 		epic_join_calls = {}, acceptor = {}, lobby_invite_calls = {},
+		overlay = { steam = 0, epic = 0 }, cfg_sets = {}, label_calls = {},
 	}
 end
 
 function ENV.reset()
 	CONF = ENV.default_conf()
+	CFG = ENV.default_cfg()
 	FRIENDS = {}
 	EPIC_FRIENDS = {}
 	ENV.delay_stop = false
@@ -238,6 +254,7 @@ end
 local LIST = {}
 function LIST:draw_items(data, selection, width, ...)
 	self.drawn = data
+	self.data = data
 	self.selection = selection or 1
 	if data[self.selection] ~= nil then
 		self.id = data[self.selection].id
@@ -245,6 +262,10 @@ function LIST:draw_items(data, selection, width, ...)
 	H.draws[#H.draws + 1] = { data = data, selection = selection, width = width }
 end
 function LIST:return_data() return self.drawn end
+function LIST:return_selected_data()
+	local row = self.drawn and self.drawn[self.selection or 1]
+	return row or {}
+end
 function LIST:get_selection() return self.selection or 1 end
 function LIST:set_selection(i) self.selection = i end
 function LIST:get_id()
@@ -255,7 +276,24 @@ end
 function LIST:set_visible(v) self.visible = v end
 function LIST:get_button_index() return 0 end
 function LIST:move_cursor() end
-function LIST:move_slider() end
+function LIST:move_slider(direction)
+	if direction == nil then return end
+	local item = self.data and self.data[self.selection or 1]
+	if item == nil then return end
+	if item.type == TYPE_TOGGLE and item.options ~= nil then
+		local n = #item.options
+		if n > 0 then
+			local v = item.current_value or 1
+			local nv = v + direction
+			if nv > n then
+				nv = 1
+			elseif nv < 1 then
+				nv = n
+			end
+			item.current_value = nv
+		end
+	end
+end
 function LIST:button_b() end
 function LIST:set_highlight_color() end
 function LIST:add_mouse_inputs() end
@@ -263,11 +301,16 @@ function LIST:enable_toggle_input() end
 function LIST:highlight_show() end
 function LIST:list_is_playing() return false end
 function LIST:set_width_max() end
-function LIST:get_data_from_id() return { current_value = 0 } end
+function LIST:get_data_from_id(id)
+	if self.data == nil then return nil end
+	for _, entry in _pairs(self.data) do
+		if entry.id == id then return entry end
+	end
+	return nil
+end
 function LIST:update_mouse_inputs() end
 function LIST:scroll_list() end
 function LIST:get_visible_indices() return 1 end
-function LIST:set_highlight_color() end
 
 local HEADER = { texts = {} }
 function HEADER:set_text(s, w)
@@ -304,6 +347,7 @@ Vdo_anim_object = { new = function() return { handle = 1 } end }
 
 function ENV.reset_widgets()
 	LIST.drawn = nil
+	LIST.data = nil
 	LIST.selection = 1
 	LIST.id = nil
 	LIST.visible = nil
@@ -371,6 +415,32 @@ function sr4fix_steam_join(tag)
 	if f and f.join_ok == false then return false end
 	return true
 end
+function sr4fix_open_steam_overlay()
+	H.overlay.steam = H.overlay.steam + 1
+	return CONF.steam_mode == true or CONF.steam_available == true
+end
+function sr4fix_open_epic_overlay()
+	H.overlay.epic = H.overlay.epic + 1
+	return CONF.steam_mode ~= true
+end
+function sr4fix_cfg_get(key)
+	local v = CFG[key]
+	if v == nil then return nil end
+	return v
+end
+function sr4fix_cfg_set(key, value)
+	H.cfg_sets[#H.cfg_sets + 1] = { key = key, value = _tostring(value) }
+	if CONF.cfg_save_ok == false then return false end
+	CFG[key] = _tostring(value)
+	return true
+end
+function sr4fix_label(s, suffix)
+	if s == nil then s = "" end
+	if suffix == nil then suffix = "" end
+	H.label_calls[#H.label_calls + 1] = { name = s, suffix = suffix }
+	if suffix == "" then return s end
+	return _tostring(s) .. suffix
+end
 
 -- Platform / game state
 function game_get_platform() return CONF.platform end
@@ -404,6 +474,12 @@ function game_show_coop_partner_gamercard() end
 function game_get_coop_join_type() return 0 end
 function game_get_coop_friendly_fire() return 0 end
 function game_get_coop_disable_xplay() return false end
+function game_set_coop_join_type(v) H.misc[#H.misc + 1] = { "set_join_type", v } end
+function game_set_coop_friendly_fire(v) H.misc[#H.misc + 1] = { "set_ff", v } end
+function game_set_coop_disable_xplay(v) H.misc[#H.misc + 1] = { "set_disable_xplay", v == true } end
+function coop_is_active() return CONF.coop_active == true end
+function game_coop_kick_player(cb) H.misc[#H.misc + 1] = { "kick", cb } end
+function main_menu_check_messages() H.misc[#H.misc + 1] = { "check_messages" } end
 function game_get_is_host() return CONF.is_host == true end
 function game_is_syslink() return CONF.syslink == true end
 function game_coop_get_starting_coop() return CONF.coop_starting == true end

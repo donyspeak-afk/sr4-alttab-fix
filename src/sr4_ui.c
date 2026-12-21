@@ -41,6 +41,18 @@
  *                                    pending-join 0x999AE0(0, hostPuid, flag),
  *                                    mirroring the game's own Steam 337
  *                                    GameRichPresenceJoinRequested handler)
+ *   sr4fix_open_steam_overlay()   -> boolean (Steam friends overlay)
+ *   sr4fix_open_epic_overlay()    -> boolean (EOS_UI_ShowFriends, EOS mode only)
+ *   sr4fix_cfg_get(key)           -> string value or nothing (known ini key)
+ *   sr4fix_cfg_set(key, value)    -> boolean (update + save sr4fix.ini)
+ *   sr4fix_label(name[, suffix])  -> VINT compact-wide blob string: widens
+ *                                    UTF-8 / decodes existing 0x81 blobs,
+ *                                    repairs UTF-8-bytes-widened mojibake,
+ *                                    optionally appends an ASCII suffix (e.g.
+ *                                    " (Steam)"), then re-encodes. Used for
+ *                                    friend-row labels so Cyrillic names
+ *                                    render as real UTF-16 instead of the
+ *                                    game's "C"-locale 1:1 widening.
  *
  * The tag is returned as a decimal *string*: SteamID64 values exceed 2^53 and
  * would lose precision as a Lua double.
@@ -67,6 +79,7 @@
 #include "sr4_ui_lua_data.h"
 #include "sr4_online.h"
 #include "sr4_iat.h"
+#include "sr4_config.h"
 #include "sr4_log.h"
 
 #pragma warning(push)
@@ -92,6 +105,8 @@
 #define SR4_UI_RVA_EPICSTORE       0x4F0830u  /* game_is_pc_epicstore Lua C function */
 #define SR4_UI_RVA_PENDING_JOIN    0x999AE0u  /* pending-join / synthetic snapshot helper */
 #define SR4_UI_RVA_LOCAL_PUID      0x63CB6C0u /* g_local_puid (EOS_ProductUserId) */
+#define SR4_UI_RVA_EOS_UI_HANDLE   0x67E5F88u /* g_EOS_HUI (EOS_HUI, passthrough init) */
+#define SR4_UI_RVA_EPIC_ACCOUNT    0x63CB6B8u /* local EOS_EpicAccountId (passthrough auth) */
 
 #define SR4_UI_APPID               206420u    /* Saints Row IV Steam AppID */
 #define SR4_LUA_GLOBALSINDEX       (-10002)
@@ -326,6 +341,7 @@ typedef struct Sr4UiSteam {
     PFN_SteamAPI_ISteamFriends_GetFriendGamePlayed fr_GetFriendGamePlayed;
     PFN_SteamAPI_ISteamFriends_GetFriendRichPresence fr_GetFriendRichPresence;
     PFN_SteamAPI_ISteamFriends_InviteUserToGame fr_InviteUserToGame;
+    PFN_SteamAPI_ISteamFriends_ActivateGameOverlay fr_ActivateGameOverlay; /* optional */
     PFN_SteamAPI_ISteamUser_BLoggedOn us_BLoggedOn;
     PFN_SteamAPI_ISteamUser_GetSteamID us_GetSteamID;
     PFN_SteamAPI_SteamUtils_v010 SteamUtils_v010;          /* optional: AppID query */
@@ -363,6 +379,8 @@ static int ui_steam_resolve_exports(Sr4UiSteam *s) {
     /* Optional (does not fail resolution): used only for the played-game AppID filter. */
     s->SteamUtils_v010 = (PFN_SteamAPI_SteamUtils_v010)(void *)GetProcAddress(s->mod, "SteamAPI_SteamUtils_v010");
     s->ut_GetAppID = (PFN_SteamAPI_ISteamUtils_GetAppID)(void *)GetProcAddress(s->mod, "SteamAPI_ISteamUtils_GetAppID");
+    /* Optional: friend-list overlay (invite screens); failure is not fatal. */
+    s->fr_ActivateGameOverlay = (PFN_SteamAPI_ISteamFriends_ActivateGameOverlay)(void *)GetProcAddress(s->mod, "SteamAPI_ISteamFriends_ActivateGameOverlay");
     return ok;
 }
 #undef SR4_UI_STEAM_LOAD
@@ -599,6 +617,255 @@ static int __cdecl ui_lua_sr4fix_steam_join(void *L) {
     return ui_push_bool(L, ok);
 }
 
+/* ============================================================ overlays */
+
+static int __cdecl ui_lua_sr4fix_open_steam_overlay(void *L) {
+    Sr4UiSteam *s = ui_steam_exports();
+    ISteamFriends *fr = NULL;
+    if (s && s->fr_ActivateGameOverlay && ui_steam_ctx(s, &fr, NULL)) {
+        s->fr_ActivateGameOverlay(fr, "friends");
+        sr4_log(SR4_LOG_INFO, "ui: Steam overlay friends dialog requested");
+        return ui_push_bool(L, 1);
+    }
+    sr4_log(SR4_LOG_INFO, "ui: Steam overlay request skipped (Steam unavailable)");
+    return ui_push_bool(L, 0);
+}
+
+typedef struct Sr4EosShowFriendsOptions {
+    int32_t ApiVersion;
+    int32_t _pad;
+    void *LocalUserId;
+} Sr4EosShowFriendsOptions;
+
+typedef void (__cdecl *fn_eos_show_friends_cb)(const void *callback_info);
+typedef void (__cdecl *fn_eos_ui_show_friends)(void *handle, const Sr4EosShowFriendsOptions *options,
+                                               void *client_data, fn_eos_show_friends_cb cb);
+
+static void __cdecl ui_eos_show_friends_done(const void *callback_info) {
+    int32_t rc = callback_info ? *(const int32_t *)callback_info : -1;
+    sr4_log(SR4_LOG_INFO, "ui: EOS_UI_ShowFriends completed (result=%d)", (int)rc);
+}
+
+static int __cdecl ui_lua_sr4fix_open_epic_overlay(void *L) {
+    HMODULE eos;
+    fn_eos_ui_show_friends fn;
+    Sr4EosShowFriendsOptions opts;
+    void *hui, *account;
+
+    if (g_ui.steam_mode) {
+        sr4_log(SR4_LOG_DEBUG, "ui: Epic overlay request ignored (STEAM mode)");
+        return ui_push_bool(L, 0);
+    }
+    if (!g_ui.base) return ui_push_bool(L, 0);
+    hui = *(void * volatile *)(g_ui.base + SR4_UI_RVA_EOS_UI_HANDLE);
+    account = *(void * volatile *)(g_ui.base + SR4_UI_RVA_EPIC_ACCOUNT);
+    if (!hui || !account) {
+        sr4_log(SR4_LOG_INFO, "ui: Epic overlay request skipped (EOS UI handle/account not ready)");
+        return ui_push_bool(L, 0);
+    }
+    eos = GetModuleHandleA("EOSSDK-Win64-Shipping.dll");
+    fn = eos ? (fn_eos_ui_show_friends)(void *)GetProcAddress(eos, "EOS_UI_ShowFriends") : NULL;
+    if (!fn) {
+        sr4_log(SR4_LOG_INFO, "ui: Epic overlay request skipped (EOS_UI_ShowFriends not found)");
+        return ui_push_bool(L, 0);
+    }
+    opts.ApiVersion = 1;
+    opts._pad = 0;
+    opts.LocalUserId = account;
+    fn(hui, &opts, NULL, ui_eos_show_friends_done);
+    sr4_log(SR4_LOG_INFO, "ui: EOS_UI_ShowFriends requested (Epic overlay)");
+    return ui_push_bool(L, 1);
+}
+
+/* ============================================================ config bridge */
+
+static int __cdecl ui_lua_sr4fix_cfg_get(void *L) {
+    size_t klen = 0;
+    const char *key = g_ui.tolstring(L, 1, &klen);
+    char val[64];
+    if (!key || klen == 0 || klen >= 32 || strlen(key) != klen) return 0;
+    if (!sr4_config_get(key, val, (int)sizeof(val))) return 0;
+    g_ui.pushstring(L, val);
+    return 1;
+}
+
+static int __cdecl ui_lua_sr4fix_cfg_set(void *L) {
+    size_t klen = 0, vlen = 0;
+    const char *key = g_ui.tolstring(L, 1, &klen);
+    const char *val = g_ui.tolstring(L, 2, &vlen);
+    int ok = 0;
+    if (key && val && klen > 0 && klen < 32 && vlen > 0 && vlen < 32 &&
+        strlen(key) == klen && strlen(val) == vlen) {
+        ok = sr4_config_set(key, val);
+    }
+    return ui_push_bool(L, ok);
+}
+
+/* ============================================================ VINT label encoding */
+
+#define UI_LABEL_MAX_WCHARS 300
+#define UI_LABEL_OUT_CAP    1024
+
+/* Decodes the game's compact-wide VINT blob (0x81 + {flag,lo,hi}* + 0x80 0x00)
+ * into UTF-16 code units. Returns 1 on a well-formed blob. */
+static int ui_label_decode_blob(const unsigned char *in, size_t len, uint16_t *wide, int cap, int *out_n) {
+    size_t i = 1;
+    int n = 0;
+    if (len < 3 || in[0] != 0x81) return 0;
+    while (i < len) {
+        unsigned int flag, lo, hi;
+        if (in[i] == 0x80) {
+            *out_n = n;
+            return 1;
+        }
+        if (i + 2 >= len) return 0;
+        flag = in[i];
+        lo = (flag & 2u) ? 0u : (unsigned int)in[i + 1];
+        hi = (flag & 4u) ? 0u : (unsigned int)in[i + 2];
+        if (n >= cap) return 0;
+        wide[n++] = (uint16_t)(lo | (hi << 8));
+        i += 3;
+    }
+    return 0;
+}
+
+static int ui_utf8_next(const unsigned char *s, int n, int *used, uint32_t *cp) {
+    unsigned int c;
+    if (n <= 0) return 0;
+    c = s[0];
+    if (c < 0x80) { *used = 1; *cp = c; return 1; }
+    if (c >= 0xC2 && c <= 0xDF) {
+        if (n < 2 || (s[1] & 0xC0) != 0x80) return 0;
+        *used = 2;
+        *cp = ((c & 0x1Fu) << 6) | (uint32_t)(s[1] & 0x3Fu);
+        return 1;
+    }
+    if (c >= 0xE0 && c <= 0xEF) {
+        if (n < 3 || (s[1] & 0xC0) != 0x80 || (s[2] & 0xC0) != 0x80) return 0;
+        *cp = ((c & 0x0Fu) << 12) | ((uint32_t)(s[1] & 0x3Fu) << 6) | (uint32_t)(s[2] & 0x3Fu);
+        if (*cp < 0x800u || (*cp >= 0xD800u && *cp <= 0xDFFFu)) return 0;
+        *used = 3;
+        return 1;
+    }
+    if (c >= 0xF0 && c <= 0xF4) {
+        if (n < 4 || (s[1] & 0xC0) != 0x80 || (s[2] & 0xC0) != 0x80 || (s[3] & 0xC0) != 0x80) return 0;
+        *cp = ((c & 0x07u) << 18) | ((uint32_t)(s[1] & 0x3Fu) << 12) |
+              ((uint32_t)(s[2] & 0x3Fu) << 6) | (uint32_t)(s[3] & 0x3Fu);
+        if (*cp < 0x10000u || *cp > 0x10FFFFu) return 0;
+        *used = 4;
+        return 1;
+    }
+    return 0;
+}
+
+/* If all units are <= 0xFF and their bytes form valid UTF-8 with at least one
+ * multibyte sequence, decode the UTF-8 into proper UTF-16. This repairs names
+ * that were widened 1:1 by the game's "C"-locale %hs/mbstowcs conversions (and
+ * raw UTF-8 bytes widened 1:1 by the renderer fallback). */
+static int ui_label_unmojibake(uint16_t *wide, int *n, int cap) {
+    uint16_t tmp[UI_LABEL_MAX_WCHARS];
+    unsigned char bytes[UI_LABEL_MAX_WCHARS];
+    int i, m = 0, pos = 0, saw_multibyte = 0;
+    if (*n <= 0 || *n > cap || *n > UI_LABEL_MAX_WCHARS) return 0;
+    for (i = 0; i < *n; i++) {
+        if (wide[i] > 0xFFu) return 0;
+        bytes[i] = (unsigned char)wide[i];
+    }
+    while (pos < *n) {
+        uint32_t cp = 0;
+        int used = 0;
+        if (!ui_utf8_next(bytes + pos, *n - pos, &used, &cp)) return 0;
+        if (used > 1) saw_multibyte = 1;
+        if (cp <= 0xFFFFu) {
+            if (m >= cap) return 0;
+            tmp[m++] = (uint16_t)cp;
+        } else {
+            if (m + 2 > cap) return 0;
+            cp -= 0x10000u;
+            tmp[m++] = (uint16_t)(0xD800u + (cp >> 10));
+            tmp[m++] = (uint16_t)(0xDC00u + (cp & 0x3FFu));
+        }
+        pos += used;
+    }
+    if (!saw_multibyte) return 0;
+    for (i = 0; i < m; i++) wide[i] = tmp[i];
+    *n = m;
+    return 1;
+}
+
+/* Encodes UTF-16 units into the compact-wide VINT blob. Returns total bytes
+ * written including the 0x80 0x00 terminator (out is NUL-terminated at the
+ * end and contains no interior NUL bytes), or 0 on bad arguments. */
+static int ui_label_encode_blob(const uint16_t *wide, int n, char *out, int cap) {
+    int i;
+    size_t o = 0;
+    if (!out || cap < 4) return 0;
+    out[o++] = (char)-127; /* 0x81: compact-wide marker */
+    for (i = 0; i < n; i++) {
+        unsigned int lo = wide[i] & 0xFFu;
+        unsigned int hi = (wide[i] >> 8) & 0xFFu;
+        unsigned int flag = 1u;
+        if (lo == 0) { flag |= 2u; lo = 0xFFu; }
+        if (hi == 0) { flag |= 4u; hi = 0xFFu; }
+        if (o + 5 > (size_t)cap) break;
+        out[o++] = (char)flag;
+        out[o++] = (char)lo;
+        out[o++] = (char)hi;
+    }
+    if (o + 2 > (size_t)cap) return 0;
+    out[o++] = (char)-128; /* 0x80: terminator high byte */
+    out[o++] = 0;
+    return (int)o;
+}
+
+/* Normalizes an input name into a displayable VINT wide blob:
+ *   - valid 0x81 blob input is decoded to UTF-16 first
+ *   - anything else is widened byte-for-byte (Latin-1 style), which turns both
+ *     raw UTF-8 and already-mojibaked wide text into a valid UTF-8 byte string
+ *     that ui_label_unmojibake() repairs (up to two passes)
+ *   - optional ASCII suffix (e.g. " (Steam)") is appended before encoding. */
+static int ui_label_build(const char *in, size_t in_len, const char *suffix, char *out, int cap) {
+    uint16_t wide[UI_LABEL_MAX_WCHARS];
+    int n = 0, i, pass;
+    if (in && in_len > 0) {
+        int blob_n = 0;
+        if (ui_label_decode_blob((const unsigned char *)in, in_len, wide, UI_LABEL_MAX_WCHARS, &blob_n)) {
+            n = blob_n;
+        } else {
+            for (i = 0; i < (int)in_len && n < UI_LABEL_MAX_WCHARS; i++)
+                wide[n++] = (uint16_t)(unsigned char)in[i];
+        }
+    }
+    for (pass = 0; pass < 2; pass++) {
+        if (!ui_label_unmojibake(wide, &n, UI_LABEL_MAX_WCHARS)) break;
+    }
+    if (suffix && suffix[0]) {
+        size_t sl = strlen(suffix);
+        size_t k;
+        for (k = 0; k < sl && n < UI_LABEL_MAX_WCHARS; k++)
+            wide[n++] = (uint16_t)(unsigned char)suffix[k];
+    }
+    return ui_label_encode_blob(wide, n, out, cap);
+}
+
+static int __cdecl ui_lua_sr4fix_label(void *L) {
+    size_t len = 0, slen = 0;
+    const char *s = g_ui.tolstring(L, 1, &len);
+    const char *suffix = g_ui.tolstring(L, 2, &slen);
+    char out[UI_LABEL_OUT_CAP];
+    int total;
+    (void)slen;
+    if (!s) { s = ""; len = 0; }
+    if (suffix && strchr(suffix, '\0') != suffix + slen) suffix = NULL;
+    total = ui_label_build(s, len, suffix, out, (int)sizeof(out));
+    if (total <= 0) {
+        g_ui.pushstring(L, "");
+        return 1;
+    }
+    g_ui.pushstring(L, out);
+    return 1;
+}
+
 static const struct {
     const char *name;
     sr4_lua_cfn fn;
@@ -610,12 +877,17 @@ static const struct {
     { "sr4fix_steam_invite",       ui_lua_sr4fix_steam_invite },
     { "sr4fix_steam_can_join",     ui_lua_sr4fix_steam_can_join },
     { "sr4fix_steam_join",         ui_lua_sr4fix_steam_join },
+    { "sr4fix_open_steam_overlay", ui_lua_sr4fix_open_steam_overlay },
+    { "sr4fix_open_epic_overlay",  ui_lua_sr4fix_open_epic_overlay },
+    { "sr4fix_cfg_get",            ui_lua_sr4fix_cfg_get },
+    { "sr4fix_cfg_set",            ui_lua_sr4fix_cfg_set },
+    { "sr4fix_label",              ui_lua_sr4fix_label },
 };
 #define SR4_BRIDGE_FN_COUNT ((int)(sizeof(g_bridge_fns) / sizeof(g_bridge_fns[0])))
 
 /* Registers the bridge functions raw into the globals table of L. Called on
  * every patched-script load so recreated/reused lua_State pointers always get
- * a fresh set; all seven rawsets are idempotent. */
+ * a fresh set; all rawsets are idempotent. */
 static void ui_register_bridge(void *L) {
     int i, before, ok = 1;
     if (!L) return;
@@ -912,5 +1184,13 @@ int sr4_ui_test_parse_connect(const char *rp, unsigned long long *puid_out, int 
 
 int sr4_ui_test_gameid_matches(uint64_t gameid, uint32_t appid) {
     return (gameid != 0 && ((uint32_t)gameid & 0xFFFFFFu) == appid) ? 1 : 0;
+}
+
+int sr4_ui_test_label(const char *in, int in_len, const char *suffix, unsigned char *out, int cap) {
+    int total;
+    if (!out || cap <= 0) return 0;
+    if (in_len < 0) in_len = in ? (int)strlen(in) : 0;
+    total = ui_label_build(in, (size_t)in_len, suffix, (char *)out, cap);
+    return total > 0 ? total - 1 : 0; /* C string length (excludes NUL) */
 }
 #endif /* SR4_SELFTEST */

@@ -30,6 +30,11 @@ int sr4_ui_test_match(const char *chunkname);
 int sr4_ui_test_parse_tag(const char *s, unsigned long long *out);
 int sr4_ui_test_parse_connect(const char *rp, unsigned long long *puid_out, int *flag_out);
 int sr4_ui_test_gameid_matches(unsigned long long gameid, unsigned int appid);
+/* Builds the normalized VINT wide-blob label for in[0..in_len) + optional ASCII
+ * suffix (in_len < 0 uses strlen). Returns the C string length written to out
+ * (excluding the trailing NUL), or 0. */
+int sr4_ui_test_label(const char *in, int in_len, const char *suffix,
+                      unsigned char *out, int cap);
 #endif
 
 #endif /* SR4_UI_H */

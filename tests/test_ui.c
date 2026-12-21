@@ -179,6 +179,157 @@ static void test_gameid_mask(void) {
     CHECK(sr4_ui_test_gameid_matches(0, appid) == 0);
 }
 
+/* ---- VINT label encoder tests -------------------------------------------- */
+
+static int test_blob_decode(const unsigned char *b, int len, unsigned short *out, int cap) {
+    int i = 1, n = 0;
+    if (len < 3 || b[0] != 0x81) return -1;
+    while (i < len) {
+        unsigned int flag, lo, hi;
+        if (b[i] == 0x80) {
+            if (i + 1 < len && b[i + 1] != 0) return -1;
+            return n;
+        }
+        if (i + 2 >= len) return -1;
+        flag = b[i];
+        lo = (flag & 2u) ? 0u : b[i + 1];
+        hi = (flag & 4u) ? 0u : b[i + 2];
+        if (n >= cap) return -1;
+        out[n++] = (unsigned short)(lo | (hi << 8));
+        i += 3;
+    }
+    return -1;
+}
+
+/* Test-side blob builder for raw UTF-16 units (e.g. pre-mojibake fixtures). */
+static int test_blob_raw(const unsigned short *units, int n, unsigned char *out) {
+    int i, o = 0;
+    out[o++] = 0x81;
+    for (i = 0; i < n; i++) {
+        unsigned int lo = units[i] & 0xFFu, hi = (units[i] >> 8) & 0xFFu, flag = 1u;
+        if (lo == 0) { flag |= 2u; lo = 0xFFu; }
+        if (hi == 0) { flag |= 4u; hi = 0xFFu; }
+        out[o++] = (unsigned char)flag;
+        out[o++] = (unsigned char)lo;
+        out[o++] = (unsigned char)hi;
+    }
+    out[o++] = 0x80;
+    out[o++] = 0x00;
+    return o - 1; /* C string length (excludes trailing NUL) */
+}
+
+static int test_blob_equals(const unsigned char *blob, int blen, const unsigned short *expect, int en) {
+    unsigned short got[512];
+    int gn, i;
+    gn = test_blob_decode(blob, blen + 1, got, 512);
+    if (gn != en) return 0;
+    for (i = 0; i < en; i++) if (got[i] != expect[i]) return 0;
+    return 1;
+}
+
+static int test_blob_no_interior_nul(const unsigned char *blob, int slen) {
+    int i;
+    for (i = 0; i < slen; i++) if (blob[i] == 0) return 0;
+    return 1;
+}
+
+static void test_label(void) {
+    unsigned char out[1024], fixture[1024];
+    int n;
+    /* UTF-8 "Привет" */
+    static const unsigned char utf8_privet[12] = {
+        0xD0, 0x9F, 0xD1, 0x80, 0xD0, 0xB8, 0xD0, 0xB2, 0xD0, 0xB5, 0xD1, 0x82
+    };
+    static const unsigned short w_privet[6] = { 0x041F, 0x0440, 0x0438, 0x0432, 0x0435, 0x0442 };
+    static const unsigned short w_alice_steam[] = {
+        'A','l','i','c','e',' ','(','S','t','e','a','m',')'
+    };
+    unsigned short units[512];
+    int i;
+
+    /* ASCII + suffix */
+    n = sr4_ui_test_label("Alice", 5, " (Steam)", out, (int)sizeof(out));
+    CHECK(n == 1 + 13 * 3 + 1); /* 0x81 + groups + 0x80 (NUL terminator excluded from n) */
+    CHECK(n > 0 && out[0] == 0x81 && out[n - 1] == 0x80);
+    CHECK(test_blob_no_interior_nul(out, n));
+    CHECK(test_blob_equals(out, n, w_alice_steam, 13));
+
+    /* ASCII without suffix */
+    n = sr4_ui_test_label("Bob", 3, NULL, out, (int)sizeof(out));
+    CHECK(n > 0 && out[0] == 0x81 && out[n - 1] == 0x80);
+    units[0] = 'B'; units[1] = 'o'; units[2] = 'b';
+    CHECK(test_blob_equals(out, n, units, 3));
+
+    /* Raw UTF-8 (Steam persona name) -> real UTF-16 */
+    n = sr4_ui_test_label((const char *)utf8_privet, 12, NULL, out, (int)sizeof(out));
+    CHECK(n > 0);
+    CHECK(test_blob_equals(out, n, w_privet, 6));
+
+    /* Existing mojibake VINT blob (UTF-8 bytes widened 1:1) -> repaired */
+    for (i = 0; i < 12; i++) units[i] = (unsigned short)utf8_privet[i];
+    {
+        int flen = test_blob_raw(units, 12, fixture);
+        n = sr4_ui_test_label((const char *)fixture, flen, NULL, out, (int)sizeof(out));
+        CHECK(n > 0);
+        CHECK(test_blob_equals(out, n, w_privet, 6));
+    }
+    {
+        unsigned char good[256];
+        int glen;
+        static const unsigned short w_suffix[7] = { ' ', '(', 'E', 'p', 'i', 'c', ')' };
+        glen = sr4_ui_test_label((const char *)utf8_privet, 12, NULL, good, (int)sizeof(good));
+        CHECK(glen > 0);
+        n = sr4_ui_test_label((const char *)good, glen, " (Epic)", out, (int)sizeof(out));
+        CHECK(n > 0);
+        for (i = 0; i < 6; i++) units[i] = w_privet[i];
+        for (i = 0; i < 7; i++) units[6 + i] = w_suffix[i];
+        CHECK(test_blob_equals(out, n, units, 13));
+        /* Idempotent: same correct blob without suffix decodes identically */
+        n = sr4_ui_test_label((const char *)good, glen, NULL, out, (int)sizeof(out));
+        CHECK(n == glen && memcmp(out, good, (size_t)glen) == 0);
+    }
+
+    /* Latin-1 byte that is not valid UTF-8 stays as-is ("René") */
+    n = sr4_ui_test_label("Ren\xE9", 4, NULL, out, (int)sizeof(out));
+    CHECK(n > 0);
+    units[0] = 'R'; units[1] = 'e'; units[2] = 'n'; units[3] = 0x00E9;
+    CHECK(test_blob_equals(out, n, units, 4));
+
+    /* Double mojibake: UTF-8("Ã©") bytes widened 1:1 -> "é" after 2 passes */
+    {
+        static const unsigned char dbl[4] = { 0xC3, 0x83, 0xC2, 0xA9 };
+        units[0] = 0x00E9;
+        n = sr4_ui_test_label((const char *)dbl, 4, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, units, 1));
+    }
+
+    /* 4-byte UTF-8 (emoji U+1F600) -> UTF-16 surrogate pair */
+    {
+        static const unsigned char emoji[4] = { 0xF0, 0x9F, 0x98, 0x80 };
+        units[0] = 0xD83D; units[1] = 0xDE00;
+        n = sr4_ui_test_label((const char *)emoji, 4, NULL, out, (int)sizeof(out));
+        CHECK(n > 0 && test_blob_equals(out, n, units, 2));
+    }
+
+    /* Empty input (+ suffix) */
+    n = sr4_ui_test_label("", 0, NULL, out, (int)sizeof(out));
+    CHECK(n == 2 && out[0] == 0x81 && out[1] == 0x80 && out[2] == 0);
+    n = sr4_ui_test_label("", 0, " (Epic)", out, (int)sizeof(out));
+    {
+        static const unsigned short w_epic[] = { ' ', '(', 'E', 'p', 'i', 'c', ')' };
+        CHECK(n > 0 && test_blob_equals(out, n, w_epic, 7));
+    }
+
+    /* Long input is truncated safely, never overflows or emits interior NUL */
+    {
+        char longname[400];
+        memset(longname, 'A', sizeof(longname));
+        n = sr4_ui_test_label(longname, (int)sizeof(longname), " (Steam)", out, (int)sizeof(out));
+        CHECK(n > 0 && n < (int)sizeof(out) && out[0] == 0x81 && out[n - 1] == 0x80);
+        CHECK(test_blob_no_interior_nul(out, n));
+    }
+}
+
 static void test_install_safe(void) {
     /* The test executable is not sr_hv.exe: install must fail cleanly. */
     g_sr4_backend = SR4_BACKEND_STEAM;
@@ -206,6 +357,7 @@ int main(void) {
     test_parse_tag();
     test_parse_connect();
     test_gameid_mask();
+    test_label();
     test_install_safe();
 
     printf("== test_ui: %d ok, %d failed ==\n", g_ok, g_fail);

@@ -37,7 +37,7 @@
 #include "sr4_eos_shim.h"
 #include "sr4_ui.h"
 
-#define SR4FIX_VERSION "1.1.0"
+#define SR4FIX_VERSION "1.1.1"
 
 /* Supported game build lock. The loader is allowed to patch memory / run the
    hotplug thread only when the main EXE matches this exact build. On any other
@@ -956,8 +956,8 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         sr4_config_load();
         sr4_log_set_verbose(g_sr4_cfg.verbose);
         sr4_log_banner("SR4 Alt+Tab + Online Fix loader", SR4FIX_VERSION);
-        sr4_log(SR4_LOG_INFO, "config: file_loaded=%d mode=%s stability=%d loading=%d loading_async=%d diagnostics=%d verbose=%d",
-                g_sr4_cfg.loaded, sr4_config_online_mode_name(g_sr4_cfg.online_mode),
+        sr4_log(SR4_LOG_INFO, "config: file_loaded=%d created=%d mode=%s stability=%d loading=%d loading_async=%d diagnostics=%d verbose=%d",
+                g_sr4_cfg.loaded, g_sr4_cfg.created, sr4_config_online_mode_name(g_sr4_cfg.online_mode),
                 g_sr4_cfg.stability, g_sr4_cfg.loading, g_sr4_cfg.loading_async, g_sr4_cfg.diagnostics, g_sr4_cfg.verbose);
         init_dpi_awareness();
         apply_all_patches();

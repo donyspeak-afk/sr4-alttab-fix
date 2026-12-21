@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that a sr_hv.exe matches the build supported by SR4 Alt+Tab + Online Fix 1.1.0.
+"""Verify that a sr_hv.exe matches the build supported by SR4 Alt+Tab + Online Fix 1.1.1.
 
 Checks:
   - file SHA-256 and size (the loader's build lock)
@@ -25,7 +25,7 @@ import re
 import struct
 import sys
 
-LOADER_VERSION = "1.1.0"
+LOADER_VERSION = "1.1.1"
 EXPECTED_SHA256 = "3528a583c78fc6586ef121c15d7a0136b80c1a8c18f7003b68abaa0f1e3df20b"
 EXPECTED_SIZE = 28780032
 EXPECTED_TIMESTAMP = 0x642AD908          # 2023-04-03T13:47:52Z
