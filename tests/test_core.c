@@ -22,6 +22,12 @@
 #include "../src/sr4_loc_data.h"
 #include "../src/sr4_sub_data.h"
 
+/* sr4_loc.c asks the C++ Unicode overlay to drop cached width measurements
+ * after an engine font/text table reload. test_core links sr4_loc.c without
+ * the overlay, so provide the hook as a no-op; the real implementation and its
+ * cache reset are covered by test_ui (which links sr4_unicode.cpp). */
+void sr4_unicode_reset_metrics(void) {}
+
 static DWORD (WINAPI *g_orig_pid)(void) = NULL;
 static int g_wrap_calls = 0;
 
@@ -235,40 +241,81 @@ int main(void) {
         int i;
         int sorted = 1;
         int all_text = 1;
+        int all_lookup = 1;
+        int all_in_blob = 1;
+        int chunks_ok = 1;
+        int raw_ok = 1;
         unsigned int prev = 0;
+        const wchar_t *uk;
         for (i = 0; i < g_sr4_loc_hash_count; i++) {
-            if (i > 0 && g_sr4_loc_hash[i].hash <= prev) sorted = 0;
-            if (g_sr4_loc_hash[i].text == NULL || g_sr4_loc_hash[i].text[0] == 0) all_text = 0;
-            prev = g_sr4_loc_hash[i].hash;
+            const Sr4LocHashEntry *e = &g_sr4_loc_hash[i];
+            const wchar_t *txt;
+            if (i > 0 && e->hash <= prev) sorted = 0;
+            prev = e->hash;
+            if (e->offset >= g_sr4_loc_blob_units) all_in_blob = 0;
+            txt = sr4_loc_blob_ptr(e->offset);
+            if (!txt || txt[0] == 0) all_text = 0;
+            if (sr4_loc_lookup_uk(e->hash) != txt) all_lookup = 0;
         }
-        CHECK(g_sr4_loc_hash_count == 454, "454 Ukrainian tag translations generated");
+        for (i = 0; i < SR4_LOC_BLOB_CHUNK_COUNT; i++) {
+            if (i > 0 && g_sr4_loc_blob_chunk_base[i] <= g_sr4_loc_blob_chunk_base[i - 1])
+                chunks_ok = 0;
+            if (!g_sr4_loc_blob_chunks[i] || g_sr4_loc_blob_chunks[i][0] == 0)
+                chunks_ok = 0;
+        }
+        CHECK(g_sr4_loc_hash_count == 28466,
+              "28466 Ukrainian tag translations generated (all PC-loadable non-blank US strings)");
+        CHECK(g_sr4_loc_blob_units > 800000u && g_sr4_loc_blob_units < 4000000u,
+              "chunked UTF-16 blob populated");
         CHECK(g_sr4_loc_text_count > 20, "raw UI translation table generated");
-        CHECK(sorted, "tag hashes strictly ascending (binary search precondition)");
-        CHECK(all_text, "every tag translation non-empty");
         for (i = 0; i < g_sr4_loc_text_count; i++) {
-            CHECK(g_sr4_loc_text[i].en != NULL && g_sr4_loc_text[i].en[0] != 0 &&
-                  g_sr4_loc_text[i].uk != NULL && g_sr4_loc_text[i].uk[0] != 0,
-                  "raw UI translation entry non-empty");
+            if (g_sr4_loc_text[i].en == NULL || g_sr4_loc_text[i].en[0] == 0 ||
+                g_sr4_loc_text[i].uk == NULL || g_sr4_loc_text[i].uk[0] == 0) raw_ok = 0;
         }
-        {
-            /* CrcVolition("menu_back") = 0x2b5d5d2c? verify through the table itself:
-             * lookup via a freshly computed CRC must find the Ukrainian string. */
-            unsigned int crc = 0;
-            const char *tag = "MENU_BACK";
-            const char *p;
-            const wchar_t *uk;
-            for (p = tag; *p; p++) {
-                unsigned char ch = (unsigned char)*p;
-                int b;
-                if (ch >= 'A' && ch <= 'Z') ch = (unsigned char)(ch - 'A' + 'a');
-                crc ^= ch;
-                for (b = 0; b < 8; b++) crc = (crc >> 1) ^ ((crc & 1) ? 0xEDB88320u : 0u);
-            }
-            uk = sr4_loc_lookup_uk(crc);
-            CHECK(uk != NULL && uk[0] == 0x041D && uk[1] == 0x0410 && uk[2] == 0x0417,
-                  "sr4_loc_lookup_uk(CRC) returns Ukrainian MENU_BACK (НАЗАД)");
-        }
+        CHECK(raw_ok, "every raw UI translation entry non-empty");
+        CHECK(sorted, "tag hashes strictly ascending (binary search precondition)");
+        CHECK(all_in_blob, "every tag offset inside the blob (UTF-16 units)");
+        CHECK(all_text, "every tag translation resolves to a non-empty wide string");
+        CHECK(all_lookup, "sr4_loc_lookup_uk resolves every index hash to its blob string");
+        CHECK(chunks_ok, "blob chunks non-empty with strictly ascending unit bases");
+        CHECK(sr4_loc_lookup_uk(0x0001e50au) != NULL &&
+              wcscmp(sr4_loc_lookup_uk(0x0001e50au),
+                     L"\u0411\u0423\u0412 \u0412\u0418\u041A\u0420\u0410\u0414\u0415\u041D\u0418\u0419") == 0,
+              "first hash 0001e50a -> dlc2 BUV VYKRADENYI");
+        CHECK(wcscmp(sr4_loc_blob_ptr(0),
+                     L"\u0411\u0423\u0412 \u0412\u0418\u041A\u0420\u0410\u0414\u0415\u041D\u0418\u0419") == 0,
+              "blob offset 0 -> first string (dlc2 row)");
+        uk = sr4_loc_lookup_uk(0x438825d7u);
+        CHECK(uk != NULL && wcscmp(uk, L"\u041D\u0410\u0417\u0410\u0414") == 0,
+              "sr4_loc_lookup_uk(CRC MENU_BACK=438825d7) -> НАЗАД");
+        uk = sr4_loc_lookup_uk(0xf6159dcfu);
+        CHECK(uk != NULL &&
+              wcscmp(uk, L"\u0411\u0423\u0414\u042C [format][color:location]\u041A\u0420\u0423\u0422\u0418\u041C[/format]") == 0,
+              "conflict f6159dcf (new_sr35) -> БУДЬ [format][color:location]КРУТИМ[/format]");
+        CHECK(sr4_loc_lookup_uk(0x0a4a8d18u) != NULL, "conflict 0a4a8d18 (hud/new_sr35) resolved");
+        uk = sr4_loc_lookup_uk(0x00a9202au);
+        CHECK(uk != NULL &&
+              wcscmp(uk, L"\u041B\u043E\u0433\u0456\u0447\u043D\u043E. \u0422\u043E \u0449\u043E \u0431\u0443\u0434\u0435 \u0437\u0456 \u043C\u043D\u043E\u044E?") == 0,
+              "subtitle base 00a9202a -> Ukrainian caption");
+        uk = sr4_loc_lookup_uk(0x000dcfa6u);
+        CHECK(uk != NULL &&
+              wcscmp(uk, L"\u0414\u044F\u043A\u0443\u0454\u043C\u043E \u0437\u0430 \u0433\u0440\u0443.") == 0,
+              "voice base 000dcfa6 -> Ukrainian dialogue");
+        uk = sr4_loc_lookup_uk(0x3893e529u);
+        CHECK(uk != NULL &&
+              wcscmp(uk, L"\u041C\u0435\u043D\u0456 \u0446\u0435 \u043F\u043E\u0442\u0440\u0456\u0431\u043D\u043E!") == 0,
+              "voice_script 3893e529 -> Ukrainian script line");
+        uk = sr4_loc_lookup_uk(0x012f8a2du);
+        CHECK(uk != NULL &&
+              wcscmp(uk, L"\u0417\u0410\u041C\u041E\u0420\u041E\u0416\u0415\u041D\u041D\u042F") == 0,
+              "new_sr35 012f8a2d -> ЗАМОРОЖЕННЯ");
+        CHECK(sr4_loc_lookup_uk(0xffff7c8au) != NULL && sr4_loc_lookup_uk(0xffff7c8au)[0] == 0x0427,
+              "last hash ffff7c8a -> Ukrainian voice line starting Ч");
         CHECK(sr4_loc_lookup_uk(0xDEADBEEFu) == NULL, "unknown tag hash -> NULL");
+        CHECK(sr4_loc_lookup_uk(0xFFFFFFFFu) == NULL, "0xFFFFFFFF tag hash -> NULL");
+        CHECK(wcscmp(sr4_loc_blob_ptr(g_sr4_loc_blob_units), L"") == 0 &&
+              wcscmp(sr4_loc_blob_ptr(0xFFFFFFFFu), L"") == 0,
+              "sr4_loc_blob_ptr out-of-range offset -> empty string");
         CHECK(strcmp(sr4_loc_lookup_uk_text("AUTO"), "\xD0\x90\xD0\x92\xD0\xA2\xD0\x9E") == 0,
               "raw text lookup AUTO -> АВТО (UTF-8)");
         CHECK(sr4_loc_lookup_uk_text("no such string") == NULL, "unknown raw text -> NULL");

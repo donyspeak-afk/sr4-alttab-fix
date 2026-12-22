@@ -150,7 +150,7 @@ static int cfg_ensure_path(void) {
 }
 
 static int cfg_format_default(char *buf, int cap) {
-    char tmp[1024];
+    char tmp[2048];
     int n = wsprintfA(tmp,
         "; SR4 Fix configuration (auto-created with defaults; safe to edit).\r\n"
         "; Everything below can also be changed in-game:\r\n"
@@ -175,6 +175,7 @@ static int cfg_format_default(char *buf, int cap) {
         ";   tables at startup; uk = built-in Ukrainian localization (live)\r\n"
         "language=%s\r\n"
         "; subtitles_en = 1 forces English subtitles whatever language is selected\r\n"
+        ";   0 = native subtitles (Ukrainian captions with language=uk; Gameplay toggle applies)\r\n"
         "subtitles_en=%d\r\n"
         "; skip_boot = 1 skips startup logos/loading and opens the main menu sooner\r\n"
         "skip_boot=%d\r\n",
@@ -190,7 +191,7 @@ static int cfg_format_default(char *buf, int cap) {
 }
 
 static void cfg_create_default_file(void) {
-    char text[1024];
+    char text[2048];
     int len;
     DWORD wr = 0;
     HANDLE h;

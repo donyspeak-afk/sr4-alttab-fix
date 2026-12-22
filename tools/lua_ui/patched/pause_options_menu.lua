@@ -304,7 +304,7 @@ end
 -- _CatchNilAssignment when it returns nil (__newindex fires even for nil).
 -- Only create the global once; later loads reuse it via _GetDynamicGlobal.
 if _GetAnyGlobalSilent("Sr4_state") == nil then
-	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false, fix_lang_dialog_open = false }
+	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false, fix_lang_page = false, fix_last_sel = 1, coop_active = false, invite_active = false, lobby_active = false, coop_top_active = false, fix_active = false, loc_epoch = nil }
 end
 
 function Sr4_is_steam_mode()
@@ -389,6 +389,85 @@ function Sr4_refresh_newsticker()
 	end
 	ticker:build()
 	return true
+end
+
+-- Live language switch notification. sr4fix_loc_epoch() (C bridge) increments
+-- after every successful engine post-load refresh (text_refresh_all). The
+-- first value seen is only recorded; a later change makes the screen that
+-- applies the language schedule one deferred relayout tick. VDO widgets
+-- (Vdo_pause_header, Vdo_toggle, Vdo_mega_list, Vdo_hint_bar) cache their
+-- measured widths, so their own native rebuild paths must run again with the
+-- new fonts. Never call those rebuilds synchronously inside the input
+-- callback / 0xCDFCC0 pass: wait one scheduler tick first.
+function Sr4_loc_epoch()
+	if sr4fix_loc_epoch == nil then
+		return nil
+	end
+	local e = tonumber(sr4fix_loc_epoch())
+	if e == nil then
+		return nil
+	end
+	return e
+end
+
+function Sr4_loc_sync_epoch()
+	local e = Sr4_loc_epoch()
+	if e ~= nil then
+		Sr4_state.loc_epoch = e
+	end
+end
+
+function Sr4_loc_epoch_changed()
+	local e = Sr4_loc_epoch()
+	if e == nil then
+		return false
+	end
+	local prev = Sr4_state.loc_epoch
+	Sr4_state.loc_epoch = e
+	if prev == nil then
+		return false
+	end
+	return e ~= prev
+end
+
+-- One-shot deferred fan-out: after a short scheduler delay, each currently
+-- active patched screen re-runs its own native measurement path. Screens that
+-- are not open return immediately from their Sr4_*_loc_refresh() guard.
+function Sr4_loc_refresh_tick()
+	delay(0.05)
+	if _GetAnyGlobalSilent ~= nil then
+		local names = {
+			"Sr4_fix_loc_refresh",
+			"Sr4_coop_loc_refresh",
+			"Sr4_invite_loc_refresh",
+			"Sr4_coop_top_loc_refresh",
+			"Sr4_lobby_loc_refresh",
+			"Sr4_refresh_newsticker",
+		}
+		for i = 1, #names do
+			local fn = _GetAnyGlobalSilent(names[i])
+			if fn ~= nil and type(fn) == "function" then
+				fn()
+			end
+		end
+	end
+end
+
+function Sr4_loc_schedule_refresh()
+	if thread_new == nil then
+		return false
+	end
+	thread_new("Sr4_loc_refresh_tick")
+	return true
+end
+
+-- Polled at safe screen entry points/apply handlers: if C reports a new
+-- language epoch, remember it and schedule the deferred relayout tick.
+function Sr4_loc_check_refresh()
+	if Sr4_loc_epoch_changed() then
+		return Sr4_loc_schedule_refresh()
+	end
+	return false
 end
 
 -- Inline friend-list search helpers. The C overlay draws the search field
@@ -557,26 +636,21 @@ function Sr4_filter_allows(ch)
 end
 
 function Sr4_update_filter_crumb(allow)
-	local both = Sr4_filter_has_both()
-	local doc = _GetAnyGlobalSilent("Pause_menu_common_doc_h")
-	local crumb_h = nil
-	if doc ~= nil and vint_object_find ~= nil and Header_obj ~= nil and Header_obj.handle ~= nil then
-		crumb_h = vint_object_find("text_crumb", Header_obj.handle, doc)
-	end
-	if crumb_h ~= nil and crumb_h ~= 0 and crumb_h ~= -1 and vint_set_property ~= nil then
-		vint_set_property(crumb_h, "visible", allow and both)
-	end
-	if allow and both and Header_obj ~= nil and Header_obj.set_crumb ~= nil then
-		local f = Sr4_filter_state()
-		local txt
-		if f == "steam" then
-			txt = Sr4_trl("Filter: Steam only", "Фільтр: лише Steam")
-		elseif f == "epic" then
-			txt = Sr4_trl("Filter: Epic only", "Фільтр: лише Epic")
-		else
-			txt = Sr4_trl("Filter: all friends", "Фільтр: усі друзі")
+	-- Native invite/lobby screens have no header crumb; the active filter is
+	-- shown by the native hint bar (F1 ALL / F2 STEAM / F3 EPIC) and the list.
+	-- Never write text_crumb text: only make sure the crumb stays hidden.
+	local doc = 0
+	if _GetAnyGlobalSilent ~= nil then
+		local d = _GetAnyGlobalSilent("Pause_menu_common_doc_h")
+		if d ~= nil then
+			doc = d
 		end
-		Header_obj:set_crumb(txt)
+	end
+	if Header_obj ~= nil and Header_obj.handle ~= nil and vint_object_find ~= nil and vint_set_property ~= nil then
+		local crumb_h = vint_object_find("text_crumb", Header_obj.handle, doc)
+		if crumb_h ~= nil and crumb_h ~= 0 and crumb_h ~= -1 then
+			vint_set_property(crumb_h, "visible", false)
+		end
 	end
 end
 

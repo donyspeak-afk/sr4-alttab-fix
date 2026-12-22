@@ -70,7 +70,7 @@ const unsigned kRvaGlyphToUnicode = 0x4B69E0u; /* glyph code -> real Unicode uni
 
 const int kMaxRecords = 128;
 const int kMaxText    = 512; /* UTF-16 units per queued run */
-const int kMaxFormats = 16;
+const int kMaxFormats = 64;  /* DWrite formats are process-lifetime; 64 covers all sizes/resolutions */
 
 /* ---- ordered layer capture (r130_R2_overlay_research.md §8.2) ----
  * The overlay intercepts non-ASCII text runs and paints them after the engine
@@ -131,6 +131,8 @@ const float kInfoDescY = 543.0f;
 const float kInfoHintX = 236.0f;
 const float kInfoHintY = 630.0f;
 const float kInfoPx = 22.0f;
+const float kInfoRightMargin = 16.0f; /* design px kept clear at the right screen edge */
+const float kUiDesignH = 720.0f;      /* logical frame height the constants above target */
 
 /* Layout offsets from the engine's text cell origin to the DirectWrite layout
  * box origin (tuned against engine-drawn ASCII rows). */
@@ -171,6 +173,8 @@ struct DrawRec {
     int   len;       /* UTF-16 units */
     unsigned int seq;   /* shared monotonic frame event sequence */
     unsigned char flag; /* text_cb_hook flag argument (debug only) */
+    unsigned char design; /* 1 = x/y/px are 1280x720 design units (synthetic info) */
+    float wrap_w;     /* design-px wrap width for design records; 0 = no wrap */
     ClipInfo clip;   /* active VINT scissor at callback time */
     wchar_t text[kMaxText];
 };
@@ -771,6 +775,8 @@ bool queue_push(float x, float y, float px, int cls, const float color[4],
         r->len = len;
         r->seq = seq;
         r->flag = flag;
+        r->design = 0;
+        r->wrap_w = 0.0f;
         if (clip) r->clip = *clip;
         else { r->clip.l = 0; r->clip.t = 0; r->clip.r = 0; r->clip.b = 0; r->clip.kind = CLIP_NONE; }
         for (i = 0; i < len; i++) r->text[i] = text[i];
@@ -990,41 +996,56 @@ void install_layer_hooks(unsigned char *base) {
     sr4_log(SR4_LOG_INFO, "unicode: layer hooks active (doc=0xce2070 quad=0x5044f0)");
 }
 
-/* Resolves the style's VF3 font via the engine style table and returns the
- * tuned DirectWrite pixel size and font class (0 body, 1 header, 2 other). */
+/* Classifies a VF3 font object (cell height at +0x16, name at +0x28) and maps
+ * it to the DirectWrite pixel size the overlay draws with (0 body, 1 header,
+ * 2 other), tuned against live screenshots. Returns 0 when the font object is
+ * not resolvable (caller falls back). */
+static float font_px_for_font(int font_idx, int *out_cls) {
+    const unsigned char *font;
+    short cell = 0;
+    char name[24];
+    *out_cls = 0;
+    if (!g_base || !g_font_lookup || font_idx < 0 || font_idx >= 4096) return 0.0f;
+    font = (const unsigned char *)g_font_lookup(font_idx);
+    if (!font) return 0.0f;
+    memcpy(&cell, font + 0x16, 2);
+    memcpy(name, font + 0x28, sizeof(name) - 1);
+    name[sizeof(name) - 1] = 0;
+    if (!(cell > 4 && cell < 512 && name[0])) return 0.0f;
+    if (strstr(name, "header")) {
+        *out_cls = 1;
+        return (float)cell * (kHeaderPx / kHeaderCell);
+    }
+    if (strstr(name, "body")) {
+        *out_cls = 0;
+        return (float)cell * (kBodyPx / kBodyCell);
+    }
+    *out_cls = 2;
+    return (float)cell * (kOtherPx / kOtherCell);
+}
+
+/* Overlay draw size/class for a style: the native renderer 0x2340C0 draws the
+ * style's +8 draw font first and then +4 when different, so derive the glyph
+ * size from +8 when present and fall back to the +4 measurement font. */
 float font_px_for_style(int style, int *out_cls) {
     *out_cls = 0;
-    if (g_base && g_font_lookup) {
+    if (g_base) {
         unsigned int count = 0;
         memcpy(&count, g_base + kRvaStyleCount, 4);
         if (count > 0 && count <= 4096) {
             unsigned int si = (unsigned int)style;
-            int fi = -1;
+            int draw_fi = -1, prim_fi = -1;
+            float px;
             if (si >= count) si = 0;
-            /* +4 is the primary font (what 0x234000 returns for measurement);
-             * +8 is the secondary draw font (often -1). */
-            memcpy(&fi, g_base + kRvaStyleTable + (size_t)si * 12u + 4u, 4);
-            if (fi >= 0 && fi < 4096) {
-                const unsigned char *font = (const unsigned char *)g_font_lookup(fi);
-                if (font) {
-                    short cell = 0;
-                    char name[24];
-                    memcpy(&cell, font + 0x16, 2);
-                    memcpy(name, font + 0x28, sizeof(name) - 1);
-                    name[sizeof(name) - 1] = 0;
-                    if (cell > 4 && cell < 512 && name[0]) {
-                        if (strstr(name, "header")) {
-                            *out_cls = 1;
-                            return (float)cell * (kHeaderPx / kHeaderCell);
-                        }
-                        if (strstr(name, "body")) {
-                            *out_cls = 0;
-                            return (float)cell * (kBodyPx / kBodyCell);
-                        }
-                        *out_cls = 2;
-                        return (float)cell * (kOtherPx / kOtherCell);
-                    }
-                }
+            memcpy(&prim_fi, g_base + kRvaStyleTable + (size_t)si * 12u + 4u, 4);
+            memcpy(&draw_fi, g_base + kRvaStyleTable + (size_t)si * 12u + 8u, 4);
+            if (draw_fi >= 0 && draw_fi < 4096) {
+                px = font_px_for_font(draw_fi, out_cls);
+                if (px > 0.0f) return px;
+            }
+            if (prim_fi >= 0 && prim_fi < 4096) {
+                px = font_px_for_font(prim_fi, out_cls);
+                if (px > 0.0f) return px;
             }
         }
     }
@@ -1038,11 +1059,22 @@ SRWLOCK g_fmt_lock = SRWLOCK_INIT;
 SRWLOCK g_dw_init_lock = SRWLOCK_INIT;
 volatile LONG g_dw_failed = 0;
 volatile LONG g_dw_logged = 0;
+volatile LONG g_fmt_error_logged = 0;
 
+/* Returns the process-lifetime DirectWrite format for (px, cls). Never falls
+ * back to a different size: if creation fails or the cache is full the caller
+ * receives nullptr (the run is skipped and the failure is logged once) so a
+ * wrong-size format can never silently disagree with the width metrics. */
 IDWriteTextFormat *format_for_px(float px, int cls) {
-    int i;
+    int i, err = 0;
     IDWriteTextFormat *result = nullptr;
+    HRESULT hr = E_FAIL;
     if (!g_dw_factory) return nullptr;
+    if (!(px == px) || px <= 0.0f || px >= 4096.0f) {
+        if (InterlockedExchange(&g_fmt_error_logged, 1) == 0)
+            sr4_log(SR4_LOG_INFO, "unicode: invalid DirectWrite font size %.2f (cls %d); run skipped", px, cls);
+        return nullptr;
+    }
     AcquireSRWLockExclusive(&g_fmt_lock);
     for (i = 0; i < g_fmt_count; i++) {
         float d = g_fmts[i].px - px;
@@ -1051,28 +1083,39 @@ IDWriteTextFormat *format_for_px(float px, int cls) {
             break;
         }
     }
-    if (!result && g_fmt_count >= kMaxFormats) result = g_fmts[0].fmt;
     if (!result) {
-        IDWriteTextFormat *fmt = nullptr;
-        HRESULT hr = g_dw_factory->CreateTextFormat(L"Segoe UI", nullptr,
-                                                    DWRITE_FONT_WEIGHT_NORMAL,
-                                                    DWRITE_FONT_STYLE_NORMAL,
-                                                    DWRITE_FONT_STRETCH_NORMAL,
-                                                    px, L"en-us", &fmt);
-        if (FAILED(hr) || !fmt) {
-            result = g_fmt_count > 0 ? g_fmts[0].fmt : nullptr;
+        if (g_fmt_count >= kMaxFormats) {
+            err = 2;
         } else {
-            fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            g_fmts[g_fmt_count].px = px;
-            g_fmts[g_fmt_count].cls = cls;
-            g_fmts[g_fmt_count].fmt = fmt;
-            g_fmt_count++;
-            result = fmt;
+            IDWriteTextFormat *fmt = nullptr;
+            hr = g_dw_factory->CreateTextFormat(L"Segoe UI", nullptr,
+                                                DWRITE_FONT_WEIGHT_NORMAL,
+                                                DWRITE_FONT_STYLE_NORMAL,
+                                                DWRITE_FONT_STRETCH_NORMAL,
+                                                px, L"en-us", &fmt);
+            if (FAILED(hr) || !fmt) {
+                if (fmt) fmt->Release();
+                err = 3;
+            } else {
+                fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                g_fmts[g_fmt_count].px = px;
+                g_fmts[g_fmt_count].cls = cls;
+                g_fmts[g_fmt_count].fmt = fmt;
+                g_fmt_count++;
+                result = fmt;
+            }
         }
     }
     ReleaseSRWLockExclusive(&g_fmt_lock);
+    if (err == 2 && InterlockedExchange(&g_fmt_error_logged, 2) == 0) {
+        sr4_log(SR4_LOG_INFO, "unicode: DirectWrite format cache full (%d); size %.2f (cls %d) skipped",
+                kMaxFormats, px, cls);
+    } else if (err == 3 && InterlockedExchange(&g_fmt_error_logged, 3) == 0) {
+        sr4_log(SR4_LOG_INFO, "unicode: CreateTextFormat failed (hr=%08x) size %.2f cls %d; run skipped",
+                (unsigned)hr, px, cls);
+    }
     return result;
 }
 
@@ -1182,11 +1225,18 @@ static bool wc_is_zero_width(wchar_t c) {
     return false;
 }
 
-static uint64_t width_key(unsigned int font_idx, int cls, int pxq, wchar_t ch) {
-    return ((uint64_t)(font_idx & 0xFFFFu) << 40) |
-           ((uint64_t)(pxq & 0xFFFF) << 24) |
-           ((uint64_t)(cls & 0xFF) << 16) |
-           (uint64_t)(unsigned short)ch;
+/* 62-bit cache key: primary font (12 bits) | pxq (16) | cls (2) |
+ * cur (16) | next/context (16). Context (the following UTF-16 unit, including
+ * the low half of a surrogate pair) is part of the key so kerning/shaping
+ * results are never reused for a different pair. 0 is reserved as empty. */
+static uint64_t width_key(unsigned int font_idx, int cls, int pxq,
+                          wchar_t cur, wchar_t next) {
+    uint64_t k = ((uint64_t)(font_idx & 0xFFFu) << 50) |
+                 ((uint64_t)(pxq & 0xFFFF) << 34) |
+                 ((uint64_t)(cls & 0x3) << 32) |
+                 ((uint64_t)(unsigned short)cur << 16) |
+                 (uint64_t)(unsigned short)next;
+    return k ? k : 1u;
 }
 
 static unsigned int width_cache_hash(uint64_t key) {
@@ -1237,21 +1287,51 @@ static float dw_advance_px(const wchar_t *s, int n, float px, int cls) {
     return w;
 }
 
+/* Engine units and DirectWrite px for the sample characters the engine VF3
+ * font actually contains (missing glyphs contribute neither side). */
+static float sample_engine_units(unsigned int font_idx, const wchar_t *sample, int n,
+                                 wchar_t *used, int cap, int *out_used) {
+    int i, ulen = 0;
+    float units = 0.0f;
+    for (i = 0; i < n; i++) {
+        int adv = 0, cursor = 0;
+        wchar_t next = (i + 1 < n) ? sample[i + 1] : 0;
+        int g = g_glyph_lookup(sample[i], next, &adv, &cursor, (int)font_idx);
+        if (g >= 0) {
+            units += (float)cursor;
+            if (ulen < cap - 1) used[ulen++] = sample[i];
+        }
+    }
+    used[ulen] = 0;
+    if (out_used) *out_used = ulen;
+    return units;
+}
+
 /* Engine raw glyph units per DirectWrite pixel for this measurement font.
  * The sample for header styles (cls 1) is uppercase only: the native header
  * VF3 font has wide capitals but very narrow lowercase/digits, so a mixed
  * sample would calibrate Cyrillic capitals ~40% too narrow (visible in the
- * pause header box).  Body styles use the mixed sample. */
+ * pause header box).  Body/other styles use a mixed sample (upper, lower,
+ * digits, common punctuation, Latin diacritics) filtered to the glyphs the
+ * measurement font actually contains.  Residual probes log how far the fitted
+ * scale is from engine widths for caps/mixed strings (tuning diagnostic). */
 static float width_calibration(unsigned int font_idx, float px, int cls) {
     static const wchar_t kSampleMixed[] =
-        L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:;!?-/'() "
+        L"\u0104\u0106\u0118\u0141\u0143\u00D3\u015A\u0179\u017B"
+        L"\u0105\u0107\u0119\u0142\u0144\u00F3\u015B\u017A\u017C";
     static const wchar_t kSampleCaps[] = L"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    static const wchar_t kProbeCaps[] = L"PAUSE MENU OPTIONS SR4 FIX 123";
+    static const wchar_t kProbeMixed[] =
+        L"Wczoraj w nocy szybko bieg\u0142em przez \u015Bnieg 0123456789 (test)";
     const wchar_t *kSample = (cls == 1) ? kSampleCaps : kSampleMixed;
     int pxq = (int)(px * 100.0f + 0.5f);
     int i, n = (int)wcslen(kSample);
     bool found = false;
     float k = 0.0f;
-    int engine_units = 0;
+    float engine_units = 0.0f;
+    float resid_caps = 0.0f, resid_mixed = 0.0f;
+    wchar_t used[256];
 
     AcquireSRWLockShared(&g_width_lock);
     for (i = 0; i < g_width_cal_count; i++) {
@@ -1265,15 +1345,30 @@ static float width_calibration(unsigned int font_idx, float px, int cls) {
     ReleaseSRWLockShared(&g_width_lock);
     if (found) return k;
 
-    if (!g_glyph_lookup) return 0.0f;
-    for (i = 0; i < n; i++) {
-        int adv = 0, cursor = 0;
-        int g = g_glyph_lookup(kSample[i], kSample[i + 1], &adv, &cursor, (int)font_idx);
-        if (g >= 0) engine_units += cursor;
+    if (!g_glyph_lookup) {
+        if (InterlockedIncrement(&g_width_cal_logged) <= 12) {
+            sr4_log(SR4_LOG_INFO,
+                    "unicode: width calibration FAILED (no glyph lookup) font=%u cls=%d pxq=%d",
+                    font_idx, cls, pxq);
+        }
+        return 0.0f;
     }
     {
-        float dw = dw_advance_px(kSample, n, px, cls);
-        if (dw > 1.0f && engine_units > 0) k = (float)engine_units / dw;
+        int un = 0;
+        engine_units = sample_engine_units(font_idx, kSample, n, used, 256, &un);
+        float dw = un > 0 ? dw_advance_px(used, un, px, cls) : -1.0f;
+        if (dw > 1.0f && engine_units > 1.0f) k = engine_units / dw;
+        if (k > 0.0f) {
+            wchar_t pu[256];
+            int pn = 0;
+            float e, d;
+            e = sample_engine_units(font_idx, kProbeCaps, (int)wcslen(kProbeCaps), pu, 256, &pn);
+            d = pn > 0 ? dw_advance_px(pu, pn, px, cls) : -1.0f;
+            if (d > 1.0f) resid_caps = e / (d * k);
+            e = sample_engine_units(font_idx, kProbeMixed, (int)wcslen(kProbeMixed), pu, 256, &pn);
+            d = pn > 0 ? dw_advance_px(pu, pn, px, cls) : -1.0f;
+            if (d > 1.0f) resid_mixed = e / (d * k);
+        }
     }
     AcquireSRWLockExclusive(&g_width_lock);
     if (g_width_cal_count < kWidthCalSize) {
@@ -1284,23 +1379,35 @@ static float width_calibration(unsigned int font_idx, float px, int cls) {
         g_width_cal_count++;
     }
     ReleaseSRWLockExclusive(&g_width_lock);
-    if (InterlockedIncrement(&g_width_cal_logged) <= 12) {
+    if (k <= 0.0f) {
+        if (InterlockedIncrement(&g_width_cal_logged) <= 12) {
+            sr4_log(SR4_LOG_INFO,
+                    "unicode: width calibration FAILED font=%u cls=%d pxq=%d engine_units=%d (sample width unavailable; widths fall back to native)",
+                    font_idx, cls, pxq, (int)(engine_units + 0.5f));
+        }
+    } else if (InterlockedIncrement(&g_width_cal_logged) <= 12) {
         sr4_log(SR4_LOG_INFO,
-                "unicode: width calibration font=%u cls=%d pxq=%d engine_units=%d kx10000=%d",
-                font_idx, cls, pxq, engine_units, (int)(k * 10000.0f + 0.5f));
+                "unicode: width calibration font=%u cls=%d pxq=%d engine_units=%d kx10000=%d resid_caps_x1000=%d resid_mixed_x1000=%d",
+                font_idx, cls, pxq, (int)(engine_units + 0.5f), (int)(k * 10000.0f + 0.5f),
+                (int)(resid_caps * 1000.0f + 0.5f), (int)(resid_mixed * 1000.0f + 0.5f));
     }
     return k;
 }
 
-/* Engine raw advance units for one non-ASCII code unit, or -1 -> original. */
+/* Engine raw advance units for one non-ASCII code unit, or -1 -> original.
+ * Measures the shaped pair (cur,next) minus isolated next so kerning between
+ * the unit and its successor is reflected in the per-unit advance the engine
+ * layout passes expect. */
 static int unicode_advance_units(int style, unsigned int font_idx, wchar_t cur_in, wchar_t next_in) {
     float px, k, w;
     int cls = 0, pxq, units;
     uint64_t key;
-    wchar_t buf[2];
+    wchar_t buf[3], single[1], key_next = 0;
     wchar_t cur = cur_in, next = next_in;
-    int n = 1;
+    int n = 1, has_ctx = 0;
+    unsigned int fq = font_idx & 0xFFFu;
 
+    (void)style;
     if (engine_lang_index() != 0) {
         cur = decode_glyph(cur);
         next = decode_glyph(next);
@@ -1312,19 +1419,43 @@ static int unicode_advance_units(int style, unsigned int font_idx, wchar_t cur_i
             buf[0] = cur;
             buf[1] = next;
             n = 2;
+            key_next = next;
+            next = 0;
         } else {
             buf[0] = (wchar_t)0xFFFD; /* overlay replaces lone surrogates */
         }
     } else {
         buf[0] = cur;
+        if (next != 0 && (unsigned int)next >= 0x20u &&
+            !(next >= 0xD800u && next <= 0xDFFFu) && !wc_is_zero_width(next)) {
+            buf[1] = next;
+            has_ctx = 1;
+            key_next = next;
+        }
     }
-    px = font_px_for_style(style, &cls);
+    px = font_px_for_font((int)fq, &cls);
+    if (!(px > 0.0f)) { cls = 0; px = kBodyPx; }
     pxq = (int)(px * 100.0f + 0.5f);
-    key = width_key(font_idx, cls, pxq, cur);
+    key = width_key(fq, cls, pxq, cur, key_next);
     if (width_cache_lookup(key, &units)) return units;
-    k = width_calibration(font_idx, px, cls);
+    k = width_calibration(fq, px, cls);
     if (!(k > 0.0f)) return -1;
-    w = dw_advance_px(buf, n, px, cls);
+    if (n == 2) {
+        w = dw_advance_px(buf, 2, px, cls);
+    } else if (has_ctx) {
+        float wp = dw_advance_px(buf, 2, px, cls);
+        float wn = dw_advance_px(&next, 1, px, cls);
+        w = wp;
+        if (wp >= 0.0f && wn >= 0.0f) {
+            w = wp - wn;
+            if (!(w >= 0.0f)) {
+                single[0] = buf[0];
+                w = dw_advance_px(single, 1, px, cls);
+            }
+        }
+    } else {
+        w = dw_advance_px(buf, 1, px, cls);
+    }
     if (!(w >= 0.0f)) return -1;
     units = (int)(w * k + 0.5f);
     if (units < 0) units = 0;
@@ -1355,7 +1486,8 @@ static bool __fastcall measure_pair_hook(int *out, wchar_t cur, wchar_t next, in
 static bool __fastcall measure_string_hook(int *out, int style, const wchar_t *s,
                                            int start, int limit) {
     const wchar_t *p;
-    int font_idx, count, total = 0;
+    int font_idx, count, run_len = 0, total = 0, cls = 0;
+    float px, k, w;
     bool has_wide = false;
 
     if (!out || !s || start < 0 ||
@@ -1365,34 +1497,60 @@ static bool __fastcall measure_string_hook(int *out, int style, const wchar_t *s
     }
     p = s + start;
     for (count = 0; count < limit && p[count] != 0; count++) {
-        if ((unsigned int)p[count] >= 0x80u) { has_wide = true; break; }
+        if ((unsigned int)p[count] >= 0x80u) has_wide = true;
     }
+    run_len = count;
     if (!has_wide) return g_orig_measure_string(out, style, s, start, limit);
 
     font_idx = g_style_to_font(style);
     *out = 0;
     if (font_idx == -1) return true;
-    if (engine_lang_index() != 0) {
+    if (engine_lang_index() == 0) {
+        /* US / custom-uk: the overlay draws the entire run with DirectWrite,
+         * so shape the same prepared run once at the run's font size/class.
+         * This matches draw_record's run shaping (kerning, fallback fonts,
+         * surrogate pairs) exactly. */
+        if (run_len > 0 && run_len < kMaxText) {
+            wchar_t prep[kMaxText];
+            int pn = prepare_overlay_text(p, run_len, prep, kMaxText);
+            if (pn <= 0) return true;
+            px = font_px_for_font(font_idx, &cls);
+            if (!(px > 0.0f)) { cls = 0; px = kBodyPx; }
+            k = width_calibration((unsigned int)font_idx, px, cls);
+            if (k > 0.0f) {
+                w = dw_advance_px(prep, pn, px, cls);
+                if (w >= 0.0f) {
+                    total = (int)(w * k + 0.5f);
+                    if (total < 0) total = 0;
+                    if (w > 0.0f && total == 0) total = 1;
+                    *out = total;
+                    return true;
+                }
+            }
+        }
+        /* Fall through to per-unit measurement when the run is too long or
+         * DirectWrite measurement is unavailable. */
+    } else {
         /* Official language: all-native runs keep the engine's own widths. */
         int i;
         bool non_native = false;
-        for (i = 0; i < limit && p[i] != 0; i++) {
+        for (i = 0; i < run_len; i++) {
             unsigned int c = (unsigned int)p[i];
-            wchar_t next = (i + 1 < limit) ? p[i + 1] : 0;
+            wchar_t next = (i + 1 < run_len) ? p[i + 1] : 0;
             if (c >= 0x80u && !char_is_native(c, next, font_idx)) { non_native = true; break; }
         }
         if (!non_native) return g_orig_measure_string(out, style, s, start, limit);
     }
-    for (count = 0; count < limit && p[count] != 0; count++) {
+    for (count = 0; count < run_len; count++) {
         wchar_t cur = p[count];
-        wchar_t next = p[count + 1];
+        wchar_t next = (count + 1 < run_len) ? p[count + 1] : 0;
         if ((unsigned int)cur >= 0x80u &&
             (engine_lang_index() == 0 || !char_is_native((unsigned int)cur, next, font_idx))) {
             int u = unicode_advance_units(style, (unsigned int)font_idx, cur, next);
             if (u >= 0) {
                 total += u;
                 if (cur >= 0xD800u && cur <= 0xDBFFu && next >= 0xDC00u && next <= 0xDFFFu &&
-                    count + 1 < limit)
+                    count + 1 < run_len)
                     count++;
                 continue;
             }
@@ -1537,42 +1695,150 @@ bool init_overlay(IDXGISwapChain *swap) {
     return true;
 }
 
+/* Native VINT/VDO UI scales uniformly with back-buffer height (1.5x at
+ * 1920x1080 vs 1280x720). Record x/y from the engine text callback are
+ * already back-buffer pixels; font px and tuned offsets are 720p design px
+ * and scale here. Synthetic info records keep design coordinates/px and are
+ * scaled here too. (Whether non-16:9 uses a separate x scale is
+ * UNVERIFIED — needs live experiment/test; height scale matches 16:9.) */
+static float overlay_scale(void) {
+    if (g_ov_h <= 0) return 1.0f;
+    return (float)g_ov_h / kUiDesignH;
+}
+
+static void rec_geom(const DrawRec *r, float s, float *x, float *y, float *px,
+                     float *dx, float *dy) {
+    float rx = r->x, ry = r->y;
+    if (r->design) { rx *= s; ry *= s; }
+    *x = rx;
+    *y = ry;
+    *px = r->px * s;
+    if (r->cls == 1) { *dx = g_dx_header * s; *dy = g_dy_header * s; }
+    else if (r->cls == 2) { *dx = g_dx_other * s; *dy = g_dy_other * s; }
+    else { *dx = g_dx_body * s; *dy = g_dy_body * s; }
+}
+
+/* Conservative drawn bounds of a record in back-buffer pixels (used for the
+ * dirty rect and the blend row band). */
+static void rec_bounds(const DrawRec *r, float s, float out[4]) {
+    float x, y, px, dx, dy, l, t, rr, bb;
+    rec_geom(r, s, &x, &y, &px, &dx, &dy);
+    if (r->design) {
+        x += dx;
+        y += dy;
+        if (x < 0.0f) x = 0.0f; else if (x > (float)g_ov_w) x = (float)g_ov_w;
+        if (y < 0.0f) y = 0.0f; else if (y > (float)g_ov_h) y = (float)g_ov_h;
+        if (r->wrap_w > 0.0f && r->len > 0) {
+            float wrap_px = r->wrap_w * s;
+            float need = px * (float)r->len; /* full-width glyphs worst case */
+            int lines = 1;
+            if (wrap_px < 1.0f) wrap_px = 1.0f;
+            if (need > 0.0f) {
+                float lf = ceilf(need / wrap_px);
+                if (lf > 16.0f) lf = 16.0f;
+                if (lf >= 1.0f) lines = (int)lf;
+            }
+            l = x - 4.0f;
+            t = y - 6.0f;
+            rr = x + wrap_px + 4.0f;
+            bb = y + px * 1.6f * (float)lines + px + 8.0f;
+        } else {
+            l = x - 4.0f;
+            t = y - 6.0f;
+            rr = x + px * (float)r->len * 1.2f + 32.0f;
+            bb = y + px * 2.2f + 8.0f;
+        }
+    } else {
+        l = x + dx - 4.0f;
+        t = y + dy - 6.0f;
+        rr = x + dx + px * (float)r->len * 1.2f + 32.0f;
+        bb = y + dy + px * 2.2f + 8.0f;
+    }
+    out[0] = l; out[1] = t; out[2] = rr; out[3] = bb;
+}
+
 void draw_record(ID2D1RenderTarget *rt, const DrawRec *rec) {
     ID2D1SolidColorBrush *brush = nullptr;
     IDWriteTextFormat *fmt;
     D2D1_COLOR_F col;
     D2D1_RECT_F rect;
-    float dx = g_dx_body, dy = g_dy_body;
+    float s = overlay_scale();
+    float x, y, px, dx, dy, left, top;
     int cr[4];
-    int mode = clamp_clip(&rec->clip, cr);
+    int mode;
+    if (!rt || !rec) return;
+    mode = clamp_clip(&rec->clip, cr);
     if (mode == 0) return; /* empty / outside DIB: cull */
-    fmt = format_for_px(rec->px, rec->cls);
-    if (rec->cls == 1) { dx = g_dx_header; dy = g_dy_header; }
-    else if (rec->cls == 2) { dx = g_dx_other; dy = g_dy_other; }
+    rec_geom(rec, s, &x, &y, &px, &dx, &dy);
+    if (rec->design) {
+        /* Synthetic info: clamp bounds to the screen; CLIP_NONE only after
+         * this clamp, so it can never paint outside the back buffer. */
+        left = x + dx;
+        top = y + dy;
+        if (left < 0.0f) left = 0.0f; else if (left > (float)g_ov_w) left = (float)g_ov_w;
+        if (top < 0.0f) top = 0.0f; else if (top > (float)g_ov_h) top = (float)g_ov_h;
+        if (mode == 2) {
+            cr[0] = 0; cr[1] = 0; cr[2] = g_ov_w; cr[3] = g_ov_h;
+            mode = 1;
+        }
+    } else {
+        left = x + dx;
+        top = y + dy;
+    }
+    fmt = format_for_px(px, rec->cls);
     if (!fmt) return;
     col.r = rec->color[0];
     col.g = rec->color[1];
     col.b = rec->color[2];
     col.a = rec->color[3];
     if (FAILED(rt->CreateSolidColorBrush(&col, nullptr, &brush)) || !brush) return;
-    rect.left = rec->x + dx;
-    rect.top = rec->y + dy;
-    rect.right = rect.left + 8192.0f;
-    rect.bottom = rect.top + 1024.0f;
     if (mode == 1) {
         D2D1_RECT_F clip = { (float)cr[0], (float)cr[1], (float)cr[2], (float)cr[3] };
         rt->PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
     }
-    rt->DrawText(rec->text, (UINT32)rec->len, fmt, &rect, brush,
-                 D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+    if (rec->design && g_dw_factory) {
+        /* Word-wrapped synthesized line (pause CO-OP description/hints):
+         * measured by DirectWrite itself, grows up/left only as needed to
+         * stay on screen. */
+        IDWriteTextLayout *lay = nullptr;
+        float wrap_px = rec->wrap_w > 0.0f ? rec->wrap_w * s : (float)g_ov_w - left;
+        if (wrap_px < 1.0f) wrap_px = 1.0f;
+        if (left + wrap_px > (float)g_ov_w) wrap_px = (float)g_ov_w - left;
+        if (wrap_px > 0.0f &&
+            SUCCEEDED(g_dw_factory->CreateTextLayout(rec->text, (UINT32)rec->len, fmt,
+                                                     wrap_px, (float)g_ov_h, &lay)) && lay) {
+            DWRITE_TEXT_METRICS tm;
+            D2D1_POINT_2F org;
+            lay->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            if (SUCCEEDED(lay->GetMetrics(&tm))) {
+                if (top + tm.height > (float)g_ov_h) top = (float)g_ov_h - tm.height;
+                if (top < 0.0f) top = 0.0f;
+                if (left + tm.width > (float)g_ov_w) left = (float)g_ov_w - tm.width;
+                if (left < 0.0f) left = 0.0f;
+            }
+            org.x = left;
+            org.y = top;
+            rt->DrawTextLayout(org, lay, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            lay->Release();
+        }
+    } else {
+        rect.left = left;
+        rect.top = top;
+        rect.right = left + 8192.0f;
+        rect.bottom = top + 1024.0f;
+        rt->DrawText(rec->text, (UINT32)rec->len, fmt, &rect, brush,
+                     D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+    }
     if (mode == 1) rt->PopAxisAlignedClip();
     brush->Release();
 }
 
-void push_info_rec(DrawRec *r, float x, float y, const wchar_t *text, int len) {
-    r->x = x;
+void push_info_rec(DrawRec *r, float x, float y, float wrap_w, const wchar_t *text, int len) {
+    if (len < 0) len = 0;
+    if (len > kMaxText - 1) len = kMaxText - 1;
+    r->x = x;          /* design-space units (1280x720); scaled at draw time */
     r->y = y;
-    r->px = kInfoPx;
+    r->px = kInfoPx;   /* design px; scaled at draw time */
     r->cls = 0;
     r->color[0] = 1.0f;
     r->color[1] = 1.0f;
@@ -1581,12 +1847,14 @@ void push_info_rec(DrawRec *r, float x, float y, const wchar_t *text, int len) {
     r->len = len;
     r->seq = 0;
     r->flag = 0;
+    r->design = 1;
+    r->wrap_w = wrap_w;
     r->clip.l = 0;
     r->clip.t = 0;
     r->clip.r = 0;
     r->clip.b = 0;
-    r->clip.kind = CLIP_NONE; /* synthetic info stays unclipped */
-    memcpy(r->text, text, (size_t)len * sizeof(wchar_t));
+    r->clip.kind = CLIP_NONE; /* clamped to screen bounds in draw_record/rec_bounds */
+    if (len > 0 && text) memcpy(r->text, text, (size_t)len * sizeof(wchar_t));
     r->text[len] = 0;
 }
 
@@ -1632,16 +1900,28 @@ void draw_search_box(ID2D1RenderTarget *rt, const SearchDraw *sd) {
         br = nullptr;
     }
 
-    fmt = format_for_px(kSearchPx, 2);
+    float fpx = kSearchPx * sy; /* one scaled font for DrawText, ttop and caret */
+    fmt = format_for_px(fpx, 2);
     if (!fmt) return;
     pad = 10.0f * sx;
     tleft = left + pad;
     tright = right - pad;
-    ttop = top + (bottom - top - kSearchPx * 1.32f * sy) * 0.5f;
+    ttop = top + (bottom - top - fpx * 1.32f) * 0.5f;
     tr.left = tleft; tr.top = ttop; tr.right = tright; tr.bottom = bottom;
+    if (tright <= tleft + 2.0f) return;
 
     txt = sd->has_query ? sd->text : sd->placeholder;
     tlen = sd->has_query ? sd->qlen : (int)wcslen(sd->placeholder);
+
+    {
+        D2D1_RECT_F cl;
+        cl.left = left + 2.0f;
+        cl.top = top + 2.0f;
+        cl.right = right - 2.0f;
+        cl.bottom = bottom - 2.0f;
+        if (cl.right <= cl.left || cl.bottom <= cl.top) return;
+        rt->PushAxisAlignedClip(&cl, D2D1_ANTIALIAS_MODE_ALIASED);
+    }
 
     /* Text (placeholder grey, typed query white). */
     col.r = 1.0f; col.g = 1.0f; col.b = 1.0f; col.a = sd->has_query ? 1.0f : 0.55f;
@@ -1652,26 +1932,29 @@ void draw_search_box(ID2D1RenderTarget *rt, const SearchDraw *sd) {
         br = nullptr;
     }
 
-    /* Caret just after the measured text width. */
+    /* Caret just after the measured text width (same scaled font). */
     cx = tleft;
     if (g_dw_factory) {
         IDWriteTextLayout *lay = nullptr;
-        if (SUCCEEDED(g_dw_factory->CreateTextLayout(txt, (UINT32)tlen, fmt, 10000.0f, 64.0f, &lay)) && lay) {
+        if (SUCCEEDED(g_dw_factory->CreateTextLayout(txt, (UINT32)tlen, fmt, 10000.0f, 64.0f * sy, &lay)) && lay) {
             DWRITE_TEXT_METRICS tm;
             if (SUCCEEDED(lay->GetMetrics(&tm))) cx += tm.width;
             lay->Release();
         }
     }
+    if (cx < tleft) cx = tleft;
     if (cx > tright - 2.0f) cx = tright - 2.0f;
     col.r = 1.0f; col.g = 1.0f; col.b = 1.0f; col.a = 0.9f;
     if (SUCCEEDED(rt->CreateSolidColorBrush(&col, nullptr, &br)) && br) {
         cr.left = cx;
         cr.top = ttop + 1.0f * sy;
         cr.right = cx + 1.5f * sx;
-        cr.bottom = ttop + kSearchPx * 1.25f * sy;
+        cr.bottom = ttop + fpx * 1.25f;
+        if (cr.right > tright) cr.right = tright;
         rt->FillRectangle(&cr, br);
         br->Release();
     }
+    rt->PopAxisAlignedClip();
 }
 
 /* ---- ordered replay helpers (draw_overlay) ---- */
@@ -1701,17 +1984,16 @@ void dirty_expand_f(int dirty[4], float l, float t, float r, float b) {
 }
 
 void dirty_expand_text(int dirty[4], const DrawRec *rec) {
-    float dx = g_dx_body, dy = g_dy_body;
-    float l, t, r, b;
+    float bnd[4], l, t, r, b;
     int cr[4];
     int mode = clamp_clip(&rec->clip, cr);
     if (mode == 0) return;
-    if (rec->cls == 1) { dx = g_dx_header; dy = g_dy_header; }
-    else if (rec->cls == 2) { dx = g_dx_other; dy = g_dy_other; }
-    l = rec->x + dx - 4.0f;
-    t = rec->y + dy - 6.0f;
-    r = rec->x + dx + rec->px * (float)rec->len * 1.2f + 32.0f;
-    b = rec->y + dy + rec->px * 2.2f + 8.0f;
+    rec_bounds(rec, overlay_scale(), bnd);
+    l = bnd[0]; t = bnd[1]; r = bnd[2]; b = bnd[3];
+    if (rec->design && mode == 2) {
+        cr[0] = 0; cr[1] = 0; cr[2] = g_ov_w; cr[3] = g_ov_h;
+        mode = 1;
+    }
     if (mode == 1) {
         if (l < (float)cr[0]) l = (float)cr[0];
         if (t < (float)cr[1]) t = (float)cr[1];
@@ -1809,7 +2091,8 @@ void draw_overlay(IDXGISwapChain *swap) {
             info_len = 0;
         }
         ReleaseSRWLockShared(&g_info_lock);
-        if (info_len > 0) {
+        if (info_len > 0 &&
+            InterlockedCompareExchange(&g_dialog_visible_this_frame, 0, 0) == 0) {
             int nl = -1, k;
             for (k = 0; k < info_len; k++) {
                 if (info[k] == L'\n') { nl = k; break; }
@@ -1818,32 +2101,40 @@ void draw_overlay(IDXGISwapChain *swap) {
                 if (nd > 0) {
                     if (nl >= 0) {
                         if (nl > 0 && synth_n < 2) {
-                            push_info_rec(&synth_info[synth_n++], kInfoDescX, kInfoDescY, info, nl);
+                            push_info_rec(&synth_info[synth_n++], kInfoDescX, kInfoDescY,
+                                          1280.0f - kInfoDescX - kInfoRightMargin, info, nl);
                         }
                         if (info_len - nl - 1 > 0 && synth_n < 2) {
                             push_info_rec(&synth_info[synth_n++], kInfoHintX, kInfoHintY,
+                                          1280.0f - kInfoHintX - kInfoRightMargin,
                                           info + nl + 1, info_len - nl - 1);
                         }
                     } else if (synth_n < 2) {
-                        push_info_rec(&synth_info[synth_n++], kInfoDescX, kInfoDescY, info, info_len);
+                        push_info_rec(&synth_info[synth_n++], kInfoDescX, kInfoDescY,
+                                      1280.0f - kInfoDescX - kInfoRightMargin, info, info_len);
                     }
                 }
             } else if (nl >= 0) {
                 if (nl > 0 && n < kMaxRecords) {
-                    push_info_rec(&g_draw_local[n++], kInfoDescX, kInfoDescY, info, nl);
+                    push_info_rec(&g_draw_local[n++], kInfoDescX, kInfoDescY,
+                                  1280.0f - kInfoDescX - kInfoRightMargin, info, nl);
                 }
                 if (info_len - nl - 1 > 0 && n < kMaxRecords) {
                     push_info_rec(&g_draw_local[n++], kInfoHintX, kInfoHintY,
+                                  1280.0f - kInfoHintX - kInfoRightMargin,
                                   info + nl + 1, info_len - nl - 1);
                 }
             } else if (n < kMaxRecords) {
-                push_info_rec(&g_draw_local[n++], kInfoDescX, kInfoDescY, info, info_len);
+                push_info_rec(&g_draw_local[n++], kInfoDescX, kInfoDescY,
+                              1280.0f - kInfoDescX - kInfoRightMargin, info, info_len);
             }
         }
     }
-    /* Snapshot the inline search box state (drawn over the friend list). */
+    /* Snapshot the inline search box state (drawn over the friend list);
+     * hide it while a native dialog (doc depth <= -450) is visible. */
     AcquireSRWLockShared(&g_search_lock);
-    if (g_search.active) {
+    if (g_search.active &&
+        InterlockedCompareExchange(&g_dialog_visible_this_frame, 0, 0) == 0) {
         int qn = g_search.qlen;
         if (qn < 0) qn = 0;
         if (qn > kSearchMax) qn = kSearchMax;
@@ -2039,38 +2330,50 @@ void draw_overlay(IDXGISwapChain *swap) {
     /* 2) Alpha-blend the DIB rows that can contain text onto the back buffer. */
     y0 = g_ov_h;
     y1 = -1;
-    for (i = 0; i < n; i++) {
-        const DrawRec *r = &g_draw_local[i];
-        float dy = g_dy_body;
-        int top, bottom;
-        int cr[4];
-        int mode;
-        if (hooks_ok && !(r->color[3] > 0.004f)) continue;
-        mode = clamp_clip(&r->clip, cr); /* g_ov_w/g_ov_h valid here */
-        if (mode == 0) continue;
-        if (r->cls == 1) dy = g_dy_header;
-        else if (r->cls == 2) dy = g_dy_other;
-        top = (int)(r->y + dy) - 6;
-        bottom = (int)(r->y + dy + r->px * 2.0f) + 8;
-        if (mode == 1) {
-            if (top < cr[1]) top = cr[1];
-            if (bottom > cr[3]) bottom = cr[3];
-            if (top >= bottom) continue;
-        }
-        if (top < 0) top = 0;
-        if (bottom > g_ov_h) bottom = g_ov_h;
-        if (top < y0) y0 = top;
-        if (bottom > y1) y1 = bottom;
-    }
-    if (hooks_ok) {
-        for (i = 0; i < synth_n; i++) {
-            const DrawRec *r = &synth_info[i];
-            int top = (int)(r->y + g_dy_body) - 6;
-            int bottom = (int)(r->y + g_dy_body + r->px * 2.0f) + 8;
+    {
+        float s = overlay_scale();
+        for (i = 0; i < n; i++) {
+            const DrawRec *r = &g_draw_local[i];
+            float x, y, px, dx, dy;
+            int top, bottom;
+            int cr[4];
+            int mode;
+            if (hooks_ok && !(r->color[3] > 0.004f)) continue;
+            mode = clamp_clip(&r->clip, cr); /* g_ov_w/g_ov_h valid here */
+            if (mode == 0) continue;
+            rec_geom(r, s, &x, &y, &px, &dx, &dy);
+            if (r->design) {
+                float bnd[4];
+                rec_bounds(r, s, bnd);
+                top = (int)floorf(bnd[1]);
+                bottom = (int)ceilf(bnd[3]);
+            } else {
+                top = (int)(y + dy) - 6;
+                bottom = (int)(y + dy + px * 2.0f) + 8;
+            }
+            if (mode == 1) {
+                if (top < cr[1]) top = cr[1];
+                if (bottom > cr[3]) bottom = cr[3];
+                if (top >= bottom) continue;
+            }
             if (top < 0) top = 0;
             if (bottom > g_ov_h) bottom = g_ov_h;
             if (top < y0) y0 = top;
             if (bottom > y1) y1 = bottom;
+        }
+        if (hooks_ok) {
+            for (i = 0; i < synth_n; i++) {
+                const DrawRec *r = &synth_info[i];
+                float bnd[4];
+                int top, bottom;
+                rec_bounds(r, s, bnd);
+                top = (int)floorf(bnd[1]);
+                bottom = (int)ceilf(bnd[3]);
+                if (top < 0) top = 0;
+                if (bottom > g_ov_h) bottom = g_ov_h;
+                if (top < y0) y0 = top;
+                if (bottom > y1) y1 = bottom;
+            }
         }
     }
     if (hooks_ok ? synth_search : search_active) {
@@ -2608,6 +2911,20 @@ void __fastcall text_cb_hook(int style, const wchar_t *text, int start, int coun
 
 extern "C" int sr4_unicode_installed(void) {
     return InterlockedCompareExchange(&g_installed, 0, 0) != 0 ? 1 : 0;
+}
+
+/* Drops cached non-ASCII advances and font calibration factors. Called after
+ * the engine rebuilds its font registry (loc_font_setup / loc_post_load /
+ * successful live language switch) so stale font-index metrics are never
+ * reused. Format objects are px/class keyed and process-lifetime, so they
+ * stay valid. */
+extern "C" void sr4_unicode_reset_metrics(void) {
+    AcquireSRWLockExclusive(&g_width_lock);
+    memset(g_width_cache, 0, sizeof(g_width_cache));
+    memset(g_width_cal, 0, sizeof(g_width_cal));
+    g_width_cal_count = 0;
+    ReleaseSRWLockExclusive(&g_width_lock);
+    InterlockedExchange(&g_width_cal_logged, 0);
 }
 
 extern "C" void sr4_unicode_set_info_utf8(const char *utf8) {

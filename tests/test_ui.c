@@ -1170,6 +1170,87 @@ static void test_install_safe(void) {
     CHECK(sr4_ui_installed() == 0);
 }
 
+static void test_loc_subtitles_policy_selftest(void) {
+    int saved_lang = g_sr4_cfg.ui_language;
+    int saved_sub = g_sr4_cfg.subtitles_en;
+
+    /* UI refresh epoch hook + setter (used by Lua deferred relayout). */
+    sr4_loc_test_set_ui_epoch(0);
+    CHECK(sr4_loc_ui_epoch() == 0);
+    sr4_loc_test_set_ui_epoch(7);
+    CHECK(sr4_loc_ui_epoch() == 7);
+    sr4_loc_test_set_ui_epoch(0);
+    CHECK(sr4_loc_ui_epoch() == 0);
+
+    /* Without an active subtitle setter hook, apply reports 0. */
+    g_sr4_cfg.ui_language = SR4_LANG_UK;
+    g_sr4_cfg.subtitles_en = 0;
+    CHECK(sr4_loc_apply_subtitles() == 0);
+    CHECK(sr4_loc_test_sub_origin_on(0) == 1);   /* uk at engine index 0 -> ON */
+    CHECK(sr4_loc_test_sub_origin_on(4) == 1);   /* official localized -> ON */
+    CHECK(sr4_loc_test_sub_origin_on(-1) == 1);  /* uk even with unknown index */
+    g_sr4_cfg.ui_language = 1;                   /* official English */
+    CHECK(sr4_loc_test_sub_origin_on(0) == 0);
+    CHECK(sr4_loc_test_sub_origin_on(5) == 1);
+
+    /* uk + subtitles_en=0: default ON even before any engine setter call. */
+    g_sr4_cfg.ui_language = SR4_LANG_UK;
+    g_sr4_cfg.subtitles_en = 0;
+    sr4_loc_test_sub_begin();
+    CHECK(sr4_loc_apply_subtitles() == 1 && sr4_loc_test_sub_flag() == 1);
+    CHECK(sr4_loc_test_sub_calls() == 1);
+
+    /* Native Gameplay Subtitles toggle OFF is respected and remembered. */
+    sr4_loc_test_sub_engine_set(0);
+    CHECK(sr4_loc_test_sub_flag() == 0);
+    CHECK(sr4_loc_test_sub_calls() == 2);
+    CHECK(sr4_loc_apply_subtitles() == 1 && sr4_loc_test_sub_flag() == 0);
+
+    /* subtitles_en=1 forces captions ON even after native OFF. */
+    g_sr4_cfg.subtitles_en = 1;
+    CHECK(sr4_loc_apply_subtitles() == 1 && sr4_loc_test_sub_flag() == 1);
+    sr4_loc_test_sub_engine_set(0);
+    CHECK(sr4_loc_test_sub_flag() == 1);
+    sr4_loc_test_sub_engine_set(1);
+    CHECK(sr4_loc_test_sub_flag() == 1);
+    sr4_loc_test_sub_engine_set(0);
+    CHECK(sr4_loc_test_sub_flag() == 1);
+    /* Toggling subtitles_en off restores the remembered native OFF. */
+    g_sr4_cfg.subtitles_en = 0;
+    CHECK(sr4_loc_apply_subtitles() == 1 && sr4_loc_test_sub_flag() == 0);
+
+    /* Native toggle ON is remembered and restored across subtitles_en. */
+    sr4_loc_test_sub_engine_set(1);
+    CHECK(sr4_loc_test_sub_flag() == 1);
+    g_sr4_cfg.subtitles_en = 1;
+    CHECK(sr4_loc_apply_subtitles() == 1 && sr4_loc_test_sub_flag() == 1);
+    g_sr4_cfg.subtitles_en = 0;
+    CHECK(sr4_loc_apply_subtitles() == 1 && sr4_loc_test_sub_flag() == 1);
+
+    /* Post-load origin: uk ON at same-index switch, US OFF, localized ON. */
+    g_sr4_cfg.subtitles_en = 1;
+    sr4_loc_test_sub_set_origin(0);
+    CHECK(sr4_loc_test_sub_flag() == 1);
+    g_sr4_cfg.subtitles_en = 0;
+    g_sr4_cfg.ui_language = 1; /* official English on engine index 0 (US) */
+    sr4_loc_test_sub_set_origin(0);
+    CHECK(sr4_loc_test_sub_flag() == 0);
+    sr4_loc_test_sub_set_origin(5);
+    CHECK(sr4_loc_test_sub_flag() == 1);
+    sr4_loc_test_sub_set_origin(0);
+    CHECK(sr4_loc_test_sub_flag() == 0);
+    /* Rolling back / switching to uk re-enables captions by default. */
+    g_sr4_cfg.ui_language = SR4_LANG_UK;
+    sr4_loc_test_sub_set_origin(0);
+    CHECK(sr4_loc_test_sub_flag() == 1);
+    sr4_loc_test_sub_end();
+    CHECK(sr4_loc_apply_subtitles() == 0);
+    CHECK(sr4_loc_test_sub_origin_on(0) == 1);
+
+    g_sr4_cfg.ui_language = saved_lang;
+    g_sr4_cfg.subtitles_en = saved_sub;
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("== test_ui start ==\n");
@@ -1187,6 +1268,7 @@ int main(void) {
     test_unicode_clip();
     test_i18n_trl();
     test_loc_live_switch_selftest();
+    test_loc_subtitles_policy_selftest();
     test_install_safe();
 
     printf("== test_ui: %d ok, %d failed ==\n", g_ok, g_fail);

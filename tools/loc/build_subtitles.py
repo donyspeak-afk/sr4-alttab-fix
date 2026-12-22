@@ -11,7 +11,10 @@ Sources (extracted Steam Re-Elected locales, US English):
 
 The generated table is a hash-sorted array consumed by sr4_loc_get_hook when
 [ui] subtitles_en=1: any localized tag whose hash is in this table is served as
-English regardless of the selected language.
+English regardless of the selected language. With subtitles_en=0 and
+[ui] language=uk the same hashes come from the full Ukrainian table
+(src/sr4_loc_data.c, tools/loc/uk_strings.tsv); this generator asserts that every
+subtitle/caption hash is PC-loadable and covered by that table (r133).
 """
 from __future__ import annotations
 
@@ -119,6 +122,49 @@ def main() -> int:
             print("warning: cutscene subtitle tag unresolved: %s" % tag)
 
     items = sorted(entries.items())
+
+    # r133 coverage assertions: the English accessibility table and the full
+    # Ukrainian table must describe the same PC-loadable caption hashes, so
+    # subtitles_en=0 + language=uk gives Ukrainian captions and subtitles_en=1
+    # forces this baked English table.
+    corpus = B.canonical_corpus(B.load_le_corpus(misc))
+    pc_set = set(corpus["pc_hashes"])
+    not_pc = [h for h, _ in items if h not in pc_set]
+    if not_pc:
+        raise SystemExit("subtitles: %d hashes are not PC-loadable in the US corpus (e.g. %08x)"
+                         % (len(not_pc), not_pc[0]))
+    uk_tsv = os.path.join(HERE, "uk_strings.tsv")
+    if not os.path.exists(uk_tsv):
+        raise SystemExit("subtitles: missing %s (run build_loc.py --check)" % uk_tsv)
+    rows, fmt_errors = B.load_uk_strings(uk_tsv)
+    val = B.validate_uk_strings(corpus, rows)
+    uk_errors = fmt_errors + val["errors"]
+    if uk_errors:
+        print("subtitles: uk_strings.tsv validation errors:")
+        for e in uk_errors[:20]:
+            print("  " + e)
+        raise SystemExit("subtitles: uk_strings.tsv invalid (%d errors)" % len(uk_errors))
+    if val["stats"]["pending"]:
+        raise SystemExit("subtitles: uk_strings.tsv has %d pending rows" % val["stats"]["pending"])
+    # Blank US caption rows stay outside the runtime table (the engine
+    # trampoline already returns the empty string).
+    active = {r["hash"]: r["uk_text"] for r in rows
+              if r["status"] in ("ok", "conflict") and r["uk_text"].strip()}
+    blank = {r["hash"] for r in rows if r["status"] == "empty"}
+    uncovered = [h for h, text in items if h not in active and not (not text.strip() and h in blank)]
+    if uncovered:
+        raise SystemExit("subtitles: %d caption hashes lack a Ukrainian translation (e.g. %08x)"
+                         % (len(uncovered), uncovered[0]))
+    # Cross-table hash collisions where the voice/subtitle text differs from the
+    # first-registered canonical US text (reported for the audit; the engine's
+    # hash map itself resolves such hashes by first-registered table).
+    canon_diff = [h for h, text in items if text != corpus["entries"][h]["en"]]
+    n_blank = sum(1 for _, text in items if not text.strip())
+    print("subtitles: %d/%d hashes PC-loadable + translated in uk_strings.tsv "
+          "(%d blank US rows, %d cross-table text differences: %s)"
+          % (len(items), len(items), n_blank, len(canon_diff),
+             ", ".join("%08x" % h for h in canon_diff[:8])))
+
     total_chars = sum(len(t) + 1 for _, t in items)
     print("misc: %s" % misc)
     print("cutscene tags: %d (resolved via dlc tables: %d)" % (len(tags), extra))

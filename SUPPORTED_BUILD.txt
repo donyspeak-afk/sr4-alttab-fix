@@ -8,7 +8,7 @@ Saved  : 2026-12-21 (display fix 1.0.x test notes 2026-12-20; online shim + Lua 
          follow-up 1.1.1 2026-12-21; full-Unicode overlay + width hook + search +
          SR4 FIX settings + languages/subtitles/skip_boot 1.2.0 2026-12-21;
          live native language switching + full official-language UI + overlay
-         clip fix + live UI sweep suite 1.3.0 2026-12-22)
+         clip fix + live UI sweep suite 1.3.0 2026-12-22; r133 follow-up 1.3.0: full Ukrainian table of all PC-loadable game strings + captions, native LANGUAGE button + in-screen chooser, deferred relayout epoch, unified bottom descriptions, scaled/wrapped overlay, native subtitle policy 2026-12-22)
 
 IMPORTANT
 ---------
@@ -64,11 +64,11 @@ Original display.ini used during tests (3,541 bytes)
 Loader release 1.3.0
 --------------------
 DLL            : dinput8.dll (x64 proxy + loader + online shim + Lua UI/Unicode layer)
-  Size         : 2,388,480 bytes
-  SHA-256      : A29DE7DBC83D1B0C5628BFACB7E2C0513B8B54089608E90F1F56F3342562ED68
+  Size         : 4,374,528 bytes
+  SHA-256      : 86F5425BEDF50852C93993A9DBCD43D9016AF6827DD95091B94A183A6B6136F7
   Install path : <game folder>\dinput8.dll
   Config       : <game folder>\sr4fix.ini — auto-created on first launch with a
-                 1,019-byte commented default template (never overwritten at
+                 1,108-byte commented default template (never overwritten at
                  startup); editable in-game (Options -> SR4 FIX for language /
                  subtitles / skip_boot; pause menu -> Co-op options -> SR4 ... rows
                  for mode/patches/verbose; F1 restores defaults) or by hand:
@@ -87,8 +87,8 @@ DLL            : dinput8.dll (x64 proxy + loader + online shim + Lua UI/Unicode 
                  sr4_eos_social.c, sr4_eos_p2p.c, sr4_steam.c, sr4_hooks.c, sr4_ui.c,
                  sr4_unicode.cpp, sr4_ui_lua_data.c (generated embedded patched Lua),
                  sr4_ui_i18n.c, sr4_ui_i18n_data.c (generated UI translations), sr4_loc_data.c
-                 (generated Ukrainian table), sr4_sub_data.c (generated English subtitle
-                 table))
+                 (generated full Ukrainian table, 28,466 index entries + chunked blob),
+                 sr4_sub_data.c (generated English subtitle/caption table, 17,573 entries))
   Package      : SR4_AltTab_Fix.zip (dinput8.dll, README.txt, SUPPORTED_BUILD.txt,
                  remove-fix.bat) — attached to GitHub Releases (the archive's size and
                  SHA-256 depend on these packaged text files and are listed on the
@@ -114,22 +114,22 @@ sr4_fix.log (lines prefixed with [HH:MM:SS.mmm][pid:tid][INF]):
   patches[loading_async]: disabled by config
   patches[boot_skip]: disabled by config        (or: enabled 4/4 with skip_boot=1)
   loc: language=auto -> engine language left to the game (initial index -1)
-  loc: loc_get hook active at rva 0x4b5570 (stub ..., tramp ...; 454 Ukrainian tags, 17573 English subtitle entries)
+  loc: loc_get hook active at rva 0x4b5570 (stub ..., tramp ...; 28466 Ukrainian tags, 17573 English subtitle entries)
   loc: subtitles flag setter hooked at rva 0x3d1e60 (flag 0x17d3744; [ui] subtitles_en forces it on)
   online: backend=steam-shim (...)            (Steam launch, mode=auto or mode=steam)
     or: online: backend=eos-passthrough (...) (Epic launch or mode=eos)
   online: detection: SteamClientLaunch=... SteamGameId=206420 ...
   online: Steam-native shim active (Steam lobbies + Steam P2P); Epic cross-play requires mode=eos
     or: online: real EOS passthrough (EOS IAT untouched)
-  ui: luaL_loadbuffer detour active at rva 0xd04110 (14-byte abs jmp), 11 embedded Lua scripts
+  ui: luaL_loadbuffer detour active at rva 0xd04110 (14-byte abs jmp), 10 embedded Lua scripts
   ui: game_is_pc_epicstore patched to false (STEAM mode; byte at rva 0x4f083f)
     or: ui: game_is_pc_epicstore left unchanged (EOS passthrough mode)
-  ui: sr4fix_* bridge ready (33 functions, registered raw into globals per patched-script load)
+  ui: sr4fix_* bridge ready (34 functions, registered raw into globals per patched-script load)
   unicode: width hook active (measure_pair slot 0x63c0ea0 -> 0x4ed4a0, measure_string)
   unicode: layer hooks active (doc=0xce2070 quad=0x5044f0)
   unicode: text callback hook active at rva 0x63c0f40; full-Unicode overlay enabled
   loader init complete
-  (first launch with no sr4fix.ini: config: created default sr4fix.ini (1019 bytes);
+  (first launch with no sr4fix.ini: config: created default sr4fix.ini (1108 bytes);
    file_loaded=1 created=1 ...)
   After a live language change in Options -> SR4 FIX the log adds, for example:
   loc: unregistered 19 loc table keys for code US (loc map count 18 -> 0; resource context none)
@@ -206,7 +206,7 @@ Online / UI runtime offsets (memory-only; on-disk files are never modified):
   luaL_loadbuffer wrapper detour     : RVA 0xD04110 (36-byte signature, 5-byte
                                         rel32 jmp; 14-byte absolute jmp fallback)
   game_is_pc_epicstore patch          : RVA 0x4F083F (byte 01 -> 00, STEAM mode only)
-  Lua bridge functions (33)           : sr4fix_is_steam_mode, sr4fix_steam_available,
+  Lua bridge functions (34)           : sr4fix_is_steam_mode, sr4fix_steam_available,
                                         sr4fix_steam_friend_count, sr4fix_steam_friend,
                                         sr4fix_steam_invite, sr4fix_steam_can_join,
                                         sr4fix_steam_join, sr4fix_epic_available,
@@ -218,17 +218,26 @@ Online / UI runtime offsets (memory-only; on-disk files are never modified):
                                         sr4fix_cfg_set, sr4fix_lang_count,
                                         sr4fix_lang_code, sr4fix_lang_name,
                                         sr4fix_label, sr4fix_trl, sr4fix_lang_live_ok,
-                                        sr4fix_coop_info,
+                                        sr4fix_loc_epoch, sr4fix_coop_info,
                                         sr4fix_search_begin/show/end, revision,
                                         has_query, query, match (raw globals per load)
   Pending-join helper used by bridge  : RVA 0x999AE0 (0, hostPuid, flag)
   Local PUID global                   : RVA 0x63CB6C0
-  Embedded patched Lua scripts (11)   : main_menu_common, pause_menu_common,
+  Embedded patched Lua scripts (10)   : main_menu_common, pause_menu_common,
                                         main_menu_coop_top, main_menu_coop,
                                         pause_invite_friends, pause_co_op_menu,
                                         pause_options_display_cal, game_lobby,
-                                        pause_options_menu, pause_options_difficulty,
-                                        dialog (dialog_box_open_many)
+                                        pause_options_menu, pause_options_difficulty
+                                        (LANGUAGE row = native TYPE_BUTTON opening an
+                                        in-screen Vdo_mega_list TYPE_BUTTON chooser page)
+  Localization table (r133)           : sr4_loc_data.c — sorted 8-byte {hash, offset}
+                                        index (28,466 active entries) + 449-chunk
+                                        static const wchar_t blob (899,318 UTF-16 units,
+                                        20,439 unique strings) + 51 raw UI texts;
+                                        canonical source tools/loc/uk_strings.tsv
+                                        (28,476 PC-loadable hashes = 28,459 translated +
+                                        7 resolved conflicts + 10 intentionally empty),
+                                        all 17,573 caption hashes included
   Localization hooks (1.2.0)          : loc_get prologue RVA 0x4B5570 (detour + near
                                         trampoline; Ukrainian tags + English subtitles),
                                         subtitles flag setter RVA 0x3D1E60 (7-byte
@@ -290,44 +299,60 @@ Tested 2026-12-20 (display fix 1.0.2, unchanged in 1.1.x-1.3.0):
     UNSUPPORTED and no patches;
   - installed display.ini remained byte-identical to the original after tests.
 
-Verified offline 2026-12-22 (release 1.3.0; no live two-account co-op test was possible
+Verified offline 2026-12-22 (release 1.3.0 r133; no live two-account co-op test was possible
 in this environment):
-  - all 23 src\*.c/.cpp compile clean with MSVC x64 /W4 (build.ps1 -> dist\dinput8.dll
-    2,388,480 B SHA-256 A29DE7DBC83D1B0C5628BFACB7E2C0513B8B54089608E90F1F56F3342562ED68 + zip);
+  - all 23 src\*.c/.cpp compile with MSVC x64 /W4 (build.ps1 -> dist\dinput8.dll
+    4,374,528 B SHA-256 86F5425BEDF50852C93993A9DBCD43D9016AF6827DD95091B94A183A6B6136F7;
+    the ZIP size/SHA-256 depend on this file and README.txt and are printed by build.ps1
+    and listed in README.md / the release notes);
   - tools\verify_build.py on the installed sr_hv.exe: PASS for SHA-256/size/PE fields and
     all 23 patch sites (9 display + 4 stability + 3 loading + 3 loading_async +
     4 boot_skip), no range overlaps, no overlap with the EOS IAT
     (0x1400110..0x14003E8); hook target checks pass (loc_get prologue, subtitles
     flag setter, glyph->Unicode helper, engine language index initial -1) plus the
-    r131 hook/data checks (load_language_code, unregister_name, load_table_by_name,
+    r131/r133 hook/data checks (load_language_code, unregister_name, load_table_by_name,
     loc_get_or_default, engine lang index/code, text_refresh_all, platform_detect,
     steam_lang_index, resource ctx open/close, main_sr4_game, font setup 0x233A00,
     whitelist, code table, 11 table names, DLC names, generated i18n data); prints
-    loader 1.3.0;
-  - test_core.exe: RESULT: ALL OK - includes sr4fix.ini auto-create (1019-byte default
+    loader 1.3.0 (23/23 patch sites verified);
+  - test_core.exe: RESULT: ALL OK - includes sr4fix.ini auto-create (1,108-byte default
     template with [ui], create-only-once), get/set/validation, in-place save preserving
     comments and unknown keys, duplicate removal, missing key splicing into existing
-    sections, language table (10 entries, engine indices), subtitle table (17573
-    entries, strictly ascending hashes, non-NULL texts), live-switch state helpers;
+    sections, language table (10 entries, engine indices), full Ukrainian loc table
+    (28,466 index entries, sorted, every hash resolves to its blob string, 449 chunks,
+    out-of-range -> L"", conflicts), subtitle table (17,573 entries, strictly
+    ascending hashes, non-NULL texts), live-switch state helpers;
   - test_shim.exe: RESULT: ALL OK (190 ok, 0 failed) - identity codec, callback queue,
     async auth/connect, sessions/search/invites, presence, friends/userinfo, P2P, Steam
     layer, callback layouts + ring-tail zeroing, Shutdown/Release/Platform_Create lifecycle;
-  - test_ui.exe: RESULT: ALL OK (376 ok, 0 failed) - chunkname matching, strict SteamID
+  - test_ui.exe: RESULT: ALL OK (405 ok, 0 failed) - chunkname matching, strict SteamID
     decimal parsing, connect-string parsing, safe install-failure path, CGameID AppID
     mask, VINT label encoder, Unicode overlay preprocessing, search matching, ordered
-    layer replay + VINT clip replay/culling/blending;
-  - tools\lua_ui\test_ui_mock.py (lupa Lua 5.1): ALL OK 55/55 scenarios, 2519 checks -
-    all earlier co-op/UI scenarios (Steam/Epic rows, tooltips, notices, friend
-    lists/search/F1-F3 filters/invites/config rows) plus the native multi-option
-    language dialog (dialog_box_open_many), 7-language sr4fix_trl bridge, ticker
-    rebuild, live-switch success/failure/rollback dialogs, repeated switches;
-  - tools\loc\build_loc.py --check: 454 UA tags, 51 raw texts, UI_I18N 51 x 7, 47 Lua
-    UI pairs, 0 problems; embedded Lua/loc/subtitle/i18n data match the generators'
-    output; tools\loc\check_r130.py: RESULT PASS (159/159 required tags, 454/454 tags
-    valid, 51 UI_I18N x 7, 47 Lua pairs, 0 problems);
+    layer replay + VINT clip replay/culling/blending, UI refresh epoch, native subtitle
+    policy self-test (uk default ON, native Gameplay toggle respected, subtitles_en=1
+    forces ON, off restores remembered value, post-load origins, rollback);
+  - tools\lua_ui\test_ui_mock.py (lupa Lua 5.1): ALL OK 56/56 scenarios, 2359 checks -
+    all earlier co-op/UI scenarios plus the native LANGUAGE TYPE_BUTTON + in-screen
+    Vdo_mega_list chooser page (no arrows, A/click apply, B/Esc cancel, 10 entries,
+    cache), deferred next-tick relayout epoch scenarios (SR4 FIX, main-menu top, pause
+    co-op, invite/lobby lists), description placement (logged_in_text, no text_crumb),
+    7-language sr4fix_trl bridge, ticker rebuild, live-switch success/failure/rollback
+    dialogs, repeated switches;
+  - tools\loc\build_loc.py --check: CHECK OK - canonical uk_strings.tsv covers all 28,476
+    PC-loadable hashes (28,459 translated + 7 resolved conflicts + 10 intentionally
+    empty), 51 raw texts, UI_I18N 51 x 7, 44 Lua UI pairs; generated sr4_loc_data.c
+    (28,466 index entries, 449 chunks) matches the generator;
+  - tools\loc\test_uk_table.py: RESULT ALL OK - corpus/TSV/generated-C/blob parity,
+    NFC/charset checks, 17,573 caption hashes all PC-loadable and translated (0 missing);
+  - tools\loc\check_r130.py: RESULT PASS (157/157 PC-loadable r130 required tags, 2
+    console-only platform_nx64 tags excluded; 51 UI_I18N x 7, 0 problems; 0 Unicode
+    problems; 44 Lua pairs, 0 warnings);
   - Live on a hardlink clone of the installed Steam copy (2026-12-22, real game folder
-    and running user session untouched; UI sweep suite tools\live_sweep): final build
-    A29DE7DBC83D1B0C5628BFACB7E2C0513B8B54089608E90F1F56F3342562ED68
+    and running user session untouched; UI sweep suite tools\live_sweep) with the
+    r131 build A29DE7DBC83D1B0C5628BFACB7E2C0513B8B54089608E90F1F56F3342562ED68
+    (r131 live evidence still applies to the shared native-reload/overlay code;
+    the r133 build was NOT driven live in a clone or in the real folder — see NOT
+    YET DONE below and D:\sr4-re\reports\r133\IMPLEMENTATION.md):
     - Ukrainian DISPLAY overlay clip fix (SC12: 3 asserts/18 shots; cliptext/clipframe
       evidence, rows below the list no longer draw over tooltip/hint bar);
     - uk->fr->uk live reload (SC10b: 7/7 asserts/17 shots; native French Display page,
@@ -345,8 +370,9 @@ in this environment):
       quick_tour_en (12 asserts/48 shots); final 1.3.0 build re-smoke SC00 20/20,
       SC12 3/3, SC10b 7/7.
   - Local single-account launch checks from the 1.2.0 iteration remain valid
-    (2026-12-21): fresh launch with no sr4fix.ini auto-created the 1019-byte template
-    (created=1, mode=auto language=auto subtitles_en=0 skip_boot=0), normal boot,
+    (2026-12-21): fresh launch with no sr4fix.ini auto-created the then-current 1019-byte
+    template (now 1,108 bytes with the subtitles_en comment line; created=1, mode=auto
+    language=auto subtitles_en=0 skip_boot=0), normal boot,
     English main menu, Options -> SR4 FIX showing AUTO (GAME) / OFF / OFF; skip_boot=1
     reached the menu in ~9 s; language=ru/de/pl/jp loaded native official menus at
     startup; language=uk gave the full Ukrainian UI; changing LANGUAGE live saved to

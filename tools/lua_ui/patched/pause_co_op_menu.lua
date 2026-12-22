@@ -237,13 +237,6 @@ local function Sr4_set_anchor(doc, name, x, y)
 	end
 end
 
-local function Sr4_crumb_handle()
-	if Header_obj == nil or Header_obj.handle == nil or vint_object_find == nil then
-		return nil
-	end
-	return vint_object_find("text_crumb", Header_obj.handle, Sr4_current_doc())
-end
-
 -- Pause CO-OP bottom info line. The header VDO's text_crumb is clipped to the
 -- header area (moving it off the header hides it) and the native hint bar is
 -- not drawn in this build, so the description + key legend are handed to the
@@ -259,18 +252,38 @@ local function Sr4_coop_info(txt)
 	end
 end
 
-local function Sr4_coop_set_crumb(txt)
-	if Header_obj == nil or Header_obj.set_crumb == nil then
-		return
+local function Sr4_coop_mainmenu_doc()
+	local doc = nil
+	if _GetAnyGlobalSilent ~= nil then
+		doc = _GetAnyGlobalSilent("Main_menu_common_doc_h")
 	end
-	if txt == nil then
-		txt = ""
+	if doc == nil then
+		return nil
 	end
-	Header_obj:set_crumb(txt)
-	local crumb_h = Sr4_crumb_handle()
-	if crumb_h ~= nil and crumb_h ~= 0 and crumb_h ~= -1 and vint_set_property ~= nil then
-		vint_set_property(crumb_h, "visible", txt ~= "")
+	return doc
+end
+
+-- Main-menu CO-OP OPTIONS bottom info line: the game's own bottom-left
+-- logged_in_text slot (same VINT object main_menu_coop_top_update_tooltip
+-- uses: word_wrap=true, wrap_width=830). Never text_crumb.
+local function Sr4_coop_mainmenu_info(id)
+	local doc = Sr4_coop_mainmenu_doc()
+	if doc == nil or doc == 0 or doc == -1 or vint_object_find == nil or vint_set_property == nil then
+		return false
 	end
+	local h = vint_object_find("logged_in_text", 0, doc)
+	if h == nil or h == 0 or h == -1 then
+		return false
+	end
+	if id ~= nil and Sr4_is_cfg_id(id) then
+		vint_set_property(h, "word_wrap", true)
+		vint_set_property(h, "wrap_width", 830)
+		vint_set_property(h, "text_tag", Sr4_make_label(Sr4_cfg_description(id)))
+		vint_set_property(h, "visible", true)
+	else
+		vint_set_property(h, "visible", false)
+	end
+	return true
 end
 
 -- Compact pause co-op layout: header (130,64), list (100,121) so 10 rows fit
@@ -383,13 +396,18 @@ local function Sr4_coop_refresh_crumb()
 		else
 			Sr4_coop_info("")
 		end
-	elseif Header_obj == nil or Header_obj.set_crumb == nil then
 		return
-	elseif id ~= nil and Sr4_is_cfg_id(id) then
-		-- Main-menu CO-OP instance keeps its native bottom header crumb.
-		Sr4_coop_set_crumb(Sr4_make_label(Sr4_cfg_description(id)))
+	end
+	-- Main-menu CO-OP OPTIONS: native bottom-left VINT slot (logged_in_text);
+	-- never write the header crumb. Keep the pause overlay empty here and only
+	-- fall back to it when the main-menu document is unavailable.
+	if not Sr4_coop_mainmenu_info(id) then
+		if id ~= nil and Sr4_is_cfg_id(id) then
+			Sr4_coop_info(Sr4_cfg_description(id))
+		else
+			Sr4_coop_info("")
+		end
 	else
-		Sr4_coop_set_crumb("")
 		Sr4_coop_info("")
 	end
 end
@@ -425,6 +443,10 @@ local function Sr4_coop_push_invite()
 		-- Push animation of this screen uses back_out_twn2/3.
 		Sr4_coop_set_back_out(121, 64)
 		Sr4_coop_info("")
+	else
+		-- Hide the main-menu bottom description while the invite screen is up;
+		-- gained_focus restores it on return for cfg rows.
+		Sr4_coop_mainmenu_info(nil)
 	end
 	menu_common_transition_push("pause_invite_friends")
 end
@@ -665,6 +687,8 @@ end
 
 function pause_co_op_menu_init()
 	-- Subscribe to the button presses we need
+	Sr4_state.coop_active = true
+	Sr4_loc_sync_epoch()
 	
 	Input_tracker = Vdo_input_tracker:new()
 	Input_tracker:add_input("select", "pause_co_op_menu_button_a", 50)
@@ -728,6 +752,7 @@ function pause_co_op_menu_init()
 end
 
 function pause_co_op_menu_cleanup()
+	Sr4_state.coop_active = false
 	-- Nuke all button subscriptions
 	Input_tracker:subscribe(false)
 	if Mouse_input_tracker ~= nil then
@@ -747,6 +772,20 @@ function pause_co_op_menu_cleanup()
 		Sr4_coop_set_tweens(267, 210)
 		Sr4_coop_set_back_out(267, 210)
 		Sr4_coop_info("")
+	end
+	if In_pause_menu ~= true then
+		-- Restore the main-menu bottom slot before returning to the CO-OP top
+		-- screen and let its tooltip handler re-show the current row hint.
+		Sr4_coop_mainmenu_info(nil)
+		-- Also clear the C overlay fallback in case the main-menu document
+		-- was unavailable when a cfg description was shown.
+		Sr4_coop_info("")
+		if _GetAnyGlobalSilent ~= nil then
+			local refresh = _GetAnyGlobalSilent("main_menu_coop_top_update_tooltip")
+			if refresh ~= nil and type(refresh) == "function" then
+				refresh()
+			end
+		end
 	end
 	Sr4_state.coop_menu_open = false
 end
@@ -1007,6 +1046,7 @@ function pause_co_op_menu_gained_focus()
 	-- SR4 Fix: the engine calls this when an invite screen is popped back to
 	-- the co-op menu. Re-apply the compact layout, refresh localized rows and
 	-- restore hints, description, selection and mouse inputs.
+	Sr4_loc_sync_epoch()
 	if In_pause_menu == true then
 		Sr4_state.coop_menu_open = true
 		Sr4_coop_layout()
@@ -1054,6 +1094,41 @@ function pause_co_op_menu_revert(result, action)
 	Sr4_cfg_reset_defaults()
 end
 
+-- Deferred next-tick relayout for the co-op options screen (main menu or
+-- pause instance) after a live language switch. Only acts while this screen
+-- is open; keeps the current row selected and re-runs the native list measure
+-- + description/hint refresh.
+function Sr4_coop_loc_refresh()
+	if Sr4_state.coop_active ~= true then
+		return
+	end
+	if List == nil or Header_obj == nil or Data == nil then
+		return
+	end
+	local sel = 1
+	if List.get_selection ~= nil then
+		local s = List:get_selection()
+		if type(s) == "number" and s >= 1 then
+			sel = s
+		end
+	end
+	pause_co_op_build_data()
+	if sel > #Data then
+		sel = #Data
+	end
+	if sel < 1 then
+		sel = 1
+	end
+	List:draw_items(Data, sel, Screen_width, 10)
+	Sr4_coop_refresh_ui()
+	if Mouse_input_tracker ~= nil then
+		Mouse_input_tracker:remove_all()
+		Menu_hint_bar:add_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
+		List:add_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
+		Mouse_input_tracker:subscribe(true)
+	end
+end
+
 -------------------------------------------------------------------------------
 -- SR4 Fix: Steam/Epic online integration helpers (runtime Lua patch)
 -- Keep this Lua 5.1 compatible and free of string/table/math standard
@@ -1067,7 +1142,7 @@ end
 -- _CatchNilAssignment when it returns nil (__newindex fires even for nil).
 -- Only create the global once; later loads reuse it via _GetDynamicGlobal.
 if _GetAnyGlobalSilent("Sr4_state") == nil then
-	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false, fix_lang_dialog_open = false }
+	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false, fix_lang_page = false, fix_last_sel = 1, coop_active = false, invite_active = false, lobby_active = false, coop_top_active = false, fix_active = false, loc_epoch = nil }
 end
 
 function Sr4_is_steam_mode()
@@ -1152,6 +1227,85 @@ function Sr4_refresh_newsticker()
 	end
 	ticker:build()
 	return true
+end
+
+-- Live language switch notification. sr4fix_loc_epoch() (C bridge) increments
+-- after every successful engine post-load refresh (text_refresh_all). The
+-- first value seen is only recorded; a later change makes the screen that
+-- applies the language schedule one deferred relayout tick. VDO widgets
+-- (Vdo_pause_header, Vdo_toggle, Vdo_mega_list, Vdo_hint_bar) cache their
+-- measured widths, so their own native rebuild paths must run again with the
+-- new fonts. Never call those rebuilds synchronously inside the input
+-- callback / 0xCDFCC0 pass: wait one scheduler tick first.
+function Sr4_loc_epoch()
+	if sr4fix_loc_epoch == nil then
+		return nil
+	end
+	local e = tonumber(sr4fix_loc_epoch())
+	if e == nil then
+		return nil
+	end
+	return e
+end
+
+function Sr4_loc_sync_epoch()
+	local e = Sr4_loc_epoch()
+	if e ~= nil then
+		Sr4_state.loc_epoch = e
+	end
+end
+
+function Sr4_loc_epoch_changed()
+	local e = Sr4_loc_epoch()
+	if e == nil then
+		return false
+	end
+	local prev = Sr4_state.loc_epoch
+	Sr4_state.loc_epoch = e
+	if prev == nil then
+		return false
+	end
+	return e ~= prev
+end
+
+-- One-shot deferred fan-out: after a short scheduler delay, each currently
+-- active patched screen re-runs its own native measurement path. Screens that
+-- are not open return immediately from their Sr4_*_loc_refresh() guard.
+function Sr4_loc_refresh_tick()
+	delay(0.05)
+	if _GetAnyGlobalSilent ~= nil then
+		local names = {
+			"Sr4_fix_loc_refresh",
+			"Sr4_coop_loc_refresh",
+			"Sr4_invite_loc_refresh",
+			"Sr4_coop_top_loc_refresh",
+			"Sr4_lobby_loc_refresh",
+			"Sr4_refresh_newsticker",
+		}
+		for i = 1, #names do
+			local fn = _GetAnyGlobalSilent(names[i])
+			if fn ~= nil and type(fn) == "function" then
+				fn()
+			end
+		end
+	end
+end
+
+function Sr4_loc_schedule_refresh()
+	if thread_new == nil then
+		return false
+	end
+	thread_new("Sr4_loc_refresh_tick")
+	return true
+end
+
+-- Polled at safe screen entry points/apply handlers: if C reports a new
+-- language epoch, remember it and schedule the deferred relayout tick.
+function Sr4_loc_check_refresh()
+	if Sr4_loc_epoch_changed() then
+		return Sr4_loc_schedule_refresh()
+	end
+	return false
 end
 
 -- Inline friend-list search helpers. The C overlay draws the search field
@@ -1320,26 +1474,21 @@ function Sr4_filter_allows(ch)
 end
 
 function Sr4_update_filter_crumb(allow)
-	local both = Sr4_filter_has_both()
-	local doc = _GetAnyGlobalSilent("Pause_menu_common_doc_h")
-	local crumb_h = nil
-	if doc ~= nil and vint_object_find ~= nil and Header_obj ~= nil and Header_obj.handle ~= nil then
-		crumb_h = vint_object_find("text_crumb", Header_obj.handle, doc)
-	end
-	if crumb_h ~= nil and crumb_h ~= 0 and crumb_h ~= -1 and vint_set_property ~= nil then
-		vint_set_property(crumb_h, "visible", allow and both)
-	end
-	if allow and both and Header_obj ~= nil and Header_obj.set_crumb ~= nil then
-		local f = Sr4_filter_state()
-		local txt
-		if f == "steam" then
-			txt = Sr4_trl("Filter: Steam only", "Фільтр: лише Steam")
-		elseif f == "epic" then
-			txt = Sr4_trl("Filter: Epic only", "Фільтр: лише Epic")
-		else
-			txt = Sr4_trl("Filter: all friends", "Фільтр: усі друзі")
+	-- Native invite/lobby screens have no header crumb; the active filter is
+	-- shown by the native hint bar (F1 ALL / F2 STEAM / F3 EPIC) and the list.
+	-- Never write text_crumb text: only make sure the crumb stays hidden.
+	local doc = 0
+	if _GetAnyGlobalSilent ~= nil then
+		local d = _GetAnyGlobalSilent("Pause_menu_common_doc_h")
+		if d ~= nil then
+			doc = d
 		end
-		Header_obj:set_crumb(txt)
+	end
+	if Header_obj ~= nil and Header_obj.handle ~= nil and vint_object_find ~= nil and vint_set_property ~= nil then
+		local crumb_h = vint_object_find("text_crumb", Header_obj.handle, doc)
+		if crumb_h ~= nil and crumb_h ~= 0 and crumb_h ~= -1 then
+			vint_set_property(crumb_h, "visible", false)
+		end
 	end
 end
 

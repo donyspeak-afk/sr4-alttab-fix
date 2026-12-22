@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Read-only audit for the r130 localization work (issues 1, 4, 5, 6, 8, 12).
 
-Checks, against the r130 research extracts and the generated C tables:
+Checks, against the r130 research extracts, the canonical US corpus and the
+generated full Ukrainian table (tools/loc/uk_strings.tsv -> src/sr4_loc_data.c):
   * tag coverage per category (loading/save/autosave, native dialogs, ticker,
-    tag-keyed credits) is complete in UA_TAGS and every tag resolves in the US
-    le_strings data (dead / platform-placeholder tags are excluded);
-  * REQUIRED_R130_TAGS matches the union of the categories;
-  * no duplicate tag hashes; g_sr4_loc_hash is sorted and matches UA_TAGS;
+    tag-keyed credits) is complete in uk_strings.tsv and every tag resolves in
+    the US le_strings data (dead / platform-placeholder tags are excluded);
+  * REQUIRED_R130_TAGS matches the union of the categories minus the release
+    1.2.0 commit's UA_TAGS keys (pre-r130 baseline, 1e3831a);
+  * uk_strings.tsv validates against the US corpus (no pending rows) and the
+    generated g_sr4_loc_hash[] matches the active translated rows (sorted,
+    unique; blob parity is covered by tools/loc/test_uk_table.py);
   * placeholders ({0}, %ls, %d, {SCAN_IMG}, newlines) survive translation;
   * Ukrainian, Russian, Polish and Japanese text is real Unicode, never VF3 /
     le_strings glyph-code mojibake (Latin-Extended / IPA / Arabic / etc.);
@@ -51,7 +55,8 @@ def read_tsv(path: Path) -> list[dict[str, str]]:
 # --------------------------------------------------------------------------
 # Unicode validation
 # --------------------------------------------------------------------------
-PUNCT = set("\u00a0\u00a9\u00ab\u00bb\u00ae\u2013\u2014\u2018\u2019\u201c\u201d\u2026\u2116\u2122")
+PUNCT = set("\u00a0\u00a9\u00ab\u00bb\u00ae\u2013\u2014\u2018\u2019\u201c\u201d\u201e\u2026"
+            "\u2116\u2122\u2192\u0301")  # incl. right arrow and stress acute (r133 full table)
 PL_EXTRA = set("ĄĆĘŁŃÓŚŹŻąćęłńóśźż")
 VF3_RANGES = (
     (0x0100, 0x024F, "Latin Extended-A/B (VF3 glyph mojibake)"),
@@ -245,15 +250,18 @@ def parse_i18n_data_c(path: Path):
 PH_RE = re.compile(r"\{[A-Za-z0-9_]+\}|%[A-Za-z]")
 
 
-def pre_r130_ua_tags() -> set[str] | None:
-    """UA_TAGS keys from the committed (pre-r130) build_loc.py, via git show.
+PRE_R130_REV = "1e3831a"  # Release 1.2.0 - last commit before the r130 work (UA_TAGS had 295 keys)
 
-    Returns None when git or the committed file is unavailable (the exact-set
+
+def pre_r130_ua_tags() -> set[str] | None:
+    """UA_TAGS keys from the pre-r130 build_loc.py (release 1.2.0 commit), via git show.
+
+    Returns None when git or the baseline commit is unavailable (the exact-set
     check is then skipped with a warning instead of guessing)."""
     import subprocess
     try:
         r = subprocess.run(
-            ["git", "-C", str(ROOT), "show", "HEAD:tools/loc/build_loc.py"],
+            ["git", "-C", str(ROOT), "show", PRE_R130_REV + ":tools/loc/build_loc.py"],
             capture_output=True, text=True, encoding="utf-8", timeout=20)
     except Exception:
         return None
@@ -267,12 +275,26 @@ def pre_r130_ua_tags() -> set[str] | None:
 
 
 def main() -> int:
-    us = B.load_us_strings()
-    ua = B.UA_TAGS
+    tables = B.load_le_corpus()
+    corpus = B.canonical_corpus(tables)
+    us = {h: e["en"] for h, e in corpus["entries"].items()}
+    uk_rows, fmt_errors = B.load_uk_strings(ROOT / "tools" / "loc" / "uk_strings.tsv")
+    uk_val = B.validate_uk_strings(corpus, uk_rows)
+    uk_errors = fmt_errors + uk_val["errors"]
+    for e in uk_errors[:12]:
+        fail("uk_strings.tsv: " + e)
+    if len(uk_errors) > 12:
+        fail(f"uk_strings.tsv: ... and {len(uk_errors) - 12} more validation errors")
+    seen_rows = uk_val["seen"]
+    ua = {h: r["uk_text"] for h, r in seen_rows.items()
+          if r["status"] in ("ok", "conflict") and r["uk_text"].strip()}
+    st = uk_val["stats"]
 
     print("== r130 localization audit ==")
-    print(f"UA_TAGS: {len(ua)} entries; UA_TEXT: {len(B.UA_TEXT)}; "
-          f"UI_I18N: {len(B.UI_I18N)}; REQUIRED_R130_TAGS: {len(B.REQUIRED_R130_TAGS)}")
+    print(f"uk_strings.tsv: {len(uk_rows)} rows, {len(ua)} active translations "
+          f"(ok={st['ok']}, conflict={st['conflict']}, empty={st['empty']}, pending={st['pending']}); "
+          f"UA_TEXT: {len(B.UA_TEXT)}; UI_I18N: {len(B.UI_I18N)}; "
+          f"REQUIRED_R130_TAGS: {len(B.REQUIRED_R130_TAGS)}")
 
     # ---- 1. categories and tag coverage -----------------------------------
     loading_rows = read_tsv(R1 / "loading.tsv")
@@ -310,36 +332,40 @@ def main() -> int:
         ("credits.tsv (tag-keyed)", [(r["text"], r["us_value"]) for r in credits_tags]),
     ]
     required_union: set[str] = set()
+    pc_set = set(corpus["pc_hashes"])
     for name, rows in categories:
         tags = [t for t, _ in rows]
         required_union.update(tags)
-        miss_ua = [t for t in tags if t not in ua]
+        not_pc = [t for t in tags if B.crc_volition(t) not in pc_set]
+        miss_ua = [t for t in tags if B.crc_volition(t) in pc_set and B.crc_volition(t) not in ua]
         miss_us = [t for t in tags if B.crc_volition(t) not in us]
-        empty_uk = [t for t in tags if t in ua and not ua[t].strip()]
-        print(f"  {name}: {len(tags)} required, {len(miss_ua)} missing in UA_TAGS, "
+        empty_uk = [t for t in tags if B.crc_volition(t) in ua and not ua[B.crc_volition(t)].strip()]
+        print(f"  {name}: {len(tags)} required, {len(not_pc)} console-only (non-PC excluded), "
+              f"{len(miss_ua)} missing in uk_strings.tsv, "
               f"{len(miss_us)} missing in US data, {len(empty_uk)} empty UK")
         for t in miss_ua:
-            fail(f"[{name}] tag missing from UA_TAGS: {t}")
+            fail(f"[{name}] tag missing from uk_strings.tsv: {t}")
         for t in miss_us:
             fail(f"[{name}] tag not found in US le_strings: {t}")
         for t in empty_uk:
-            fail(f"[{name}] empty UA_TAGS value: {t}")
+            fail(f"[{name}] empty uk_strings.tsv value: {t}")
         # placeholder / newline parity against the US string
         for t, us_text in rows:
-            if t not in ua or B.crc_volition(t) not in us:
+            h = B.crc_volition(t)
+            if h not in ua or h not in us:
                 continue
-            usv = us[B.crc_volition(t)]
-            ukv = ua[t]
+            usv = us[h]
+            ukv = ua[h]
             if sorted(PH_RE.findall(usv)) != sorted(PH_RE.findall(ukv)):
                 fail(f"[{name}] placeholder mismatch {t}: US {PH_RE.findall(usv)} vs UK {PH_RE.findall(ukv)}")
             if usv.count("\n") != ukv.count("\n"):
                 fail(f"[{name}] newline count mismatch {t}: US {usv.count(chr(10))} vs UK {ukv.count(chr(10))}")
 
-    # dead / placeholder tags that must NOT be in UA_TAGS
-    if "NEWSTICKER_LOCAL_MOTD_02" in ua:
-        fail("NEWSTICKER_LOCAL_MOTD_02 (empty in US data) must not be in UA_TAGS")
-    if "AUTOSAVE" in ua:
-        fail("AUTOSAVE (dead tag, absent from US data) must not be in UA_TAGS")
+    # dead / placeholder tags that must NOT be translated
+    if B.crc_volition("NEWSTICKER_LOCAL_MOTD_02") in ua:
+        fail("NEWSTICKER_LOCAL_MOTD_02 (empty in US data) must not be active in uk_strings.tsv")
+    if B.crc_volition("AUTOSAVE") in us or B.crc_volition("AUTOSAVE") in ua:
+        fail("AUTOSAVE (dead tag, absent from US data) must not be in the corpus/table")
     print(f"  ticker: {len(ticker_rows)} rows, {len(ticker_nonempty)} non-empty required; "
           f"credits: {len(credits_tags)} non-empty tags, {len(credits_empty)} empty skipped")
 
@@ -349,8 +375,8 @@ def main() -> int:
     outside = sorted(req - required_union)
     for t in outside:
         fail(f"REQUIRED_R130_TAGS has tag outside the r130 categories: {t}")
-    # The 159 r130 tags are the category tags that were NOT already covered by
-    # the pre-r130 UA_TAGS table (HEAD version of build_loc.py, when available).
+    # The 159 r130-new tags are the category tags that were NOT already covered
+    # by the pre-r130 UA_TAGS table (release 1.2.0 commit 1e3831a, 295 keys).
     preexisting = pre_r130_ua_tags()
     if preexisting is not None:
         expected_new = required_union - preexisting
@@ -361,67 +387,68 @@ def main() -> int:
             fail(f"REQUIRED_R130_TAGS has tag that is not r130-new ({why}): {t}")
         print(f"  r130-new tags (category union minus pre-r130 UA_TAGS): {len(expected_new)}")
     else:
-        warn("could not read pre-r130 build_loc.py from git; REQUIRED_R130_TAGS exact-set check skipped")
-    req_present = [t for t in B.REQUIRED_R130_TAGS if t in ua and B.crc_volition(t) in us]
-    print(f"  r130 required tags present: {len(req_present)}/{len(B.REQUIRED_R130_TAGS)}")
-    if len(req_present) != len(B.REQUIRED_R130_TAGS):
+        warn(f"could not read pre-r130 build_loc.py from git ({PRE_R130_REV}); "
+             "REQUIRED_R130_TAGS exact-set check skipped")
+    req_present = [t for t in B.REQUIRED_R130_TAGS
+                   if B.crc_volition(t) in ua and B.crc_volition(t) in us]
+    req_console = [t for t in B.REQUIRED_R130_TAGS
+                   if B.crc_volition(t) not in pc_set]
+    print(f"  r130 required tags present: {len(req_present)}/{len(B.REQUIRED_R130_TAGS) - len(req_console)} "
+          f"PC-loadable (console-only excluded: {len(req_console)})")
+    for t in req_console:
+        if B.crc_volition(t) in ua:
+            fail(f"REQUIRED_R130_TAGS console-only entry unexpectedly active in PC uk_strings.tsv: {t}")
+        if B.crc_volition(t) not in us:
+            fail(f"REQUIRED_R130_TAGS console-only entry not in US data: {t}")
+    if len(req_present) != len(B.REQUIRED_R130_TAGS) - len(req_console):
         for t in B.REQUIRED_R130_TAGS:
-            if t not in ua:
-                fail(f"REQUIRED_R130_TAGS entry not in UA_TAGS: {t}")
+            if B.crc_volition(t) not in pc_set:
+                continue
+            if B.crc_volition(t) not in ua:
+                fail(f"REQUIRED_R130_TAGS entry has no active translation: {t}")
             elif B.crc_volition(t) not in us:
                 fail(f"REQUIRED_R130_TAGS entry not in US data: {t}")
 
-    # ---- 2. hashes: duplicates / generated sr4_loc_data.c ------------------
-    valid = {t: ua[t] for t in ua if B.crc_volition(t) in us}
-    entries = sorted(((B.crc_volition(t), ua[t], t) for t in valid), key=lambda x: x[0])
-    hashes = [h for h, _, _ in entries]
-    dups = sorted({h for h in hashes if hashes.count(h) > 1})
-    print(f"  UA_TAGS valid in US data: {len(valid)}/{len(ua)}; duplicate hashes: {len(dups)}")
-    if dups:
-        for h in dups:
-            owners = [t for hh, _, t in entries if hh == h]
-            fail(f"duplicate tag hash 0x{h:08X}: {owners}")
-    for t in ua:
-        if B.crc_volition(t) not in us:
-            fail(f"UA_TAGS tag not in US data: {t}")
-
+    # ---- 2. full-UA table + generated sr4_loc_data.c ----------------------
+    print(f"  uk_strings.tsv: {len(uk_rows)} rows / {len(ua)} active translations; "
+          f"{len(corpus['pc_hashes'])} PC-loadable hashes, {len(corpus['conflicts'])} conflicts, "
+          f"pending={st['pending']}")
+    if st["pending"]:
+        fail(f"uk_strings.tsv has {st['pending']} pending rows")
     loc_c = SRC / "sr4_loc_data.c"
     loc_h = SRC / "sr4_loc_data.h"
     if not loc_c.is_file():
         fail("src/sr4_loc_data.c missing (run python tools/loc/build_loc.py)")
     else:
-        gen_hashes, gen_texts = parse_loc_data_c(loc_c)
-        if gen_hashes is not None:
-            gh = [h for h, _ in gen_hashes]
-            if gh != hashes:
-                fail(f"sr4_loc_data.c hash table differs from UA_TAGS "
-                     f"(file {len(gh)} rows vs expected {len(hashes)})")
+        try:
+            import test_uk_table as T
+            g = T.parse_generated(loc_c.read_text(encoding="utf-8"),
+                                  loc_h.read_text(encoding="utf-8") if loc_h.is_file() else "")
+            gh = [h for h, _ in (g["index"] or [])]
+            exp = sorted(ua)
+            if gh != exp:
+                fail(f"sr4_loc_data.c index differs from active uk_strings.tsv rows "
+                     f"(file {len(gh)} rows vs expected {len(exp)})")
             else:
-                for (h, txt), (eh, eua, et) in zip(gen_hashes, entries):
-                    if txt != eua:
-                        fail(f"sr4_loc_data.c text mismatch for {et} (0x{h:08X})")
-            if len(set(gh)) != len(gh):
-                fail("sr4_loc_data.c g_sr4_loc_hash has duplicate hashes")
-            if gh != sorted(gh):
-                fail("sr4_loc_data.c g_sr4_loc_hash is not sorted by hash")
-            print(f"  sr4_loc_data.c: {len(gen_hashes)} hash entries match UA_TAGS (sorted, unique)")
-        if gen_texts is not None:
-            exp_texts = sorted(B.UA_TEXT.items())
-            if gen_texts != exp_texts:
+                print(f"  sr4_loc_data.c: {len(gh)} index entries match active uk_strings.tsv rows "
+                      "(sorted, unique; blob parity in tools/loc/test_uk_table.py)")
+            if g["texts"] != sorted(B.UA_TEXT.items()):
                 fail(f"sr4_loc_data.c g_sr4_loc_text differs from UA_TEXT "
-                     f"({len(gen_texts)} vs {len(exp_texts)})")
+                     f"({len(g['texts'] or [])} vs {len(B.UA_TEXT)})")
             else:
-                print(f"  sr4_loc_data.c: {len(gen_texts)} raw text entries match UA_TEXT")
+                print(f"  sr4_loc_data.c: {len(B.UA_TEXT)} raw text entries match UA_TEXT")
+        except Exception as exc:
+            fail(f"sr4_loc_data.c parse failed: {exc}")
     if not loc_h.is_file():
         fail("src/sr4_loc_data.h missing")
 
     # ---- 3. Unicode: no VF3 / mojibake in authored text -------------------
     uni_bad = 0
-    for t, ukv in ua.items():
+    for h, ukv in ua.items():
         bad = unicode_problems(ukv, "uk")
         if bad:
             uni_bad += 1
-            fail(f"UA_TAGS[{t}] UK not proper Unicode: {bad[:4]}")
+            fail(f"uk_strings[{h:08x}] UK not proper Unicode: {bad[:4]}")
     for en, ukv in B.UA_TEXT.items():
         bad = unicode_problems(ukv, "uk")
         if bad:

@@ -26,7 +26,10 @@
  *      guarded best-effort detection). The saved INI value always applies at
  *      the next launch, so if a live engine switch is unavailable or fails the
  *      in-game dialog warns that a restart is required for native menus.)
- *   subtitles_en = 0 | 1 (default 0; 1 = English subtitles regardless of language)
+ *   subtitles_en = 0 | 1 (default 0; 0 = native subtitles/captions with the
+ *     engine's own flag policy, plus Ukrainian captions served from the
+ *     full table when [ui] language=uk; 1 = force English subtitles/captions
+ *     on whatever the language)
  *   skip_boot    = 0 | 1 (default 0; 1 = skip the startup loading screen)
  *
  * stability, loading, loading_async, verbose and subtitles_en are applied
@@ -54,7 +57,7 @@ typedef struct Sr4Config {
     int diagnostics;     /* 0/1 */
     int verbose;         /* 0/1 */
     int ui_language;     /* SR4_LANG_*: [ui] language (live/detour) */
-    int subtitles_en;    /* 0/1: [ui] subtitles_en (English subtitles override) */
+    int subtitles_en;    /* 0/1: [ui] subtitles_en (force English subtitles override) */
     int skip_boot;       /* 0/1: [ui] skip_boot (skip startup loading screen) */
     int loaded;          /* config file existed (or was auto-created) */
     int created;         /* config file was auto-created with defaults at load */

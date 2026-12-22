@@ -7,7 +7,7 @@
  *    absolute jmp fallback if the DLL is ever mapped >2 GiB away). The detour
  *    re-implements the original 36-byte wrapper (lua_load 0xD02200 + LoadS
  *    reader 0xD03240) and, when the chunkname basename matches one of the
- *    eleven embedded interface scripts (case-insensitive, optional ".lua"
+ *    ten embedded interface scripts (case-insensitive, optional ".lua"
  *    suffix, path prefixes ignored), feeds Lua the patched source from
  *    sr4_ui_lua_data.c while preserving the original chunkname pointer. The
  *    chunkname is what _PrepareForDynamicGlobals()/_DynamicGlobalsLoadComplete()
@@ -51,6 +51,8 @@
  *   sr4fix_lang_live_ok()         -> boolean: last [ui] language live engine
  *                                    switch succeeded (0 = restart required
  *                                    for native menus; value still saved)
+ *   sr4fix_loc_epoch()            -> number: increments after each successful
+ *                                    post-load refresh (deferred UI relayout)
  *   sr4fix_label(name[, suffix])  -> VINT compact-wide blob string: widens
  *                                    UTF-8 / decodes existing 0x81 blobs,
  *                                    repairs UTF-8-bytes-widened mojibake,
@@ -192,7 +194,6 @@ static const Sr4UiScript g_ui_scripts[] = {
     { "game_lobby",                sr4_lua_game_lobby_lua,                &sr4_lua_game_lobby_lua_len },
     { "pause_options_menu",        sr4_lua_pause_options_menu_lua,        &sr4_lua_pause_options_menu_lua_len },
     { "pause_options_difficulty",  sr4_lua_pause_options_difficulty_lua,  &sr4_lua_pause_options_difficulty_lua_len },
-    { "dialog",                    sr4_lua_dialog_lua,                    &sr4_lua_dialog_lua_len },
 };
 #define SR4_UI_SCRIPT_COUNT ((int)(sizeof(g_ui_scripts) / sizeof(g_ui_scripts[0])))
 
@@ -1557,6 +1558,16 @@ static int __cdecl ui_lua_sr4fix_lang_live_ok(void *L) {
     return ui_push_bool(L, sr4_loc_last_switch_ok());
 }
 
+/* sr4fix_loc_epoch() -> number: bumped by sr4_loc after every successful
+ * post-load text refresh (live language switch / rollback). Lua screens
+ * compare it with the shared last-seen value and schedule one deferred
+ * next-tick relayout so VDO widgets re-measure with the new fonts. */
+static int __cdecl ui_lua_sr4fix_loc_epoch(void *L) {
+    if (!g_ui.pushinteger) return 0;
+    g_ui.pushinteger(L, (ptrdiff_t)sr4_loc_ui_epoch());
+    return 1;
+}
+
 /* ============================================================ VINT label encoding */
 
 #define UI_LABEL_MAX_WCHARS 300   /* output cap in UTF-16 units */
@@ -1925,6 +1936,7 @@ static const struct {
     { "sr4fix_cfg_get",            ui_lua_sr4fix_cfg_get },
     { "sr4fix_cfg_set",            ui_lua_sr4fix_cfg_set },
     { "sr4fix_lang_live_ok",       ui_lua_sr4fix_lang_live_ok },
+    { "sr4fix_loc_epoch",          ui_lua_sr4fix_loc_epoch },
     { "sr4fix_trl",                ui_lua_sr4fix_trl },
     { "sr4fix_lang_count",         ui_lua_sr4fix_lang_count },
     { "sr4fix_lang_code",          ui_lua_sr4fix_lang_code },

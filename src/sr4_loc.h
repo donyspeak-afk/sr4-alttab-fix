@@ -6,7 +6,8 @@
  *     game's own loader/unregister/refresh APIs, see sr4_loc.c; the saved
  *     sr4fix.ini value still applies at the next launch if a live switch
  *     fails or the signatures are unavailable),
- *   - English subtitles/captions override ([ui] subtitles_en=1, live).
+ *   - English subtitles/captions override ([ui] subtitles_en=1, live; 0 =
+ *     native captions, with Ukrainian served from the full table for uk).
  */
 #ifndef SR4_LOC_H
 #define SR4_LOC_H
@@ -68,6 +69,10 @@ int sr4_loc_last_switch_index(void);
  * -1 / NULL for anything else. */
 int sr4_loc_lang_index_for_code(const char *code);
 const char *sr4_loc_lang_code_for_index(int index);
+/* Monotonic counter bumped after every successful post-load text refresh
+ * (sameness/index switches included). Lua polls it through sr4fix_loc_epoch()
+ * to run one deferred relayout tick after a live language switch. */
+int sr4_loc_ui_epoch(void);
 /* Best-effort target index for [ui] language=auto: cached boot auto-detected
  * index when the game booted with auto; otherwise engine platform/Steam
  * language detection guarded and whitelisted; fallback 0 (US). */
@@ -85,6 +90,18 @@ void sr4_loc_test_reset_boot_auto(void);
 int sr4_loc_test_whitelist_index(int idx);
 /* Forces the last-switch query state for offline tests. */
 void sr4_loc_test_set_last_switch(int ok, const char *code, int index);
+/* Forces the UI refresh epoch for offline tests. */
+void sr4_loc_test_set_ui_epoch(int epoch);
+/* Subtitles policy hooks: installs a fake subtitle setter trampoline (test_
+ * begin/end), queries the written flag/call count, simulates the engine setter
+ * (sr4_sub_set_hook), the post-load origin helper and lang-index default. */
+void sr4_loc_test_sub_begin(void);
+void sr4_loc_test_sub_end(void);
+int sr4_loc_test_sub_flag(void);
+int sr4_loc_test_sub_calls(void);
+void sr4_loc_test_sub_engine_set(unsigned char cl);
+int sr4_loc_test_sub_origin_on(int engine_index);
+void sr4_loc_test_sub_set_origin(int engine_index);
 #endif
 
 #ifdef __cplusplus

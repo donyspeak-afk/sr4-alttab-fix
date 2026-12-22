@@ -31,6 +31,10 @@ extern "C" {
 int sr4_unicode_install(void);
 int sr4_unicode_installed(void);
 
+/* Invalidates the overlay's cached Unicode advances / font calibration after
+ * the engine rebuilds its fonts (font setup, post-load, live language switch). */
+void sr4_unicode_reset_metrics(void);
+
 /* Bottom info line (pause CO-OP descriptions + key hints): persistent UTF-8
  * text drawn by the overlay on every Present at the bottom-left of the frame
  * (DirectWrite, system font fallback). Pass "" or NULL to hide. Thread-safe. */

@@ -2,492 +2,39 @@
 """Generate src/sr4_loc_data.c/.h and src/sr4_ui_i18n_data.c/.h: localization tables.
 
 Sources:
+  * tools/loc/uk_strings.tsv - canonical full Ukrainian localization
+    (hash, base, us_text, uk_text, status; one row per PC-loadable US hash,
+    validated against the game's 23 *_us.le_strings tables);
   * D:\\sr4-re\\extracted\\relected\\misc\\*_us.le_strings  (US tag hashes/text,
-    used to verify that every translated tag really exists in the game data);
-  * the translation dictionaries below (tag -> Ukrainian, raw English -> Ukrainian,
-    and English -> fr/de/it/es/pl/ru/jp for the mod's own UI strings).
+    used to derive the canonical corpus and verify every row);
+  * the raw UI strings below (UA_TEXT, English -> fr/de/it/es/pl/ru/jp/uk for
+    the mod's own UI, emitted as g_sr4_loc_text[] and sr4_ui_i18n_data.c/.h).
 
 Tag hash = CrcVolition(tag.lower()) as used by sr_hv.exe (`get_localized_crc_for_tag`
 0x4b5920 -> `loc_get` 0x4b5570). The runtime hook in src/sr4_loc.c returns the
-Ukrainian wide string for a matching hash when sr4fix.ini [ui] language=uk.
-`UI_I18N` is emitted to g_sr4_ui_i18n[] for sr4_ui_i18n_lookup() (src/sr4_ui_i18n.c),
-which serves the mod's custom UI strings in every selectable language.
+Ukrainian wide string for a matching hash when sr4fix.ini [ui] language=uk,
+via a sorted 8-byte index {hash, offset} into a chunked NUL-terminated UTF-16
+blob (src/sr4_loc_data.c). `UI_I18N` is emitted to g_sr4_ui_i18n[] for
+sr4_ui_i18n_lookup() (src/sr4_ui_i18n.c), which serves the mod's custom UI
+strings in every selectable language.
 
-Usage: python tools/loc/build_loc.py [--check]
+Usage: python tools/loc/build_loc.py [--check] [--uk-strings PATH] [--corpus DIR]
+       (--check validates uk_strings.tsv against the corpus and fails on any
+       gap, without writing files)
 """
 from __future__ import annotations
 
 import argparse
+import collections
 import glob
 import os
+import re
 import struct
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MISC_DIR = Path(r"D:\sr4-re\extracted\relected\misc")
-
-# Tag -> Ukrainian text. Tags are verified against the extracted US strings.
-UA_TAGS: dict[str, str] = {
-    'COOP_MENU_INVITE': 'ЗАПРОСИТИ ДРУГА',
-    'COOP_MENU_KICK': 'ВИГНАТИ ГРАВЦЯ',
-    'COOP_MENU_PRIVACY': 'ПРИВАТНІСТЬ',
-    'COOP_MENU_OPEN': 'ВІДКРИТО ДЛЯ ВСІХ',
-    'COOP_MENU_FRIENDS_ONLY': 'ЛИШЕ ДРУЗІ',
-    'COOP_MENU_PRIVATE': 'ПРИВАТНА',
-    'COOP_MENU_FRIENDLY_FIRE': 'ВОГОНЬ ПО СВОЇХ',
-    'COOP_MENU_FULL_DAMAGE': 'ПОВНА ШКОДА',
-    'COOP_MENU_LIGHT_DAMAGE': 'ЗМЕНШЕНА ШКОДА',
-    'MENU_NONE': 'НЕМАЄ',
-    'PLT_MENU_VIEW_PARTNER_GAMERCARD': 'КАРТКА ГРАВЦЯ',
-    'EPIC_COOP_MENU_DISABLE_XPLAY': 'ПОШУК ГРИ МІЖ МАГАЗИНАМИ',
-    'EPIC_COOP_MENU_XPLAY_ENABLED': 'УВІМКНУТИ КРОСПЛЕЙ',
-    'EPIC_COOP_MENU_XPLAY_DISABLED': 'ВИМКНУТИ КРОСПЛЕЙ',
-    'MAINMENU_CHECK_MESSAGES': 'ПОВІДОМЛЕННЯ',
-    'MAINMENU_COOP': 'КООПЕРАЦІЯ',
-    'MAINMENU_ONLINE_GAME': 'МЕРЕЖЕВА ГРА',
-    'MAINMENU_SYSLINK_TITLE': 'ЛОКАЛЬНА МЕРЕЖА',
-    'MAINMENU_LDN_TITLE': 'ЛОКАЛЬНА ГРА',
-    'MENU_BACK': 'НАЗАД',
-    'MENU_RESTORE_DEFAULTS': 'СКИНУТИ НАЛАШТУВАННЯ',
-    'MULTI_FIND_GAMES': 'ЗНАЙТИ ГРУ',
-    'MULTI_JOIN_FRIEND': 'ПРИЄДНАТИСЯ ДО ДРУГА',
-    'MENU_SEARCHING': 'ПОШУК...',
-    'MENU_NO_GAMES_FOUND': 'ІГОР НЕ ЗНАЙДЕНО',
-    'MENU_NO_FRIENDS_FOUND': 'ДРУЗІВ НЕ ЗНАЙДЕНО',
-    'MENU_REFRESH_SYSLINK': 'ОНОВИТИ',
-    'MULTI_MATCHMAKING': 'ПОШУК ГРИ',
-    'MULTI_MATCHMAKING_EPIC': 'ПОШУК ГРИ',
-    'MULTI_EOS_LINK_ACCOUNT': "ПОВ'ЯЗАТИ АКАУНТ",
-    'MULTI_EOS_UNLINK_ACCOUNT': "ВІД'ЄДНАТИ АКАУНТ",
-    'MAINMENU_CONTINUE': 'ПРОДОВЖИТИ',
-    'MAINMENU_NEW': 'НОВА ГРА',
-    'OPTIONS_MENU_DEFAULTS_TITLE': 'СКИНУТИ НАЛАШТУВАННЯ?',
-    'OPTIONS_MENU_DEFAULTS_DESC': 'Скинути параметри до типових?',
-    'MENU_TITLE_NOTICE': 'ПОВІДОМЛЕННЯ',
-    'MENU_TITLE_WARNING': 'ПОПЕРЕДЖЕННЯ',
-    'CONTROL_CANCEL': 'СКАСУВАТИ',
-    'CONTROL_KICK_PLAYER': 'ВИГНАТИ ГРАВЦЯ',
-    'CONTROL_START_GAME': 'ПОЧАТИ ГРУ',
-    'COOP_LOBBY_COOP_START': 'ПОЧАТИ КООПЕРАТИВНУ ГРУ',
-    'COOP_LOBBY_JOINED': '{0}\nприєднався до гри.',
-    'COOP_LOBBY_JOINING': '{0}\nприєднується до гри.',
-    'COOP_LOBBY_LEFT': '{0}\nпокинув гру.',
-    'COOP_LOBBY_QUIT': 'ПОВЕРНУТИСЯ ДО ГОЛОВНОГО МЕНЮ',
-    'COOP_LOBBY_START_GAME': 'ПОЧАТИ ОДНООСІБНУ ГРУ',
-    'COOP_LOBBY_WAITING': 'ОЧІКУВАННЯ ГРАВЦЯ...',
-    'COOP_LOBBY_WAITING_FOR_HOST': 'Очікування, поки {0}\nпочне гру.',
-    'INVITE_FAILED_BODY': 'Не вдалося надіслати запрошення до {0}.',
-    'INVITE_FAILED_TITLE': 'НЕ ВДАЛОСЯ ЗАПРОСИТИ',
-    'MP_INVITE_SENT_BODY': 'Запрошення надіслано до {0}.',
-    'MP_INVITE_SENT_TITLE': 'ЗАПРОШЕННЯ НАДІСЛАНО',
-    'SAVELOAD_SAVE_GAME': 'ЗБЕРЕГТИ ГРУ',
-    'SAVELOAD_LOAD_GAME': 'ЗАВАНТАЖИТИ ГРУ',
-    'PAUSE_MENU_OPTIONS': 'НАЛАШТУВАННЯ',
-    'PAUSE_MENU_COOP': 'КООПЕРАЦІЯ',
-    'SYSTEM_PAUSED': 'ПАУЗА',
-    'PAUSE_MENU_QUIT_TITLE': 'ВИЙТИ З ГРИ?',
-    'MULTI_NOT_SIGNED_IN': 'Щоб скористатися цією функцією, увійдіть у профіль.',
-    'NO_NETWORK_CONNECTION': 'Для цієї функції потрібне підключення до мережі.',
-    'NOT_LOGGED_IN_EPIC': 'Щоб скористатися цією функцією, увійдіть в акаунт Epic.',
-    'NOT_LOGGED_IN': 'Щоб скористатися цією функцією, увійдіть у систему.',
-    'MENU_COOP_CONNECTION_ERROR': "СТАЛАСЯ ПОМИЛКА З'ЄДНАННЯ",
-    'QUIT_GAME_TEXT_FULL': 'Ви справді хочете вийти з гри?\n(Весь незбережений прогрес буде втрачено.)',
-    'COOP_SINGLE_PLAYER_KICK_MSG': 'Початок одиночної гри викине гравця, що приєднався. Продовжити?',
-    'CONTROL_CONTINUE': 'ПРОДОВЖИТИ',
-    'CONTROL_NO': 'НІ',
-    'CONTROL_YES': 'ТАК',
-    'COOP_DISCONNECT': "Натисніть {MAP_MENU_CLOSE_IMG}, щоб від'єднатися.",
-    'DIALOG_PAUSE_DISCONNECT_PROMPT': "Ви впевнені, що хочете від'єднатися?",
-    'DIALOG_PAUSE_START_TO_DISCONNECT': "Гравець у кооперативі поставив гру на паузу.\nНатисніть {MAP_MENU_CLOSE_IMG}, щоб від'єднатися.",
-    'COOP_OPTIONS': 'НАЛАШТУВАННЯ КООПЕРАЦІЇ',
-    'MENU_XBOX_PARTY_INVITE': 'НАДІСЛАТИ ЗАПРОШЕННЯ ДО ГРУПИ',
-    'PLT_MENU_VIEW_GAMERCARD': 'КАРТКА ГРАВЦЯ',
-    'MAINMENU_CAMPAIGN': 'КАМПАНІЯ',
-    'SL_LOGIN_DISPLAY': 'Ви увійшли як {0}',
-    'DIALOG_COOP_DLC_TITLE': 'НЕМАЄ ОНЛАЙН-ПЕРЕПУСТКИ',
-    'DIALOG_COOP_DLC_BODY': 'У вас немає онлайн-перепустки. Перейдіть на головний екран і зайдіть до магазину завантажуваного контенту, щоб придбати її або активувати код.',
-    'DLC_COOP_DLC_MAIN_BODY': 'У вас немає онлайн-перепустки, потрібної для кооперативної гри. Активуйте код зараз або перейдіть до магазину, щоб придбати її.',
-    'EPIC_DLG_UNLINK_CONFIRM_BODY': "Ви впевнені, що хочете від'єднати акаунт Epic?",
-    'EPIC_DLG_UNLINK_CONFIRM_BODY_STEAM': "Ваш акаунт Steam можна від'єднати лише на сайті Epic. Перейти туди зараз?",
-    'GO_DLC_STORE': 'ПЕРЕЙТИ ДО МАГАЗИНУ DLC',
-    'MAIN_MENU_COOP_EPIC_LINK_HINT_GOG': "Пов'яжіть акаунт Epic, щоб грати з друзями з магазину Epic та Steam.",
-    'MAIN_MENU_COOP_EPIC_LINK_HINT_STEAM': "Пов'яжіть акаунт Epic, щоб грати з друзями з магазину Epic та GOG.",
-    'MAIN_MENU_COOP_EPIC_ONLINE_HINT_GOG': "Запрошуйте друзів або шукайте гру. Щоб запросити друзів не з GOG, перейдіть до «Пов'язати акаунт».",
-    'MAIN_MENU_COOP_EPIC_ONLINE_HINT_STEAM': "Запрошуйте друзів або шукайте гру. Щоб запросити друзів не зі Steam, перейдіть до «Пов'язати акаунт».",
-    'MULTI_GAMETYPE_1': 'ЛОКАЛЬНА МЕРЕЖА',
-    'MULTI_GAMETYPE_LDN': 'ЛОКАЛЬНА ГРА',
-    'REDEEM_CODE': 'АКТИВУВАТИ КОД',
-    'MAINMENU_CREDITS': 'ТИТРИ',
-    'MAINMENU_DIGITAL_MANUAL': 'ЦИФРОВИЙ ПОСІБНИК',
-    'MAINMENU_DIGITAL_MANUAL_TEXT': 'Перейдіть на цей сайт, щоб відкрити безкоштовний цифровий посібник Saints Row IV. \n \n www.saintsrow.com \n',
-    'MAINMENU_EXTRAS': 'ДОДАТКОВО',
-    'MAINMENU_OPTIONS': 'НАЛАШТУВАННЯ',
-    'GAME_LOADING': 'ЗАВАНТАЖЕННЯ',
-    'DLT_CASUAL': 'ДЛЯ ЗАДОВОЛЕННЯ',
-    'DLT_DESC_CASUAL': 'Вам подобається розправлятися з ворогами у власному темпі.',
-    'DLT_DESC_HARDCORE': 'Вам подобається відчуття небезпеки.',
-    'DLT_DESC_NORMAL': 'Вам подобається грати так, як було задумано.',
-    'DLT_HARDCORE': 'ХАРДКОР',
-    'DLT_NORMAL': 'НОРМАЛЬНА',
-    'MAINMENU_NEW_GAME_DIFF_HDR': 'СКЛАДНІСТЬ',
-    'GAME_INSTALL_INCOMPLETE_LOAD': 'Гра ще не встановлена повністю. Спробуйте пізніше.',
-    'GAME_INSTALL_INCOMPLETE_TITLE': 'ВСТАНОВЛЕННЯ ГРИ НЕ ЗАВЕРШЕНО',
-    'MAINMENU_COMMUNITY': 'СПІЛЬНОТА',
-    'MAINMENU_COOP_OPTION': 'КООПЕРАТИВНА КАМПАНІЯ',
-    'MAINMENU_DLC': 'ЗАВАНТАЖУВАНИЙ КОНТЕНТ',
-    'MAINMENU_MACHINIMA_MODE': 'РЕДАКТОР КІНОРОЛИКІВ',
-    'MAIN_MENU_ACCOUNT_PICKER': 'ЗМІНИТИ ПРОФІЛЬ',
-    'PLATFORM_XBOX_COMMUNITY_AGE_RESTRICTED': 'Функції спільноти недоступні через вікові обмеження.',
-    'PLT_QUIT_GAME': 'ВИЙТИ З ГРИ',
-    'PLT_QUIT_GAME_WARNING': 'Ви впевнені, що хочете вийти з гри?',
-    'MULTI_NOT_SIGNED_IN_PS3': 'Щоб скористатися цією функцією, увійдіть у профіль.',
-    'MENU_PC_SIGN_IN_ERROR': 'Щоб користуватися мережевими функціями, потрібне підключення до Інтернету, а Steam не має бути в автономному режимі.',
-    'MENU_PC_SIGN_IN_ERROR_EPIC': 'Щоб користуватися мережевими функціями, увійдіть в акаунт Epic.',
-    'MENU_XBOX_PARTY_JOIN': 'ПРИЄДНАТИСЯ ДО ГРИ ГРУПИ',
-    'ADD_BOOKMARK': 'ДОДАТИ ЗАКЛАДКУ',
-    'CELL_TAXI_CAB': 'ТАКСІ',
-    'MAP_CITY_NAME': 'СТІЛПОРТ',
-    'MENU_GPS': 'GPS',
-    'MENU_REMOVE_GPS': 'ПРИБРАТИ GPS',
-    'MENU_RESUME_GAME': 'ПРОДОВЖИТИ ГРУ',
-    'MENU_SET_GPS': 'ПРОКЛАСТИ GPS',
-    'PAUSE_MAP_EXIT_CRIB': 'ВИЙТИ З ПЕРЕХОДУ',
-    'PAUSE_MAP_STAG_POPUP_BODY': "Зараз вам належить {0}%%% цього району. Захоплення району завершить решту занять, бандитські операції та дозволить викупити всі об'єкти. Ви впевнені?",
-    'PAUSE_MAP_STAG_POPUP_BODY_CLIENT': "Зараз вам належить {0}%%% цього району. Захоплення району завершить решту занять, бандитські операції та дозволить викупити всі об'єкти. Ви впевнені?\n\nПримітка: зміни на карті міста стануть видимі наступного разу, коли ви гратимете в одиночній грі або як хост у кооперативі.",
-    'PAUSE_MAP_STAG_POPUP_TITLE': 'ЗАХОПЛЕННЯ РАЙОНУ',
-    'PAUSE_MAP_STAG_TAKEOVER_HINT': 'ЗАХОПИТИ РАЙОН',
-    'PAUSE_MENU_ACCEPT': 'ПРИЙНЯТИ',
-    'REMOVE_BOOKMARK': 'ПРИБРАТИ ЗАКЛАДКУ',
-    'MENU_AUDIO_INTERACTIVE_MUSIC': 'ІНТЕРАКТИВНА МУЗИКА',
-    'MENU_AUDIO_LICENSED_MUSIC': 'ВИМКНУТИ ЛІЦЕНЗІЙНУ МУЗИКУ',
-    'MENU_AUDIO_MUSIC': 'МУЗИКА',
-    'MENU_AUDIO_OVERALL': 'ЗАГАЛЬНА ГУЧНІСТЬ',
-    'MENU_AUDIO_RADIO': 'РАДІО В АВТО',
-    'MENU_AUDIO_SFX': 'ЕФЕКТИ',
-    'MENU_AUDIO_VOICE': 'ГОЛОС',
-    'MENU_CONTROLS_SUBTITLES': 'ПОКАЗУВАТИ СУБТИТРИ',
-    'MENU_OPTIONS_AUDIO': 'ЗВУК',
-    'OPTION_NO': 'НІ',
-    'OPTION_YES': 'ТАК',
-    'PLT_MENU_AUDIO_VOICE_ENABLE': 'ГОЛОСОВИЙ ЧАТ',
-    'PLT_MENU_SETUP_MIC': 'НАЛАШТУВАТИ МІКРОФОН',
-    'PLT_MENU_VOICE_ALWAYS_ON': 'ЗАВЖДИ УВІМКНЕНИЙ',
-    'PLT_MENU_VOICE_DISABLED': 'ВИМКНЕНО',
-    'PLT_MENU_VOICE_PUSH_TO_TALK': 'РОЗМОВА ЗА КНОПКОЮ',
-    'RADIO_ALWAYS_ON': 'ЗАВЖДИ',
-    'RADIO_HIJACK_ON': 'ПЕРЕХОПЛЕННЯ',
-    'RADIO_LIFE_LIKE': 'ВРУЧНУ',
-    'MENU_OPTIONS_CLIP_SELECT': 'КІНОРОЛИКИ',
-    'PC_CA_CANCEL': 'СКАСУВАТИ',
-    'PC_CA_CLONE': 'СТВОРИТИ КОПІЮ',
-    'PC_CA_DELETE': 'ВИДАЛИТИ',
-    'PC_CA_EDIT_EXPORT': 'ЗАВАНТАЖИТИ Й РЕДАГУВАТИ',
-    'PC_CLIP_ACTIONS': 'ВИБЕРІТЬ ДІЮ ДЛЯ ЦЬОГО КЛІПУ',
-    'PC_CLIP_DELETE_CONFIRM': 'Ви впевнені, що хочете видалити цей кліп? Цю дію не можна скасувати.',
-    'SAVE_CLIP': 'Зберегти кінематографічний кліп',
-    'SAVE_CLIP_NAME': 'Введіть назву для цього кліпу',
-    'CONTROLS_CROUCH_TOGGLE': 'ПЕРЕМИКАЧ ПРИСІДАННЯ',
-    'CONTROLS_FINE_AUTO_AIM': 'ЗАХОПЛЕННЯ ЦІЛЕЙ',
-    'CONTROLS_FORCE_FEED': 'ВІБРАЦІЯ',
-    'CONTROLS_INVERT_AIRCRAFT_PITCH': 'ІНВЕРТУВАТИ ЛІТАК ВГОРУ/ВНИЗ',
-    'CONTROLS_SENSE_H': 'ЧУТЛИВІСТЬ ПРИЦІЛЮВАННЯ ЛІВОРУЧ/ПРАВОРУЧ',
-    'CONTROLS_SENSE_V': 'ЧУТЛИВІСТЬ ПРИЦІЛЮВАННЯ ВГОРУ/ВНИЗ',
-    'CONTROLS_TITLE': 'КЕРУВАННЯ',
-    'MENU_ADVANCED': 'РОЗШИРЕНЕ',
-    'MENU_AIRPLANE_CONTROLS': 'КЕРУВАННЯ ЛІТАКОМ',
-    'MENU_CONTROLLER_OPTIONS_TITLE': 'ГЕЙМПАД',
-    'MENU_CONTROLS_INVERT_ROTATION': 'ІНВЕРТУВАТИ ПРИЦІЛЮВАННЯ ЛІВОРУЧ/ПРАВОРУЧ',
-    'MENU_CONTROLS_INVERT_Y': 'ІНВЕРТУВАТИ ПРИЦІЛЮВАННЯ ВГОРУ/ВНИЗ',
-    'MENU_CONTROL_SCHEMES': 'СХЕМИ КЕРУВАННЯ',
-    'MENU_DELAYED': 'ІЗ ЗАТРИМКОЮ',
-    'MENU_INSTANT': 'МИТТЄВО',
-    'MENU_NORMAL': 'НОРМАЛЬНО',
-    'MENU_VEHICLE_CAMERA_SNAP': 'ФІКСАЦІЯ КАМЕРИ В АВТО',
-    'CONTROLS_MINIMAP_VIEW': 'ВИГЛЯД МІНІКАРТИ',
-    'MENU_AIRPLANE_HANDLING': 'ПОВЕДІНКА ЛІТАКА',
-    'MENU_DIFFICULTY': 'СКЛАДНІСТЬ',
-    'MENU_GAMEPLAY': 'ГЕЙМПЛЕЙ',
-    'MENU_OPTIONS_GAMEPLAY_AIRPLANE_TIP': 'НОРМАЛЬНА: ЛЕГКО ОСВОЇТИ; РОЗШИРЕНА: АВІАСИМУЛЯТОР',
-    'MENU_OPTIONS_GAMEPLAY_DIFFICULTY_TIP': 'СКЛАДНІСТЬ ГРИ',
-    'MENU_OPTIONS_GAMEPLAY_FOCUS_TIP': 'АВТОПАУЗА, КОЛИ ВІКНО ГРИ ВТРАЧАЄ ФОКУС',
-    'MENU_OPTIONS_GAMEPLAY_MINIMAP_TIP': 'ЧИ ОБЕРТАЄТЬСЯ МІНІКАРТА ЗА КАМЕРОЮ',
-    'MENU_OPTIONS_GAMEPLAY_RADIO_TIP': 'ЧИ ВМИКАЄТЬСЯ РАДІО ПРИ СІДАННІ В АВТО',
-    'MENU_OPTIONS_GAMEPLAY_SUBTITLES_TIP': 'УВІМКНУТИ АБО ВИМКНУТИ СУБТИТРИ',
-    'MENU_OPTION_SHOW_FILM_GRAIN': 'ЗЕРНИСТІСТЬ ПЛІВКИ',
-    'MINIMAP_ROTATIONAL': 'ОБЕРТАЛЬНА',
-    'MINIMAP_STATIC': 'СТАТИЧНА',
-    'PLT_MENU_PAUSE_FOCUS': 'ПАУЗА ПРИ ВТРАТІ ФОКУСУ',
-    'MENU_DISPLAY_MONITOR_ADJUSTMENT': 'ПАРАМЕТРИ ДИСПЛЕЯ',
-    'MENU_DISPLAY_TITLE': 'ДИСПЛЕЙ',
-    'MENU_VSYNC_CUTSCENE_TEXT': 'V-SYNC (РОЛИКИ)',
-    'MENU_VSYNC_GAMEPLAY_TEXT': 'V-SYNC (ГЕЙМПЛЕЙ)',
-    'MENU_BRIGHTNESS_CALIBRATION_DESCRIPTION': 'Налаштуйте яскравість так, щоб центральна фігура ледь була видна.',
-    'MENU_BRIGHTNESS_CALIBRATION_DESCRIPTION_ONE_TIME': 'Налаштуйте яскравість так, щоб центральна фігура ледь була видна. Ви можете змінити це налаштування будь-коли в меню «Налаштування».',
-    'MENU_DISPLAY_BRIGHTNESS': 'ЯСКРАВІСТЬ',
-    'MENU_DISPLAY_CALIBRATION_DESCRIPTION': 'Налаштуйте гаму на свій смак.',
-    'MENU_DISPLAY_CALIBRATION_DESCRIPTION_ONE_TIME': 'Налаштуйте гаму на свій смак. Ви можете змінити це налаштування будь-коли в меню «Налаштування».',
-    'MENU_OPTIONS_GAMMA': 'ГАМА',
-    'MENU_CHANGES_MADE_BODY': 'Зміни зроблено. Застосувати поточні зміни?',
-    'MENU_CHANGES_MADE_TITLE': 'ЗАСТОСУВАТИ ЗМІНИ?',
-    'MENU_CUSTOM': 'ВЛАСНІ',
-    'MENU_DISCARD': 'СКАСУВАТИ',
-    'MENU_HIGH': 'ВИСОКА',
-    'MENU_LOW': 'НИЗЬКА',
-    'MENU_MEDIUM': 'СЕРЕДНЯ',
-    'MENU_OFF': 'ВИМКНЕНО',
-    'MENU_ULTRA': 'УЛЬТРА',
-    'OPTIONS_MENU_AUTO_DETECT_DESC': 'Це замінить ваші налаштування типовими й вибере профіль продуктивності на основі вашої відеокарти. Ви впевнені?',
-    'PLT_ANISOTROPIC_EIGHT': 'АНІЗОТРОПНА 8X',
-    'PLT_ANISOTROPIC_FOUR': 'АНІЗОТРОПНА 4X',
-    'PLT_ANISOTROPIC_SIXTEEN': 'АНІЗОТРОПНА 16X',
-    'PLT_ANISOTROPIC_TWO': 'АНІЗОТРОПНА 2X',
-    'PLT_MENU_AMBIENT_OCCLUSION': 'ЗАТІНЕННЯ ВІД ОТОЧЕННЯ',
-    'PLT_MENU_AMBIENT_OCCLUSION_TOOLTIP': 'ОДИН КАДР АБО НАКОПИЧУВАЛЬНЕ',
-    'PLT_MENU_ANTI_ALIASING': 'ЗГЛАДЖУВАННЯ',
-    'PLT_MENU_ANTI_ALIASING_TOOLTIP': 'ЗГЛАДЖУЄ НЕРІВНІ КРАЇ',
-    'PLT_MENU_APPLY': 'ЗАСТОСУВАТИ',
-    'PLT_MENU_ASPECT': 'СПІВВІДНОШЕННЯ СТОРІН',
-    'PLT_MENU_ASPECT_TOOLTIP': 'СПІВВІДНОШЕННЯ СТОРІН МОЖНА ЗМІНИТИ ЛИШЕ НА ГОЛОВНОМУ ЕКРАНІ',
-    'PLT_MENU_AUTO_DETECT': 'АВТОВИЗНАЧЕННЯ',
-    'PLT_MENU_BRIGHTNESS_TOOLTIP': 'ВІДКРИТИ МЕНЮ ЯСКРАВОСТІ ЕКРАНА',
-    'PLT_MENU_DISPLAY_INDEX': 'МОНІТОР',
-    'PLT_MENU_DISPLAY_INDEX_TOOLTIP': 'ЯКИЙ МОНІТОР ВИКОРИСТОВУВАТИ НА ПОВНИЙ ЕКРАН',
-    'PLT_MENU_DISPLAY_MODE': 'РЕЖИМ ДИСПЛЕЯ',
-    'PLT_MENU_DISPLAY_MODE_TOOLTIP': 'ПОВНИЙ ЕКРАН АБО ВІКНО',
-    'PLT_MENU_DISPLAY_OPTIONS_CONFIRM': 'ПРИЙНЯТИ НАЛАШТУВАННЯ?',
-    'PLT_MENU_DISPLAY_OPTIONS_CONFIRM_TEXT': 'Бажаєте зберегти ці налаштування?\nЇх буде автоматично повернуто через 15 секунд.',
-    'PLT_MENU_DISPLAY_PRESET': 'ПРОФІЛЬ',
-    'PLT_MENU_DISPLAY_PRESET_TOOLTIP': 'ВИБЕРІТЬ РІВЕНЬ ПРОДУКТИВНОСТІ ВАШОГО ПК',
-    'PLT_MENU_FULL_SCREEN': 'ПОВНИЙ ЕКРАН',
-    'PLT_MENU_HIGH_DX10_ONLY': 'ВИСОКА (DX10 АБО ВИЩЕ)',
-    'PLT_MENU_LIGHTING_DETAIL': 'ДЕТАЛІЗАЦІЯ ОСВІТЛЕННЯ',
-    'PLT_MENU_LIGHTING_DETAIL_TOOLTIP': 'РОЗДІЛЬНА ЗДАТНІСТЬ ОСВІТЛЕННЯ',
-    'PLT_MENU_MED_DX10_ONLY': 'СЕРЕДНЯ (DX10 АБО ВИЩЕ)',
-    'PLT_MENU_POST_PROCESSING_DETAIL': 'ДЕТАЛІЗАЦІЯ ПОСТОБРОБКИ',
-    'PLT_MENU_POST_PROCESSING_DETAIL_TOOLTIP': 'HDR, РОЗМИВ РУХУ Й ГЛИБИНА РІЗКОСТІ',
-    'PLT_MENU_REFLECTIONS': 'ВІДБИТТЯ',
-    'PLT_MENU_REFLECTIONS_TOOLTIP': 'ВМИКАЄ ЗВИЧАЙНІ ВІДБИТТЯ АБО ВІДБИТТЯ ГЕОМЕТРИЧНИХ ШЕЙДЕРІВ',
-    'PLT_MENU_RESOLUTIONS': 'РОЗДІЛЬНА ЗДАТНІСТЬ',
-    'PLT_MENU_RESOLUTIONS_TOOLTIP': 'ВИБЕРІТЬ БАЖАНУ РОЗДІЛЬНУ ЗДАТНІСТЬ',
-    'PLT_MENU_SCENE_DETAIL': 'ДЕТАЛІЗАЦІЯ СЦЕН',
-    'PLT_MENU_SCENE_DETAIL_TOOLTIP': "КЕРУЄ КІЛЬКІСТЮ Й ДЕТАЛІЗАЦІЄЮ ОБ'ЄКТІВ СЦЕНИ",
-    'PLT_MENU_SHADOW_DETAIL': 'ДЕТАЛІЗАЦІЯ ТІНЕЙ',
-    'PLT_MENU_SHADOW_DETAIL_TOOLTIP': 'РОЗДІЛЬНА ЗДАТНІСТЬ КАРТ ТІНЕЙ',
-    'PLT_MENU_STANDARD': 'СТАНДАРТНА',
-    'PLT_MENU_TEXTURE_FILTER_MODE': 'РЕЖИМ ФІЛЬТРАЦІЇ',
-    'PLT_MENU_TEXTURE_FILTER_MODE_TOOLTIP': 'ВИЩЕ — КРАЩЕ, АЛЕ ПОВІЛЬНІШЕ',
-    'PLT_MENU_VSYNC': 'VSYNC',
-    'PLT_MENU_VSYNC_TOOLTIP': 'ВЕРТИКАЛЬНА СИНХРОНІЗАЦІЯ ДЛЯ УСУНЕННЯ РОЗРИВІВ НА ПОВНОМУ ЕКРАНІ',
-    'PLT_MENU_WIDESCREEN': 'ШИРОКОЕКРАННИЙ',
-    'PLT_MENU_WINDOWED': 'У ВІКНІ',
-    'PLT_TRILINEAR': 'ТРИЛІНІЙНА',
-    'MENU_CONTROL_OPTIONS': 'ПАРАМЕТРИ КЕРУВАННЯ',
-    'MENU_OPTIONS_DISPLAY': 'ДИСПЛЕЙ',
-    'MENU_OPTIONS_MOUSE': 'КЕРУВАННЯ',
-    'MENU_OPTIONS_TITLE': 'НАЛАШТУВАННЯ',
-    'MENU_CAMERA_SMART': 'РОЗУМНА',
-    'MENU_CONTROLLER_OPTIONS': 'ПАРАМЕТРИ ГЕЙМПАДА',
-    'MENU_MOUSE_CONTROLS_HORIZ_SENS': 'ЧУТЛИВІСТЬ МИШІ ЛІВОРУЧ/ПРАВОРУЧ',
-    'MENU_MOUSE_CONTROLS_INVERT_X': 'ІНВЕРТУВАТИ ПРИЦІЛЮВАННЯ МИШЕЮ ЛІВОРУЧ/ПРАВОРУЧ',
-    'MENU_MOUSE_CONTROLS_INVERT_Y': 'ІНВЕРТУВАТИ ПРИЦІЛЮВАННЯ МИШЕЮ ВГОРУ/ВНИЗ',
-    'MENU_MOUSE_CONTROLS_VERT_SENS': 'ЧУТЛИВІСТЬ МИШІ ВГОРУ/ВНИЗ',
-    'MENU_OPTIONS_REMAP': 'ПРИЗНАЧИТИ КЛАВІШІ Й КНОПКИ',
-    'MOUSE_TITLE': 'КЕРУВАННЯ',
-    'MENU_CATEGORY': 'КАТЕГОРІЯ',
-    'MENU_CATEGORY_CAR': 'АВТО / МОТОЦИКЛ',
-    'MENU_CATEGORY_GENERAL': 'ЗАГАЛЬНЕ',
-    'MENU_CATEGORY_HELI': 'ГЕЛІКОПТЕР',
-    'MENU_CATEGORY_ONFOOT': 'ПІШКИ',
-    'MENU_CATEGORY_PLANE': 'ЛІТАК',
-    'MENU_CATEGORY_TANK': 'ТАНК',
-    'MENU_PRIMARY_ASSIGNMENT': 'ОСНОВНЕ ПРИЗНАЧЕННЯ КНОПКИ',
-    'MENU_RESTORE_ALL_DEFAULTS': 'СКИНУТИ ТИПОВІ ДЛЯ ВСІХ КАТЕГОРІЙ',
-    'MENU_SECONDARY_ASSIGNMENT': 'АЛЬТЕРНАТИВНЕ ПРИЗНАЧЕННЯ КНОПКИ',
-    'COOP_LOAD_OLD_TEXT': 'ЗАВАНТАЖИТИ',
-    'HUD_WAIT_FOR_PARTNER_TO_JOIN': 'Потрібно зачекати, поки партнер завершить приєднання.',
-    'MENU_DELETE_SAVE': 'Ви впевнені, що хочете видалити це збереження?',
-    'MENU_OPTIONS_DELETE': 'ВИДАЛИТИ',
-    'MENU_OPTIONS_SELECT_STORAGE': 'ВИБРАТИ НОСІЙ',
-    'SAVELOAD_LOAD_GAME_CONFIRM_EXPOSITION': 'Ви втратите весь незбережений прогрес, якщо завантажите збереження.\nПродовжити?',
-    'SAVELOAD_NEW_SAVE_GAME': 'НОВЕ ЗБЕРЕЖЕННЯ',
-    'SAVELOAD_NOTHING_TO_LOAD': 'НЕМАЄ ЗБЕРЕЖЕНЬ',
-    'TRIGGER_SAVE': 'ЗБЕРЕГТИ',
-    'HORDE_MODE_MENU_EXIT': 'ВИЙТИ В ГОЛОВНЕ МЕНЮ',
-    'HUD_CANCEL_ACTIVITY': 'ПОВТОРИТИ АБО ВИЙТИ ІЗ ЗАНЯТТЯ',
-    'HUD_CANCEL_DIVERSION': 'ВИЙТИ З ДИВЕРСІЇ',
-    'HUD_CANCEL_MISSION': 'ПОВТОРИТИ АБО ВИЙТИ З МІСІЇ',
-    'MENU_GAME_PAUSED': 'ГРА НА ПАУЗІ',
-    'PAUSE_MENU_HELP': 'ЦИФРОВИЙ ПОСІБНИК',
-    'PAUSE_VOICE_TUT': 'ГОЛОСОВІ КОМАНДИ',
-    'SAVELOAD_ACTIVITY_WARNING': 'Прогрес заняття не зберігається. Якщо завантажити це збереження, прогрес буде відновлено до початку цього заняття.',
-    'SAVELOAD_CANT_ENTER_AUTOSAVE': 'Це меню недоступне під час автоматичного збереження. Спробуйте ще раз, коли автозбереження завершиться.',
-    'SAVELOAD_CANT_ENTER_JOINING': 'Це меню недоступне, поки партнер приєднується до гри. Спробуйте ще раз, коли партнер завершить приєднання.',
-    'SAVELOAD_MISSION_WARNING': 'Контрольні точки місії не зберігаються. Якщо завантажити це збереження, прогрес буде відновлено до початку місії.',
-    # --- r130: loading / saving / autosave / notice tags (loading.tsv, 54) ---
-    'AUTOSAVING': 'Збереження...',
-    'COMMUNITY_LOADING': "ЗВ'ЯЗОК ІЗ САЙТОМ СПІЛЬНОТИ...",
-    'CONTINUE_WITHOUT_SAVING': 'ПРОДОВЖИТИ БЕЗ ЗБЕРЕЖЕННЯ',
-    'COOP_SERVER_SAVEGAME_LOADING': '%ls завантажує збережену гру.\nЗберегти ваш прогрес перед повторним приєднанням?',
-    'DLC_STORE_LOADING': 'Отримання завантажуваного контенту',
-    'MENU_WEAPON_RELOADING': 'ПЕРЕЗАРЯДЖЕННЯ',
-    'MM_LOAD_LOADING': 'ЗАВАНТАЖЕННЯ',
-    'SAVELOAD_AUTOSAVE_DEVICE_FULL': 'На поточному носії недостатньо місця. Щоб виконати автозбереження, потрібно вибрати інший носій.\nВибрати інший носій зараз?',
-    'SAVELOAD_AUTOSAVE_DEVICE_FULL_ERROR': 'Ваш жорсткий диск заповнено. Не вдалося виконати автозбереження.',
-    'SAVELOAD_AUTOSAVE_NO_DEVICE': 'Носій не вибрано. Щоб виконати автозбереження, потрібно вибрати носій.\nВибрати носій зараз?',
-    'SAVELOAD_AUTOSAVE_OVERWRITE': 'Є автоматичне збереження. Якщо продовжити, наявне автоматичне збереження буде перезаписано. Продовжити?',
-    'SAVELOAD_BAD_VERSION': 'Недійсна версія збереження',
-    'SAVELOAD_CHECK_FREE_SPACE': 'На системному носії недостатньо місця\nдля основного збереження гри та профілю користувача.\nПоверніться до меню XMB (XrossMediaBar), щоб\nзвільнити приблизно %iKB.',
-    'SAVELOAD_DEVICE_UNAVAILABLE': 'НОСІЙ НЕДОСТУПНИЙ',
-    'SAVELOAD_DEVICE_UNAVAILABLE_OPEN_DEVICE_SELECTOR': 'ВИБРАТИ ІНШИЙ НОСІЙ',
-    'SAVELOAD_ERROR': 'ПОПЕРЕДЖЕННЯ',
-    'SAVELOAD_HDR_CHEATS': 'ЧИТИ УВІМКНЕНО',
-    'SAVELOAD_HDR_CHEATS_ENABLED': 'Чити увімкнено',
-    'SAVELOAD_HDR_DIFFICULTY': 'СКЛАДНІСТЬ: {0}',
-    'SAVELOAD_HDR_HOODS': '{0}/{1} РАЙОНІВ ЗАХОПЛЕНО',
-    'SAVELOAD_HDR_MISSIONS': '{0} МІСІЙ ЗАВЕРШЕНО',
-    'SAVELOAD_HDR_STATUS': '{0} ЗАВЕРШЕНО           {1}',
-    'SAVELOAD_MUST_SELECT_DEVICE': 'Щоб зберігати й завантажувати, потрібно вибрати носій.',
-    'SAVELOAD_MUST_SIGN_IN': 'Щоб зберігати й завантажувати, потрібно увійти в профіль.',
-    'SAVELOAD_MUST_SIGN_IN_PROMPT': 'Щоб завантажити гру, потрібно увійти в профіль. Увійти зараз?',
-    'SAVELOAD_NOT_ENOUGH_SLOTS_NEW': 'Недостатньо слотів для нового збереження. Щоб продовжити, можна видалити старе збереження або перезаписати його.',
-    'SAVELOAD_NOT_ENOUGH_SLOTS_NEW_PS3': 'Недостатньо слотів для нового збереження. Щоб продовжити, можна видалити старе збереження або перезаписати його.',
-    'SAVELOAD_NOT_ENOUGH_SPACE_AUTO_PS3': 'Недостатньо місця для автозбереження. Щоб зберегти нову гру, потрібно %d КБ вільного місця. Видаліть старе збереження або продовжте без збереження.',
-    'SAVELOAD_NOT_ENOUGH_SPACE_NEW': 'Недостатньо місця для нового збереження. Можна перезаписати старе збереження або вибрати інший носій.',
-    'SAVELOAD_NOT_ENOUGH_SPACE_NEW_PS3': 'Недостатньо місця для нового збереження. Щоб зберегти нову гру, потрібно %d КБ вільного місця. Можна перезаписати або видалити старе збереження.',
-    'SAVELOAD_NO_DEVICE': 'Щоб зберегти або завантажити гру, потрібно вибрати носій. Вибрати носій?',
-    'SAVELOAD_NO_MISSIONS': 'ПРОЛОГ НЕ ЗАВЕРШЕНО',
-    'SAVELOAD_NO_PROFILE_FOUND': 'ПРОФІЛЬ НЕ ВИЯВЛЕНО',
-    'SAVELOAD_OVERWRITE': 'ПЕРЕЗАПИСАТИ',
-    'SAVELOAD_PRIMARY_SAVE_DEVICE_PULLED': 'Носій не вибрано. Ви не зможете зберігати або завантажувати прогрес. Вибрати носій зараз?',
-    'SAVELOAD_PROFILE_SUBTITLE': 'ПРОФІЛЬ',
-    'SAVELOAD_SAVEFILE_CORRUPT_TITLE': 'ПОШКОДЖЕНЕ ЗБЕРЕЖЕННЯ',
-    'SAVELOAD_SAVE_FAILED': 'НЕ ВДАЛОСЯ ЗБЕРЕГТИ',
-    'SAVELOAD_SAVE_GAME_CONFIRM_EXPOSITION': 'Ви впевнені, що хочете перезаписати це збереження?\nУвесь попередній прогрес збереження буде перезаписано.',
-    'SAVELOAD_SAVE_GAME_TITLE': 'ЗБЕРЕГТИ ГРУ',
-    'SAVELOAD_SAVING_MESSAGE_TITLE': 'ЗБЕРЕЖЕННЯ',
-    'SAVELOAD_SIGN_IN': 'УВІЙТИ',
-    'SAVE_WARNING_GAME': 'ЗБЕРЕЖЕННЯ...',
-    'SAVE_WARNING_LEGAL': 'Saints Row® IV — це гра, а не реальність. Усі персонажі, місця та події в цій грі є цілком вигаданими. Гра також містить неприйнятні висловлювання та змодельовані акти насильства, тому, ймовірно, не варто грати в неї тим, хто ставиться до себе надто серйозно.',
-    'TUT_VC_IN_GAME_LOAD': 'Завантажити раніше збережену гру в меню паузи',
-    'SAVELOAD_FILE_NOT_OWNED': 'U',
-    'SIGN_IN_AUTOSAVE_PROMPT': 'T',
-    'SAVELOAD_SAVE_DEVICE_UNAVAILABLE_FULL': 'Не вдалося зберегти, оскільки типовий\nносій більше недоступний.',
-    'SAVELOAD_SAVE_GAME_DEVICE_FULL_EXPOSITION': 'На жорсткому диску недостатньо вільного місця, щоб завершити збереження.',
-    'SAVELOAD_SAVING_MESSAGE_EXPOSITION': 'Зберігаємо дані. Зачекайте.',
-    'SAVE_WARNING_BOOT': 'У цій грі є функція автозбереження. Коли на екрані показано цей індикатор, гра зберігається до слота автозбереження.',
-    'CONTROL_QUIT_WITHOUT_SAVING': 'ВИЙТИ БЕЗ ЗБЕРЕЖЕННЯ',
-    'SAVELOAD_AUTOSAVE_LABEL': 'АВТОЗБЕРЕЖЕННЯ',
-    'SAVELOAD_FILE_NOT_LOADABLE': 'Не вдалося завантажити це збереження, оскільки файл пошкоджено або він недійсний.',
-    # --- r130: native dialog tags (dialog_autosave.tsv + missing_dialog_us.out.txt) ---
-    'MENU_TITLE_CONFIRM': 'ПІДТВЕРДИТИ',
-    'START_GAME_OUT_OF_SAVE_SLOTS': 'Немає вільних слотів для збереження гри. Продовжити без збереження?',
-    'START_GAME_OUT_OF_STORAGE_SPACE': 'На вибраному носії недостатньо місця для нового збереження. Вибрати інший носій або іншу гру для перезапису?',
-    'CELL_PHONE_MUST_ADD_VEHICLES': 'У вашому віртуальному гаражі немає транспортних засобів. Перебуваючи в транспорті, відскануйте його за допомогою {SCAN_IMG}, щоб зберегти у віртуальному гаражі.',
-    'CELL_PHONE_NO_VEHICLES': 'НЕМАЄ ТРАНСПОРТУ',
-    'CELL_VEHICLE_DIALOG_NO_CASH_BODY': 'У вас недостатньо кешу, щоб відремонтувати й забрати цей транспорт.',
-    'CELL_VEHICLE_DIALOG_NO_CASH_HEADER': 'НЕДОСТАТНЬО КЕШУ',
-    'CELL_VEHICLE_DIALOG_REPAIRS_HEADER': 'Відремонтувати й забрати транспорт?',
-    'DLC_STORE_DOWNLOAD_INSTALLED_CONFIRM': 'Цей завантажуваний контент уже встановлено й доступно. Продовжити завантаження?',
-    'DLC_STORE_PURCHASE_INSTALLED_CONFIRM': 'Цей завантажуваний контент уже встановлено й доступно. Продовжити покупку?',
-    'DLC_STORE_SEASON_PASS_PREREQ_CONFIRM': 'Цей завантажуваний контент буде недоступний, доки не встановлено сезонний абонемент. Продовжити завантаження?',
-    'GALLERY_LOAD_SUCCESS': 'ЗАВАНТАЖЕННЯ УСПІШНЕ',
-    'GALLERY_SAVE_SUCCESS': 'ЗБЕРЕЖЕННЯ УСПІШНЕ',
-    'MENU_CHARACTER_OVERWRITE_CONFIRM': 'Перезаписати цього персонажа?',
-    'MENU_CHARACTER_UPLOAD_CONFIRM': 'Ви впевнені, що хочете вивантажити свого персонажа?',
-    'MENU_OBJ_HOMIE_LOCKED_BODY': 'Поплічник для цієї цілі зараз недоступний. Спробуйте пізніше.',
-    'MENU_OBJ_HOST_LOCK_BODY': 'Хост ще не просунувся достатньо, щоб відкрити цю ціль.',
-    'PC_RECORD_MODE_ERROR_NO_CODEC': 'Відеокодек, потрібний для цього режиму, зараз відсутній. Див. readme, щоб дізнатися, як його встановити.',
-    'POWERS_TUT_FINAL': 'Надалі повертайтеся до меню здібностей, щоб покращувати здібності та споряджати нові елементи.',
-    'QUEST_NEW_OBJECTIVE_DENY': 'Зараз ви не можете почати нову ціль завдання. Завершіть поточний ігровий процес і спробуйте ще раз.',
-    'STORE_NO_ITEMS_IN_CATEGORY': 'У ЦІЙ КАТЕГОРІЇ НЕМАЄ ДОСТУПНИХ ТОВАРІВ',
-    # --- r130: news ticker tags (ticker.tsv, 31 non-empty) ---
-    'NEWSTICKER_LOCAL_MOTD_01': 'Ласкаво просимо до Saints Row IV: Re-Elected.',
-    'NEWSTICKER_LOCAL_MOTD_03': 'Інвестуйте в покращення бонусного кешу й бонусного досвіду якомога раніше, щоб максимізувати заробіток.',
-    'NEWSTICKER_LOCAL_MOTD_04': 'SaintsRow.com — місце, де є все про Saints Row.',
-    'NEWSTICKER_LOCAL_MOTD_05': 'Спробуйте комбінувати здібності!',
-    'NEWSTICKER_LOCAL_MOTD_06': "Використайте «Вогняне підсилення», а потім «Кам'яний тупіт» — полум'яна комбінація!",
-    'NEWSTICKER_LOCAL_MOTD_07': 'Бракує кешу? Відкрийте меню кешу, щоб отримати кеш, зароблений із часом.',
-    'NEWSTICKER_LOCAL_MOTD_08': 'Використовуйте здібності, щоб зняти щит Вартового.',
-    'NEWSTICKER_LOCAL_MOTD_09': 'Спіймайте MASTER C.I.D., щоб скинути розшук і заробити бонусний кеш і досвід.',
-    'NEWSTICKER_LOCAL_MOTD_10': 'Saints Row IV: Re-Elected: від наркопритону до пентхауса, а далі — до Білого дому.',
-    'NEWSTICKER_STORE_01': 'Суперечливий закон «Жодна стриптизерка не залишиться осторонь» пройшов Сенат 62 голосами проти 31.',
-    'NEWSTICKER_STORE_02': 'Спіноф «Хочу потусити з Пірсом» (відгалуження шоу «Хочу переспати з Шонді») скасовано через брак учасників.',
-    'NEWSTICKER_STORE_03': 'Фільму «Святі 1600-го» пророкують рекорди касових зборів: виконавця головної ролі Джоша Бірка заздалегідь висунуто на кілька нагород.',
-    'NEWSTICKER_STORE_04': '29 вересня оголошено Національним днем Saints Flow.',
-    'NEWSTICKER_STORE_05': 'Протести затримують будівництво меморіалу Джонні Гета.',
-    'NEWSTICKER_STORE_06': 'Керівників найвищого рівня Ultor названо фігурантами скандалу зі змови щодо цін.',
-    'NEWSTICKER_STORE_07': 'Рейтинг схвалення президента впав до історичного мінімуму після останньої публічної появи.',
-    'NEWSTICKER_STORE_08': 'Астрономи попереджають про неминучу катастрофу: «Ми не знаємо, що це, але щось точно насувається», — ідеться у звіті.',
-    'NEWSTICKER_STORE_09': "Оголошено другий пам'ятний бокс-сет Аїші — «Bounce Like My Checks (Dubstep Remix)» вийде наступного вівторка.",
-    'NEWSTICKER_STORE_10': "Колишня кандидатка в президенти Моніка Г'юз підписала семизначний видавничий контракт на відверту автобіографію.",
-    'NEWSTICKER_STORE_11': 'Стілвот, батьківщина президента, визнано найкращим туристичним напрямком за версією The Sabbatical Channel.',
-    'NEWSTICKER_STORE_12': 'STAG офіційно розпущено; колишні члени тепер стежать за паркуванням.',
-    'NEWSTICKER_STORE_13': 'Секретна служба пройде спеціальну антибандитську підготовку. «З огляду на те л**но, з яким ми зіткнулися, ми маємо бути готові до всього», — каже директорка Шонді.',
-    'NEWSTICKER_STORE_14': 'Спалах нападів свійських котів спричинив загальнонаціональне відкликання корму для котів марки Genki-Chow.',
-    'NEWSTICKER_STORE_15': 'Виробник автотюнених голосових апаратів для стоми звітує про рекордні прибутки.',
-    'NEWSTICKER_STORE_16': 'Історія життя колишнього професійного реслера Анхеля де ла Муерте вийде на Бродвеї. Мюзикл PILEDRIVER THE MUSICAL стартує наступного сезону.',
-    'NEWSTICKER_STORE_17': 'Петиція фанатів про екранізацію культового серіалу NYTE BLAYDE набирає обертів. «Ми дуже сподіваємося, що це побачить світло дня, на відміну від головного героя, який мусить назавжди залишатися в темряві», — каже засновник петиції R4gn0r0k.',
-    'NEWSTICKER_STORE_18': 'Віолу ДеВінтер призначено очільницею Федеральної резервної системи.',
-    'NEWSTICKER_STORE_19': 'Медоїд приєднався до переліку національних тварин Сполучених Штатів.',
-    'NEWSTICKER_STORE_20': 'FDA спантеличена аналізом інгредієнтів Saints Flow. «Я не певен, чи тигрине молоко взагалі законне», — каже речник.',
-    'NEWSTICKER_STORE_21': 'Зламано десять найбільших новинних сайтів. Прессекретарка Кінзі Кенсінгтон заперечує причетність.',
-    'NEWSTICKER_STORE_22': "Прапори над Білим домом приспущено через закриття мережі фастфуду Freckle Bitch's по всій країні.",
-    # --- r130: credits screen tags (credits.tsv, 53 non-empty CREDITS_* tags) ---
-    'CREDITS_ADDITIONAL_CONTRIBUTION': 'ДОДАТКОВИЙ ВНЕСОК',
-    'CREDITS_ADIA_DIGITAL_ART_CO_LTD': 'ADIA DIGITAL ART CO. LTD.',
-    'CREDITS_AGORA_GAMES': 'AGORA GAMES',
-    'CREDITS_APM': 'APM',
-    'CREDITS_ART': 'ХУДОЖНЄ ОФОРМЛЕННЯ',
-    'CREDITS_AUDIO': 'ЗВУК',
-    'CREDITS_AUDIO_VIDEO_TEAM': 'КОМАНДА ЗВУКУ Й ВІДЕО',
-    'CREDITS_BENELUX': 'БЕНЕЛЮКС',
-    'CREDITS_BLITZ_AGENCY': 'BLITZ AGENCY',
-    'CREDITS_CHARACTER_VOICE_TALENT': 'АКТОРИ ОЗВУЧЕННЯ ПЕРСОНАЖІВ',
-    'CREDITS_CORE_TECHNOLOGY_GROUP': 'ГРУПА ОСНОВНИХ ТЕХНОЛОГІЙ',
-    'CREDITS_DEEP_SILVER_QA_TEAM': 'DEEP SILVER QA TEAM',
-    'CREDITS_DESIGN': 'ДИЗАЙН',
-    'CREDITS_ENZYME_TESTING_LABS': 'ENZYME TESTING LABS',
-    'CREDITS_EXTRA_SPECIAL_THANKS': 'ДОДАТКОВА ОСОБЛИВА ПОДЯКА',
-    'CREDITS_FRAME_MACHINE': 'FRAME MACHINE',
-    'CREDITS_FRANCE': 'ФРАНЦІЯ',
-    'CREDITS_HEAVY_DUTY': 'HEAVY DUTY',
-    'CREDITS_HIGH_VOLTAGE_ORIGINAL': 'HIGH VOLTAGE SOFTWARE, INC.',
-    'CREDITS_INTERNATIONAL_MARKETING': 'МІЖНАРОДНИЙ МАРКЕТИНГ',
-    'CREDITS_ITALY': 'ІТАЛІЯ',
-    'CREDITS_MIDDLEWARE_AND_OPEN_SOURCE_CODE': 'ПРОМІЖНЕ ПЗ І ВІДКРИТИЙ КОД',
-    'CREDITS_MISCELLANEOUS': 'РІЗНЕ',
-    'CREDITS_MOTION_CAPTURE_PERFORMERS': 'ВИКОНАВЦІ ЗАХОПЛЕННЯ РУХУ',
-    'CREDITS_NORDICS': 'ПІВНІЧНІ КРАЇНИ',
-    'CREDITS_NORTH_AMERICA': 'ПІВНІЧНА АМЕРИКА',
-    'CREDITS_ONESITE': 'ONESITE',
-    'CREDITS_OUTSOURCING_PARTNERS': 'ПАРТНЕРИ З АУТСОРСИНГУ',
-    'CREDITS_PLASTIC_WAX': 'PLASTIC WAX',
-    'CREDITS_PRIMARY_TEAM': 'ОСНОВНА КОМАНДА',
-    'CREDITS_PRODUCTION': 'ВИРОБНИЦТВО',
-    'CREDITS_PRODUCTION_BABIES': 'PRODUCTION BABIES',
-    'CREDITS_PROGRAMMING': 'ПРОГРАМУВАННЯ',
-    'CREDITS_QUALITY_ASSURANCE': 'ЗАБЕЗПЕЧЕННЯ ЯКОСТІ',
-    'CREDITS_QUALITY_ASSURANCE_TEAM': 'КОМАНДА ЗАБЕЗПЕЧЕННЯ ЯКОСТІ',
-    'CREDITS_SCRATCH_IMAGE': 'SCRATCH IMAGE',
-    'CREDITS_SPAIN': 'ІСПАНІЯ',
-    'CREDITS_SPECIAL_THANKS': 'ОСОБЛИВА ПОДЯКА',
-    'CREDITS_STUDIO_LEADERSHIP_AND_SUPPORT': 'КЕРІВНИЦТВО СТУДІЇ ТА ПІДТРИМКА',
-    'CREDITS_STUDIO_MANAGEMENT': 'УПРАВЛІННЯ СТУДІЄЮ',
-    'CREDITS_TEAM_MANAGEMENT': 'УПРАВЛІННЯ КОМАНДОЮ',
-    'CREDITS_TESTRONIC_LABS': 'TESTRONIC LABS',
-    'CREDITS_UNITED_KINGDOM': 'ВЕЛИКА БРИТАНІЯ',
-    'CREDITS_VOICE_OVER_PRODUCTION': 'ВИРОБНИЦТВО ОЗВУЧЕННЯ',
-    'CREDITS_VOLTA': 'VOLTA',
-    'CREDITS_WARNER_BROS_POST_PRODUCTION': 'WARNER BROS POST PRODUCTION AUDIO SERVICES',
-    'CREDITS_WINKING_ENTERTAINMENT_LTD': 'WINKING ENTERTAINMENT, LTD.',
-    'CREDITS_DEEP_SILVER': 'DEEP SILVER',
-    'CREDITS_DEVELOPMENT_PARTNERS': 'ПАРТНЕРИ З РОЗРОБКИ',
-    'CREDITS_HIGH_VOLTAGE': 'РЕМАСТЕР ВІД\n©HIGH VOLTAGE SOFTWARE, INC.',
-    'CREDITS_MORE_LEGAL_STUFF': 'БІЛЬШЕ ЮРИДИЧНОЇ ІНФОРМАЦІЇ',
-    'CREDITS_MUSIC': 'МУЗИКА',
-    'CREDITS_VOLITION': 'VOLITION',
-}
 
 # Raw English UI text (Lua rows / bridge messages) -> Ukrainian.
 UA_TEXT: dict[str, str] = {
@@ -541,7 +88,7 @@ UA_TEXT: dict[str, str] = {
     # --- r130: neutral, accurate tooltips (issue 8); old tooltip keys kept above ---
     'Language: switches the game\'s native menus and text immediately.': 'Мова: одразу перемикає рідні меню та тексти гри.',
     'Language: if native menus do not change, restart the game.': 'Мова: якщо рідні меню не змінилися, перезапустіть гру.',
-    'Subtitles: force English in cutscenes. Applies immediately.': 'Субтитри: завжди англійською в роликах. Діє одразу.',
+    'Subtitles: ON = force English; OFF = native subtitles. Live.': 'Субтитри: УВІМК. — англійською; ВИМК. — рідні субтитри. Одразу.',
     'Skip startup loading: no logos; menu sooner after a restart.': 'Пропуск стартового завантаження: без логотипів; меню швидше після перезапуску.',
 }
 
@@ -843,14 +390,14 @@ UI_I18N: dict[str, dict[str, str]] = {
         'ru': 'Язык: если родные меню не изменились, перезапустите игру.',
         'jp': '言語: ネイティブのメニューが変わらない場合は、ゲームを再起動してください。',
     },
-    'Subtitles: force English in cutscenes. Applies immediately.': {
-        'fr': "Sous-titres : forcer l'anglais dans les cinématiques. Appliqué immédiatement.",
-        'de': 'Untertitel: Erzwingt Englisch in Zwischensequenzen. Sofort wirksam.',
-        'it': "Sottotitoli: forza l'inglese nelle cinematiche. Applicato subito.",
-        'es': 'Subtítulos: fuerza el inglés en las cinemáticas. Se aplica al instante.',
-        'pl': 'Napisy: wymuś angielski w przerywnikach. Działa od razu.',
-        'ru': 'Субтитры: всегда английские в роликах. Применяется сразу.',
-        'jp': '字幕: カットシーンで英語を強制します。即時反映されます。',
+    'Subtitles: ON = force English; OFF = native subtitles. Live.': {
+        'fr': 'Sous-titres : ACTIVÉ = anglais forcé ; DÉSACTIVÉ = natifs. Immédiat.',
+        'de': 'Untertitel: EIN = Englisch erzwungen; AUS = native. Sofort.',
+        'it': 'Sottotitoli: ATTIVO = forza inglese; DISATTIVATO = nativi. Subito.',
+        'es': 'Subtítulos: ACTIVADO = fuerza inglés; DESACTIVADO = nativos. Ya.',
+        'pl': 'Napisy: WŁ. = wymusza angielski; WYŁ. = rodzime. Od razu.',
+        'ru': 'Субтитры: ВКЛ. = английские; ВЫКЛ. = родные. Сразу.',
+        'jp': '字幕：オン＝英語を強制、オフ＝標準字幕。即時反映。',
     },
     'Skip startup loading: no logos; menu sooner after a restart.': {
         'fr': 'Ignorer le chargement du démarrage : sans logos ; menu plus rapide après un redémarrage.',
@@ -863,7 +410,7 @@ UI_I18N: dict[str, dict[str, str]] = {
     },
 }
 
-# Tags that r130 must cover in UA_TAGS: loading/save/autosave/notice, native
+# Tags that the r130 audit requires in the canonical uk_strings table: loading/save/autosave/notice, native
 # dialogs, news ticker and the tag-keyed credits headings (all verified in US data).
 REQUIRED_R130_TAGS: list[str] = [
     'AUTOSAVING',
@@ -1027,16 +574,6 @@ REQUIRED_R130_TAGS: list[str] = [
     'TUT_VC_IN_GAME_LOAD',
 ]
 
-# Optional expected US text for a few tags (guards against CRC/spec mistakes).
-US_EXPECT = {
-    "COOP_MENU_INVITE": "INVITE FRIEND",
-    "MAINMENU_COOP": "CO-OP",
-    "MENU_BACK": "BACK",
-    "MENU_RESTORE_DEFAULTS": "RESTORE TO DEFAULTS",
-    "SAVELOAD_SAVE_GAME": "SAVE GAME",
-}
-
-
 def crc_volition(tag: str) -> int:
     crc = 0
     for ch in tag.lower().encode("ascii"):
@@ -1075,6 +612,355 @@ def load_us_strings() -> dict[int, str]:
     for f in files:
         us.update(parse_le_strings(f))
     return us
+
+
+# ---------------------------------------------------------------------------
+# Full Ukrainian localization corpus + canonical source (r133)
+# ---------------------------------------------------------------------------
+# Canonical source: tools/loc/uk_strings.tsv (UTF-8, LF, no BOM):
+#   hash    lowercase 8-hex-digit loc_get hash (CrcVolition tag / US table id)
+#   base    canonical US table owning the hash (BASE_PRIORITY)
+#   us_text canonical English text from that table (escaped: \n \r \t \\)
+#   uk_text Ukrainian translation (same escaping; empty for empty/pending)
+#   status  ok | conflict | empty | pending
+# Rows cover every PC-loadable US hash. platform_ggp/platform_nx64 are
+# console placeholder tables that are never loaded on PC; hashes that appear
+# only there are excluded (their PC-side overlaps resolve to platform_pc /
+# the real tables by BASE_PRIORITY). status:
+#   ok        translated (uk_text verified non-empty against the canonical US)
+#   conflict  the hash has different US texts in two PC tables; uk_text is
+#             the one resolved translation (base = first-registered table)
+#   empty     US text is empty/whitespace only (uk_text empty; omitted from
+#             the runtime table, the engine US table serves the blank text)
+#   pending   not translated yet (uk_text empty; blocks --check + generation)
+UK_STRINGS_COLUMNS = ("hash", "base", "us_text", "uk_text", "status")
+UK_STATUSES = ("ok", "conflict", "empty", "pending")
+# Base registration priority used to choose the canonical text when one hash
+# appears in several tables (the first-registered table wins in the engine;
+# all 7 PC conflicts resolve this way):
+#   boot tables (0x4B66CE order = g_loc_table_names in src/sr4_loc.c),
+#   platform_pc (boot), DLC tables (package callbacks, dlc1..dlc7),
+#   voice/voice_script (loaded on demand), console placeholders last.
+BASE_PRIORITY = (
+    "static", "hud", "activity", "diversion", "mission", "menu",
+    "multiplayer", "customize", "subtitle", "new_sr35", "optional_quests",
+    "platform_pc",
+    "dlc1", "dlc2", "dlc3", "dlc4", "dlc5", "dlc6", "dlc7",
+    "voice", "voice_script",
+    "platform_ggp", "platform_nx64",
+)
+NON_PC_BASES = frozenset(("platform_ggp", "platform_nx64"))
+# The UTF-16 blob is emitted as separate wide string literals (MSVC limits a
+# single literal to 64 KiB / 16,380 units; adjacent concatenation is limited
+# too): pack whole NUL-terminated strings into chunks of at most this many
+# UTF-16 units. Strings never straddle chunks.
+UK_BLOB_CHUNK_UNITS = 2048
+# Format/markup tokens preserved by the translation contract (same pattern as
+# the r133 batch checker): [tags], {placeholders}, $vars, @@tokens, ^^ and
+# printf-style % specifiers.
+UK_TOKEN_RE = re.compile(
+    r"\[[^\[\]]{1,60}\]|\{[^{}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|@@[A-Za-z0-9_]+|\^\^|"
+    r"%(?:\d+\$)?[-+0 #]*\d*(?:\.\d+)?(?:l?[sdfuixXc%]|%)")
+# Number of non-blank PC-loadable hashes expected in the r133 corpus (sanity
+# anchor against accidental corpus/table drift; the live corpus is authoritative).
+UK_EXPECTED_ROWS = 28476
+UK_EXPECTED_ACTIVE = 28466
+
+
+def esc_tsv(s: str) -> str:
+    return s.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+
+
+def unesc_tsv(s: str) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s):
+            n = s[i + 1]
+            if n == "n":
+                out.append("\n"); i += 2; continue
+            if n == "r":
+                out.append("\r"); i += 2; continue
+            if n == "t":
+                out.append("\t"); i += 2; continue
+            if n == "\\":
+                out.append("\\"); i += 2; continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def load_le_corpus(corpus_dir: str | os.PathLike | None = None) -> dict[str, dict[int, str]]:
+    """Parse every *_us.le_strings table under corpus_dir (default MISC_DIR)."""
+    d = Path(corpus_dir) if corpus_dir else MISC_DIR
+    files = sorted(glob.glob(os.path.join(str(d), "*_us.le_strings")))
+    if not files:
+        raise SystemExit(f"no *_us.le_strings files in {d}")
+    tables: dict[str, dict[int, str]] = {}
+    for f in files:
+        base = os.path.basename(f)[:-len("_us.le_strings")]
+        if base not in BASE_PRIORITY:
+            raise SystemExit(f"unknown location table base {base!r} ({f})")
+        tables[base] = parse_le_strings(f)
+    return tables
+
+
+def canonical_corpus(tables: dict[str, dict[int, str]]) -> dict:
+    """Derive the canonical owner/text per hash + the PC-loadable hash set."""
+    prio = {b: i for i, b in enumerate(BASE_PRIORITY)}
+    per_hash: dict[int, list[tuple[str, str]]] = {}
+    for base, recs in tables.items():
+        for h, text in recs.items():
+            per_hash.setdefault(h, []).append((base, text))
+    entries: dict[int, dict] = {}
+    conflicts: dict[int, dict[str, str]] = {}
+    for h, lst in per_hash.items():
+        lst.sort(key=lambda bt: prio[bt[0]])
+        owner, en = lst[0]
+        pc = [(b, t) for b, t in lst if b not in NON_PC_BASES]
+        entries[h] = {"base": owner, "en": en, "bases": [b for b, _ in lst]}
+        if len(set(t for _, t in pc)) > 1:
+            conflicts[h] = dict(pc)
+    pc_hashes = sorted(h for h, e in entries.items()
+                       if any(b not in NON_PC_BASES for b in e["bases"]))
+    return {"entries": entries, "pc_hashes": pc_hashes, "conflicts": conflicts}
+
+
+def load_uk_strings(path: str | os.PathLike) -> tuple[list[dict], list[str]]:
+    """Parse tools/loc/uk_strings.tsv; returns (rows, format_errors)."""
+    errors: list[str] = []
+    rows: list[dict] = []
+    p = Path(path)
+    if not p.is_file():
+        return [], [f"uk_strings: missing file {p}"]
+    raw_bytes = p.read_bytes()
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        errors.append("uk_strings: UTF-8 BOM is not allowed")
+        raw_bytes = raw_bytes[3:]
+    if b"\r" in raw_bytes:
+        errors.append("uk_strings: CR bytes are not allowed (use LF line endings)")
+    try:
+        raw = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return [], [f"uk_strings: not valid UTF-8: {exc}"]
+    lines = raw.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    if not lines:
+        return [], ["uk_strings: empty file (header missing)"]
+    hdr = lines[0].split("\t")
+    if tuple(hdr) != UK_STRINGS_COLUMNS:
+        errors.append(f"uk_strings:1: bad header {hdr!r}, expected {list(UK_STRINGS_COLUMNS)!r}")
+    for ln, line in enumerate(lines[1:], 2):
+        if line == "":
+            errors.append(f"uk_strings:{ln}: blank line")
+            continue
+        parts = line.split("\t")
+        if len(parts) != 5:
+            errors.append(f"uk_strings:{ln}: expected 5 tab-separated columns, got {len(parts)} (raw tab in text?)")
+            continue
+        raw_hash, base, us_raw, uk_raw, status = parts
+        row = {
+            "line": ln, "hash_raw": raw_hash, "base": base, "status": status,
+            "us_raw": us_raw, "uk_raw": uk_raw,
+            "us_text": unesc_tsv(us_raw), "uk_text": unesc_tsv(uk_raw),
+        }
+        try:
+            if len(raw_hash) != 8 or raw_hash.lower() != raw_hash:
+                raise ValueError
+            row["hash"] = int(raw_hash, 16)
+        except ValueError:
+            errors.append(f"uk_strings:{ln}: bad hash {raw_hash!r} (expected 8 lowercase hex digits)")
+            continue
+        rows.append(row)
+    return rows, errors
+
+
+def validate_uk_strings(corpus: dict, rows: list[dict]) -> dict:
+    """Validate parsed uk_strings.tsv rows against the canonical corpus."""
+    entries = corpus["entries"]
+    pc_hashes = corpus["pc_hashes"]
+    pc_set = set(pc_hashes)
+    conflicts = corpus["conflicts"]
+    prio = {b: i for i, b in enumerate(BASE_PRIORITY)}
+    errors: list[str] = []
+    seen: dict[int, dict] = {}
+    for r in rows:
+        h = r["hash"]
+        tag = f"uk_strings:{r['line']} {r['hash_raw']}"
+        if h in seen:
+            errors.append(f"{tag}: duplicate hash (first on line {seen[h]['line']})")
+            continue
+        seen[h] = r
+        if r["base"] not in prio:
+            errors.append(f"{tag}: unknown base {r['base']!r}")
+            continue
+        if r["status"] not in UK_STATUSES:
+            errors.append(f"{tag}: unknown status {r['status']!r}")
+            continue
+        if h not in pc_set:
+            errors.append(f"{tag}: hash is not PC-loadable")
+            continue
+        e = entries[h]
+        if r["base"] != e["base"]:
+            errors.append(f"{tag}: base {r['base']!r} != canonical first-registered base {e['base']!r}")
+        if r["us_text"] != e["en"]:
+            errors.append(f"{tag}: us_text != corpus {e['base']} text {e['en'][:60]!r} (row {r['us_text'][:60]!r})")
+        if esc_tsv(r["us_text"]) != r["us_raw"]:
+            errors.append(f"{tag}: us_text not canonically escaped")
+        if esc_tsv(r["uk_text"]) != r["uk_raw"]:
+            errors.append(f"{tag}: uk_text not canonically escaped")
+        if any(ord(c) < 0x20 and c not in "\n\r\t" for c in r["uk_text"]):
+            errors.append(f"{tag}: uk_text contains a control character")
+        st = r["status"]
+        is_conflict = h in conflicts
+        if st == "empty":
+            if e["en"].strip():
+                errors.append(f"{tag}: status empty but US text is not blank")
+            if r["uk_text"] != "":
+                errors.append(f"{tag}: status empty requires empty uk_text")
+        elif st == "conflict":
+            if not is_conflict:
+                errors.append(f"{tag}: status conflict but the hash has one PC US text")
+            elif not r["uk_text"].strip():
+                errors.append(f"{tag}: conflict row has empty uk_text")
+        elif st == "ok":
+            if is_conflict:
+                errors.append(f"{tag}: hash has conflicting PC US texts; status must be conflict")
+            if not e["en"].strip():
+                errors.append(f"{tag}: blank US text must use status empty")
+            elif not r["uk_text"].strip():
+                errors.append(f"{tag}: empty uk_text for non-blank US text (use pending)")
+        elif st == "pending":
+            if is_conflict:
+                errors.append(f"{tag}: conflict hash cannot be pending (needs one resolved uk_text)")
+            if r["uk_text"] != "":
+                errors.append(f"{tag}: pending row must have empty uk_text")
+            if not e["en"].strip():
+                errors.append(f"{tag}: blank US text must use status empty, not pending")
+        if st in ("ok", "conflict") and r["uk_text"]:
+            en_t, uk_t = e["en"], r["uk_text"]
+            en_nl, uk_nl = en_t.count("\n"), uk_t.count("\n")
+            if en_nl != uk_nl:
+                errors.append(f"{tag}: newline count differs (en {en_nl}, uk {uk_nl})")
+            en_lead = len(en_t) - len(en_t.lstrip(" \t"))
+            uk_lead = len(uk_t) - len(uk_t.lstrip(" \t"))
+            en_trail = len(en_t) - len(en_t.rstrip(" \t"))
+            uk_trail = len(uk_t) - len(uk_t.rstrip(" \t"))
+            if en_lead != uk_lead or en_trail != uk_trail:
+                errors.append(f"{tag}: leading/trailing whitespace differs "
+                              f"(en {en_lead}/{en_trail}, uk {uk_lead}/{uk_trail})")
+            if collections.Counter(UK_TOKEN_RE.findall(en_t)) != collections.Counter(UK_TOKEN_RE.findall(uk_t)):
+                errors.append(f"{tag}: markup/format token multiset differs "
+                              f"(en {sorted(UK_TOKEN_RE.findall(en_t))!r}, uk {sorted(UK_TOKEN_RE.findall(uk_t))!r})")
+            if "\u2019" in uk_t or "\u2018" in uk_t:
+                errors.append(f"{tag}: curly apostrophe in uk_text (use ASCII ')")
+            if en_t.isupper() and any(ch.isalpha() for ch in en_t) and not uk_t.isupper():
+                errors.append(f"{tag}: ALL-CAPS source must translate to ALL CAPS")
+    missing = [h for h in pc_hashes if h not in seen]
+    for h in missing[:20]:
+        errors.append(f"uk_strings: missing PC hash {h:08x} ({entries[h]['base']} {entries[h]['en'][:50]!r})")
+    if len(missing) > 20:
+        errors.append(f"uk_strings: ... and {len(missing) - 20} more missing PC hashes")
+    for h in [h for h in seen if h not in pc_set][:20]:
+        errors.append(f"uk_strings: non-PC hash {h:08x}")
+    for h in conflicts:
+        r = seen.get(h)
+        if r is None:
+            errors.append(f"uk_strings: conflict hash {h:08x} missing")
+        elif r["status"] not in ("conflict", "pending"):
+            errors.append(f"uk_strings:{r['line']} {h:08x}: conflict hash has status {r['status']!r}")
+    stats = {s: 0 for s in UK_STATUSES}
+    for r in rows:
+        if r["status"] in stats:
+            stats[r["status"]] += 1
+    return {"errors": errors, "missing": missing,
+            "stats": stats, "seen": seen}
+
+
+def print_uk_coverage(corpus: dict, val: dict) -> None:
+    entries = corpus["entries"]
+    seen = val["seen"]
+    by_base: dict[str, dict[str, int]] = {}
+    for h in corpus["pc_hashes"]:
+        b = entries[h]["base"]
+        d = by_base.setdefault(b, {"total": 0, "ok": 0, "conflict": 0, "empty": 0, "pending": 0})
+        d["total"] += 1
+        r = seen.get(h)
+        if r and r["status"] in d:
+            d[r["status"]] += 1
+    st = val["stats"]
+    total = sum(st.values())
+    print(f"uk_strings.tsv: {total} rows (expected PC corpus {len(corpus['pc_hashes'])})  "
+          f"ok={st['ok']} conflict={st['conflict']} empty={st['empty']} pending={st['pending']}  "
+          f"conflicts resolved={len(corpus['conflicts'])}")
+    print("  base                 total      ok conflict  empty pending  covered")
+    for b in BASE_PRIORITY:
+        d = by_base.get(b)
+        if not d:
+            continue
+        cov = d["total"] - d["pending"]
+        pct = 100.0 * cov / d["total"] if d["total"] else 100.0
+        print(f"  {b:<20} {d['total']:>5} {d['ok']:>7} {d['conflict']:>8} {d['empty']:>6} "
+              f"{d['pending']:>7}  {cov:>5} ({pct:.2f}%)")
+
+
+def c_wide_body(s: str) -> str:
+    """Escape a string for inside a wide L"..." literal (no surrounding quotes)."""
+    out: list[str] = []
+    for ch in s:
+        o = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif 0x20 <= o < 0x7F:
+            out.append(ch)
+        elif o <= 0xFFFF:
+            if 0xD800 <= o <= 0xDFFF:
+                raise ValueError(f"lone surrogate U+{o:04X} in {s[:40]!r}")
+            out.append("\\u%04X" % o)
+        else:
+            o -= 0x10000
+            out.append("\\u%04X\\u%04X" % (0xD800 + (o >> 10), 0xDC00 + (o & 0x3FF)))
+    return "".join(out)
+
+
+def build_uk_data(rows: list[dict]) -> dict:
+    """Pack translated rows into a sorted index + chunked NUL-terminated blob.
+
+    Identical uk_text values share one blob offset. Offsets are UTF-16 code
+    unit positions in the logical concatenation of the chunks (chunk base +
+    unit index inside that chunk); strings never straddle two chunks."""
+    entries = sorted(((r["hash"], r["uk_text"]) for r in rows
+                      if r["status"] in ("ok", "conflict")), key=lambda x: x[0])
+    chunks: list[dict] = []
+    text_offset: dict[str, int] = {}
+    logical = 0
+    cur: dict | None = None
+    for _h, uk in entries:
+        if uk in text_offset:
+            continue
+        units = len(uk.encode("utf-16-le")) // 2 + 1  # incl. NUL
+        if cur is None or (cur["strings"] and cur["units"] + units > UK_BLOB_CHUNK_UNITS):
+            cur = {"base": logical, "strings": [], "units": 0}
+            chunks.append(cur)
+        text_offset[uk] = cur["base"] + cur["units"]
+        cur["strings"].append(uk)
+        cur["units"] += units
+        logical += units
+    index = [(h, text_offset[uk]) for h, uk in entries]
+    if logical > 0xFFFFFFFF:
+        raise SystemExit("Ukrainian blob exceeds 32-bit UTF-16 offsets")
+    return {"entries": entries, "index": index, "chunks": chunks,
+            "total_units": logical, "unique_strings": len(text_offset)}
 
 
 def c_wide(s: str) -> str:
@@ -1199,70 +1085,96 @@ def check_lua_pairs() -> list[str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--check", action="store_true", help="verify translations against US data, do not write")
+    ap.add_argument("--check", action="store_true",
+                    help="validate localizations against the US corpus; do not write files")
     ap.add_argument("--out", default=str(ROOT / "src"))
+    ap.add_argument("--uk-strings", default=str(ROOT / "tools" / "loc" / "uk_strings.tsv"))
+    ap.add_argument("--corpus", default=str(MISC_DIR),
+                    help="directory containing the *_us.le_strings tables")
     args = ap.parse_args()
 
-    us = load_us_strings()
-    missing: list[str] = []
-    for tag in sorted(UA_TAGS):
-        h = crc_volition(tag)
-        if h not in us:
-            missing.append(tag)
-        elif tag in US_EXPECT and us[h] != US_EXPECT[tag]:
-            print(f"WARN {tag}: US text {us[h]!r} != expected {US_EXPECT[tag]!r}")
-    if missing:
-        print("Tags without a US string match (removed from table):", ", ".join(missing))
-    tags = {t: ua for t, ua in UA_TAGS.items() if crc_volition(t) in us}
-    entries = sorted(((crc_volition(t), ua) for t, ua in tags.items()), key=lambda x: x[0])
-    hashes = [h for h, _ in entries]
-    if len(set(hashes)) != len(hashes):
-        raise SystemExit("duplicate tag hashes")
+    # ---- mod UI strings (UA_TEXT / UI_I18N) --------------------------------
     raw = sorted(UA_TEXT.items())
-    print(f"UA tags: {len(entries)}, raw texts: {len(raw)}")
     problems: list[str] = []
-
-    # r130 required tag coverage (loading/save/autosave, dialogs, ticker, credits).
-    req_present = [t for t in REQUIRED_R130_TAGS if t in UA_TAGS and crc_volition(t) in us]
-    req_missing = [t for t in REQUIRED_R130_TAGS if t not in req_present]
-    print(f"r130 required tags: {len(req_present)}/{len(REQUIRED_R130_TAGS)} present")
-    for t in req_missing:
-        problems.append(f"MISSING r130 required tag in UA_TAGS: {t}")
-    for t in REQUIRED_R130_TAGS:
-        if t in UA_TAGS and not UA_TAGS[t].strip():
-            problems.append(f"EMPTY UA_TAGS value: {t}")
-
-    # UI_I18N consistency: every UA_TEXT key needs all 7 languages and vice versa.
     problems += check_ui_i18n()
     n_langs = sum(1 for en in UI_I18N for lang in UI_I18N_LANGS
                   if (UI_I18N[en].get(lang) or "").strip())
     print(f"UI_I18N: {len(UI_I18N)} entries x {len(UI_I18N_LANGS)} languages ({n_langs} non-empty values)")
-
     bad_pairs = check_lua_pairs()
     for b in bad_pairs:
         print("WARN", b)
     for b in problems:
         print("WARN", b)
+
+    # ---- full Ukrainian localization (uk_strings.tsv vs US corpus) ---------
+    tables = load_le_corpus(args.corpus)
+    corpus = canonical_corpus(tables)
+    rows, fmt_errors = load_uk_strings(args.uk_strings)
+    val = validate_uk_strings(corpus, rows)
+    uk_errors = fmt_errors + val["errors"]
+    if len(corpus["pc_hashes"]) != UK_EXPECTED_ROWS:
+        uk_errors.append(f"corpus has {len(corpus['pc_hashes'])} PC-loadable hashes, "
+                         f"expected {UK_EXPECTED_ROWS}")
+    st = val["stats"]
+    print(f"US corpus: {len(tables)} tables, {sum(len(t) for t in tables.values())} entries, "
+          f"{len(corpus['entries'])} unique hashes, {len(corpus['pc_hashes'])} PC-loadable, "
+          f"{len(corpus['conflicts'])} PC cross-table conflicts")
+    print_uk_coverage(corpus, val)
+    for e in uk_errors[:40]:
+        print("ERROR", e)
+    if len(uk_errors) > 40:
+        print(f"... {len(uk_errors) - 40} more errors")
+    ok_ui = not (bad_pairs or problems)
+    ok_uk = not uk_errors and st["pending"] == 0
     if args.check:
-        return 1 if (bad_pairs or missing or problems) else 0
+        if not ok_ui:
+            print("CHECK FAILED: mod UI string tables out of sync")
+        if not ok_uk:
+            gap = st["pending"] + len(val["missing"])
+            print(f"CHECK FAILED: uk_strings.tsv has {st['pending']} pending rows, "
+                  f"{len(val['missing'])} missing hashes, {len(uk_errors)} errors")
+        else:
+            print(f"CHECK OK: uk_strings.tsv covers all {len(corpus['pc_hashes'])} PC-loadable hashes "
+                  f"({st['ok']} translated, {st['conflict']} resolved conflicts, {st['empty']} empty)")
+        return 0 if (ok_ui and ok_uk) else 1
     if bad_pairs:
         raise SystemExit("UA_TEXT/UI_I18N is out of sync with tools/lua_ui/patched/*.lua")
     if problems:
         raise SystemExit("localization table checks failed")
+    if uk_errors or st["pending"]:
+        raise SystemExit(f"uk_strings.tsv is not complete: {st['pending']} pending, "
+                         f"{len(uk_errors)} errors (run python tools/loc/build_loc.py --check)")
 
     out = Path(args.out)
+    uk = build_uk_data(rows)
+    chunks = uk["chunks"]
+    nchunks = len(chunks)
     h_lines = [
-        "/* sr4_loc_data.h - GENERATED by tools/loc/build_loc.py; do not edit. */",
+        "/* sr4_loc_data.h - GENERATED by tools/loc/build_loc.py; do not edit.",
+        f" * Full Ukrainian localization for [ui] language=uk: {len(uk['index'])} tag hashes",
+        f" * ({uk['unique_strings']} unique strings, {uk['total_units']} UTF-16 units, {nchunks} blob chunks)",
+        f" * from tools/loc/uk_strings.tsv ({len(rows)} rows). */",
         "#ifndef SR4_LOC_DATA_H",
         "#define SR4_LOC_DATA_H",
         "",
         "#include <wchar.h>",
         "",
-        "typedef struct Sr4LocHashEntry { unsigned int hash; const wchar_t *text; } Sr4LocHashEntry;",
+        "/* Sorted (strictly ascending) hash -> UTF-16 unit offset into the logical",
+        " * NUL-terminated blob formed by concatenating g_sr4_loc_blob_chunks[].",
+        " * Strings never straddle chunks; resolve an offset with sr4_loc_blob_ptr(). */",
+        "typedef struct Sr4LocHashEntry { unsigned int hash; unsigned int offset; } Sr4LocHashEntry;",
+        "/* Raw mod-UI strings (UA_TEXT; sr4_loc_lookup_uk_text), not the engine tags. */",
         "typedef struct Sr4LocTextEntry { const char *en; const char *uk; } Sr4LocTextEntry;",
         "",
         "extern const Sr4LocHashEntry g_sr4_loc_hash[];",
         "extern const int g_sr4_loc_hash_count;",
+        f"#define SR4_LOC_BLOB_CHUNK_COUNT {nchunks}",
+        "extern const wchar_t *const g_sr4_loc_blob_chunks[SR4_LOC_BLOB_CHUNK_COUNT];",
+        "extern const unsigned int g_sr4_loc_blob_chunk_base[SR4_LOC_BLOB_CHUNK_COUNT];",
+        "extern const unsigned int g_sr4_loc_blob_units;",
+        "/* NUL-terminated string at UTF-16 unit 'offset' of the logical blob",
+        " * (offset must be a string start; invalid offsets return L\"\"). */",
+        "const wchar_t *sr4_loc_blob_ptr(unsigned int offset);",
         "extern const Sr4LocTextEntry g_sr4_loc_text[];",
         "extern const int g_sr4_loc_text_count;",
         "",
@@ -1270,16 +1182,51 @@ def main() -> int:
         "",
     ]
     c_lines = [
-        "/* sr4_loc_data.c - GENERATED by tools/loc/build_loc.py; do not edit. */",
+        "/* sr4_loc_data.c - GENERATED by tools/loc/build_loc.py; do not edit.",
+        f" * Source: tools/loc/uk_strings.tsv ({len(rows)} rows: "
+        f"{st['ok']} ok, {st['conflict']} conflict, {st['empty']} empty).",
+        f" * Index: {len(uk['index'])} entries; blob: {uk['unique_strings']} unique NUL-terminated strings,",
+        f" * {uk['total_units']} UTF-16 units in {nchunks} chunks. */",
         "#include \"sr4_loc_data.h\"",
         "",
         "const Sr4LocHashEntry g_sr4_loc_hash[] = {",
     ]
-    for h, ua in entries:
-        c_lines.append("    { 0x%08Xu, %s }," % (h, c_wide(ua)))
+    for h, off in uk["index"]:
+        c_lines.append("    { 0x%08Xu, %uu }," % (h, off))
     c_lines += [
         "};",
         "const int g_sr4_loc_hash_count = (int)(sizeof(g_sr4_loc_hash) / sizeof(g_sr4_loc_hash[0]));",
+        "",
+    ]
+    for i, ch in enumerate(chunks):
+        body = "\\000".join(c_wide_body(s) for s in ch["strings"]) + "\\000"
+        c_lines.append('static const wchar_t g_sr4_loc_blob_%03d[] = L"%s";' % (i, body))
+    c_lines.append("")
+    c_lines += [
+        "const wchar_t *const g_sr4_loc_blob_chunks[SR4_LOC_BLOB_CHUNK_COUNT] = {",
+    ]
+    for i in range(nchunks):
+        c_lines.append("    g_sr4_loc_blob_%03d," % i)
+    c_lines += [
+        "};",
+        f"const unsigned int g_sr4_loc_blob_units = {uk['total_units']}u;",
+        "const unsigned int g_sr4_loc_blob_chunk_base[SR4_LOC_BLOB_CHUNK_COUNT] = {",
+    ]
+    for ch in chunks:
+        c_lines.append("    %uu," % ch["base"])
+    c_lines += [
+        "};",
+        "",
+        "const wchar_t *sr4_loc_blob_ptr(unsigned int offset) {",
+        "    int lo = 0, hi = SR4_LOC_BLOB_CHUNK_COUNT - 1;",
+        "    if (offset >= g_sr4_loc_blob_units || SR4_LOC_BLOB_CHUNK_COUNT <= 0) return L\"\";",
+        "    while (lo < hi) {",
+        "        int mid = (lo + hi + 1) >> 1;",
+        "        if (g_sr4_loc_blob_chunk_base[mid] <= offset) lo = mid;",
+        "        else hi = mid - 1;",
+        "    }",
+        "    return g_sr4_loc_blob_chunks[lo] + (offset - g_sr4_loc_blob_chunk_base[lo]);",
+        "}",
         "",
         "const Sr4LocTextEntry g_sr4_loc_text[] = {",
     ]
@@ -1292,7 +1239,8 @@ def main() -> int:
     ]
     (out / "sr4_loc_data.h").write_text("\n".join(h_lines), encoding="utf-8", newline="\n")
     (out / "sr4_loc_data.c").write_text("\n".join(c_lines), encoding="utf-8", newline="\n")
-    print("wrote", out / "sr4_loc_data.c")
+    print(f"wrote {out / 'sr4_loc_data.c'} ({len(uk['index'])} index entries, "
+          f"{uk['unique_strings']} unique strings, {uk['total_units']} units, {nchunks} chunks)")
 
     # All-language table for the mod's own UI strings (sorted by en byte order).
     ui_entries = sorted(UI_I18N.items(), key=lambda kv: kv[0].encode("utf-8"))

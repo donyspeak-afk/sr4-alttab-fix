@@ -7,10 +7,12 @@
  *    sr4_loc_get_hook(hash), __fastcall(ecx = hash):
  *      a. [ui] subtitles_en=1 and hash in the baked English subtitle table
  *         (src/sr4_sub_data.c) -> English string,
- *      b. [ui] language=uk and hash in the built-in Ukrainian table ->
- *         Ukrainian string,
+ *      b. [ui] language=uk and hash in the built-in full Ukrainian table
+ *         (src/sr4_loc_data.c; includes 17,573 captions) -> Ukrainian string,
  *      c. otherwise the original loc_get (engine tables for the loaded
  *         official language, or US).
+ *    With subtitles_en=0, Ukrainian mode therefore serves Ukrainian captions
+ *    (the English table is only consulted while subtitles_en=1).
  *
  * 2. Engine language pre-seed: sr_hv.exe statically imports DINPUT8.dll, so
  *    DllMain runs before the exe entry point and before init_language
@@ -24,9 +26,11 @@
  * 3. Engine subtitles flag setter (RVA 0x3D1E60, 8 bytes:
  *    88 0D disp32 C3 = mov [base+0x17D3744], cl; ret). Startup language init
  *    sets the flag to (language index != 0) and the native Gameplay toggle
- *    calls the same setter. Our detour forces the flag to 1 while
- *    [ui] subtitles_en=1 and remembers the engine's own last value to restore
- *    it when the user switches our toggle off live.
+ *    calls the same setter. Our post-load policy keeps that origin and also
+ *    defaults captions ON for the built-in Ukrainian mode (language=uk); while
+ *    [ui] subtitles_en=1 the detour forces the flag to 1, and the hook
+ *    remembers the engine's own last value to restore it when the user
+ *    switches our override off live (or changes language).
  *
  * 4. Live engine language switch (r131): after boot, sr4_loc_switch_engine_language
  *    replicates the engine's own language load sequence in memory:
@@ -68,6 +72,7 @@
 #include "sr4_sub_data.h"
 #include "sr4_config.h"
 #include "sr4_log.h"
+#include "sr4_unicode.h"
 
 #define SR4_LOC_RVA_GET        0x4B5570u
 #define SR4_LOC_RVA_LANG_INDEX 0x1826368u  /* int g_lang_index */
@@ -228,6 +233,11 @@ static volatile LONG g_boot_auto = 0;          /* 1 = boot config [ui] language=
 static volatile LONG g_boot_auto_index = -1;   /* cached boot-detected engine index */
 static volatile LONG g_ever_switched = 0;      /* first live switch already captured */
 
+/* Bumped after every successful post-load pass (text_refresh_all ran): Lua
+ * screens poll it through sr4fix_loc_epoch() to schedule one deferred relayout
+ * on the next safe scheduler tick after a live language switch. */
+static volatile LONG g_ui_epoch = 0;
+
 int sr4_loc_hook_active(void) {
     return g_loc_active;
 }
@@ -241,7 +251,7 @@ const wchar_t *sr4_loc_lookup_uk(unsigned int hash) {
     while (lo <= hi) {
         int mid = lo + ((hi - lo) >> 1);
         unsigned int h = g_sr4_loc_hash[mid].hash;
-        if (h == hash) return g_sr4_loc_hash[mid].text;
+        if (h == hash) return sr4_loc_blob_ptr(g_sr4_loc_hash[mid].offset);
         if (h < hash) lo = mid + 1;
         else hi = mid - 1;
     }
@@ -695,6 +705,7 @@ static int loc_font_setup(void) {
         sr4_log(SR4_LOG_INFO, "loc: font setup 0x%x raised an exception", SR4_LOC_RVA_FONT_SETUP);
         return 0;
     }
+    sr4_unicode_reset_metrics();
     return 1;
 }
 
@@ -770,6 +781,15 @@ static int loc_current_engine_code(int current_index, char out[3]) {
     return 1;
 }
 
+/* Default subtitles flag origin for a given engine language index: the engine
+ * auto-enables captions for its own localized languages (index != 0), and the
+ * built-in Ukrainian localization ([ui] language=uk, engine index 0) wants
+ * them ON too. A later native Subtitles toggle still overrides the origin
+ * through sr4_sub_set_hook while [ui] subtitles_en=0. */
+static int loc_subtitle_origin_on(int engine_index) {
+    return engine_index != 0 || g_sr4_cfg.ui_language == SR4_LANG_UK;
+}
+
 /* Updates the hook's remembered engine subtitle origin and reapplies the
  * current [ui] subtitles_en policy through the hook-aware path (never calls
  * 0x3D1E60 directly, so subtitles_en=1 stays forced and a later toggle-off
@@ -802,13 +822,19 @@ static int loc_post_load(unsigned char *base, int engine_index) {
         sr4_log(SR4_LOG_INFO, "loc: CONTROL_* refresh via 0x%x raised an exception", SR4_LOC_RVA_LOC_GET_DEFAULT);
         return 0;
     }
-    loc_set_subtitle_engine_origin(engine_index != 0);
+    /* Subtitles default ON for the built-in Ukrainian localization (the
+     * engine only auto-enables them for its own localized languages, index
+     * != 0); the native Gameplay Subtitles toggle still turns them off while
+     * [ui] subtitles_en=0. */
+    loc_set_subtitle_engine_origin(loc_subtitle_origin_on(engine_index));
     __try {
         g_fn_text_refresh_all();
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         sr4_log(SR4_LOG_INFO, "loc: text_refresh_all 0x%x raised an exception", SR4_LOC_RVA_TEXT_REFRESH_ALL);
         ok = 0;
     }
+    if (ok) sr4_unicode_reset_metrics();
+    if (ok) InterlockedIncrement(&g_ui_epoch);
     return ok;
 }
 
@@ -1070,7 +1096,15 @@ int sr4_loc_engine_lang_index(void) {
 void sr4_loc_test_set_engine_lang_index(int idx) {
     g_test_lang_index = idx;
 }
+
+void sr4_loc_test_set_ui_epoch(int epoch) {
+    InterlockedExchange(&g_ui_epoch, (LONG)epoch);
+}
 #endif
+
+int sr4_loc_ui_epoch(void) {
+    return (int)InterlockedCompareExchange(&g_ui_epoch, 0, 0);
+}
 
 static const wchar_t *__fastcall sr4_loc_get_hook(unsigned int hash) {
     /* Capture the boot auto-detected engine index on the first lookup after
@@ -1108,19 +1142,59 @@ static void __fastcall sr4_sub_set_hook(unsigned char cl) {
 int sr4_loc_apply_subtitles(void) {
     int orig;
     if (!g_sub_active || !g_sub_tramp) return 0;
-    orig = (int)InterlockedCompareExchange(&g_sub_orig, 0, 0);
+    if (!InterlockedCompareExchange(&g_sub_have_orig, 0, 0)) {
+        /* No engine setter call observed yet: start from the native flag byte
+         * (or the built-in Ukrainian default ON) and remember it as origin. */
+        orig = (g_sub_base && g_sub_base[SR4_LOC_RVA_SUB_FLAG]) ? 1 : 0;
+        if (loc_subtitle_origin_on(0)) orig = 1;
+        InterlockedExchange(&g_sub_orig, (LONG)orig);
+        InterlockedExchange(&g_sub_have_orig, 1);
+    } else {
+        orig = (int)InterlockedCompareExchange(&g_sub_orig, 0, 0);
+    }
     if (g_sr4_cfg.subtitles_en) {
-        if (!InterlockedCompareExchange(&g_sub_have_orig, 0, 0) && g_sub_base) {
-            orig = (int)g_sub_base[SR4_LOC_RVA_SUB_FLAG];
-            InterlockedExchange(&g_sub_orig, (LONG)orig);
-            InterlockedExchange(&g_sub_have_orig, 1);
-        }
         g_sub_tramp(1);
-    } else if (InterlockedCompareExchange(&g_sub_have_orig, 0, 0)) {
+    } else {
         g_sub_tramp((unsigned char)(orig ? 1 : 0));
     }
     return 1;
 }
+
+#ifdef SR4_SELFTEST
+static unsigned char g_test_sub_flag = 0;
+static int g_test_sub_calls = 0;
+
+static void __fastcall loc_test_sub_tramp(unsigned char cl) {
+    g_test_sub_flag = cl ? 1 : 0;
+    g_test_sub_calls++;
+}
+
+void sr4_loc_test_sub_begin(void) {
+    g_sub_active = 1;
+    g_sub_base = NULL;
+    g_sub_tramp = loc_test_sub_tramp;
+    g_test_sub_flag = 0;
+    g_test_sub_calls = 0;
+    InterlockedExchange(&g_sub_orig, 0);
+    InterlockedExchange(&g_sub_have_orig, 0);
+}
+
+void sr4_loc_test_sub_end(void) {
+    g_sub_active = 0;
+    g_sub_base = NULL;
+    g_sub_tramp = NULL;
+    InterlockedExchange(&g_sub_orig, 0);
+    InterlockedExchange(&g_sub_have_orig, 0);
+}
+
+int sr4_loc_test_sub_flag(void) { return (int)g_test_sub_flag; }
+int sr4_loc_test_sub_calls(void) { return g_test_sub_calls; }
+void sr4_loc_test_sub_engine_set(unsigned char cl) { sr4_sub_set_hook(cl); }
+int sr4_loc_test_sub_origin_on(int engine_index) { return loc_subtitle_origin_on(engine_index); }
+void sr4_loc_test_sub_set_origin(int engine_index) {
+    loc_set_subtitle_engine_origin(loc_subtitle_origin_on(engine_index));
+}
+#endif
 
 /* Allocates one RWX page within rel32 range of `target`. */
 static unsigned char *loc_alloc_near(const void *target, size_t size) {
