@@ -39,7 +39,7 @@
 #include "sr4_ui.h"
 #include "sr4_loc.h"
 
-#define SR4FIX_VERSION "1.2.0"
+#define SR4FIX_VERSION "1.3.0"
 
 /* Supported game build lock. The loader is allowed to patch memory / run the
    hotplug thread only when the main EXE matches this exact build. On any other

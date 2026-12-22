@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that a sr_hv.exe matches the build supported by SR4 Alt+Tab + Online Fix 1.2.0.
+"""Verify that a sr_hv.exe matches the build supported by SR4 Alt+Tab + Online Fix 1.3.0.
 
 Checks:
   - file SHA-256 and size (the loader's build lock)
@@ -11,6 +11,9 @@ Checks:
     order as the loader (9 display patches applied first, then each extra group
     verified on the patched image and written verify-all-then-write)
   - no patch byte range overlaps another patch or the 92 EOS IAT slots
+  - runtime hook targets and r131 live-language-switch signatures/data
+    invariants (src/sr4_loc.c: load/unregister/controls/refresh/detection
+    RVAs, language whitelist/code table, table names/count, section placement)
 
 Usage:
   python tools/verify_build.py [path\\to\\sr_hv.exe]
@@ -25,7 +28,7 @@ import re
 import struct
 import sys
 
-LOADER_VERSION = "1.2.0"
+LOADER_VERSION = "1.3.0"
 EXPECTED_SHA256 = "3528a583c78fc6586ef121c15d7a0136b80c1a8c18f7003b68abaa0f1e3df20b"
 EXPECTED_SIZE = 28780032
 EXPECTED_TIMESTAMP = 0x642AD908          # 2023-04-03T13:47:52Z
@@ -291,6 +294,19 @@ def main():
         ("loc_get prologue", 0x4B5570, "40 57 48 83 ec 20"),
         ("subtitles flag setter", 0x3D1E60, "88 0d de 18 40 01 c3"),
         ("glyph->unicode helper", 0x4B69E0, "66 83 f9 7f 72 2a"),
+        # r131 live engine language switch (src/sr4_loc.c, report r131 Q6.3)
+        ("init_language", 0x4B68A0, "48 89 5c 24 10 56 48 83 ec 20 8b 1d b8 fa 36 01"),
+        ("load_language_code", 0x4B6590, "4c 8b dc 53 48 81 ec 50 02 00 00 48 8b 05 06 8d"),
+        ("load_table_by_name", 0x4B5E20, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 81 ec 50 01 00 00 48 8b 05 6c 94 52 01"),
+        ("unregister_name", 0x4B6B20, "48 85 c9 0f 84 b2 00 00 00 57 48 83 ec 20 48 8b 05 43 f8 36"),
+        ("loc_get_or_default", 0x4B5770, "48 89 5c 24 18 57 48 81 ec 30 02 00 00 48 8b 05 24 9b 52 01"),
+        ("engine_lang_index", 0x4B5960, "8b 05 02 0a 37 01 c3 cc cc cc cc cc cc cc cc cc"),
+        ("engine_lang_code", 0x4B5970, "48 63 05 f1 09 37 01 85 c0 79 08 48 8d 05 8e 8e"),
+        ("text_refresh_all", 0xCDFCC0, "40 53 48 83 ec 20 48 8b 1d bb 63 c9 00 48 85 db"),
+        # font setup run by boot right after init_language (r131 live switch fix)
+        ("font_setup_post_load", 0x233A00, "40 53 56 57 48 83 ec 50 0f 29 74 24 40 e8 4e 1f"),
+        ("platform_detect", 0x999880, "b8 02 00 00 00 c3 cc cc cc cc cc cc cc cc cc cc 48 83 ec 48"),
+        ("steam_lang_index", 0x9976C0, "48 83 ec 28 48 8d 0d d5 9e f7 00 ff 15 37 9f a6"),
     ]
     for name, rva, hexpat in hook_checks:
         want = hx(hexpat)
@@ -307,6 +323,103 @@ def main():
     else:
         print("FAIL: engine language index global (RVA 0x1826368) initial value %s (expected ffffffff)" %
               (lang.hex() if lang else "None"))
+        ok = False
+
+    # r131 live engine language switch data invariants (mirrors the runtime
+    # validation in src/sr4_loc.c and report r131_live_language_switch.md Q6.3).
+    def cstr_at(rva, maxn=96):
+        b = raw_at_rva(rva, maxn)
+        if not b:
+            return None
+        return b.split(b"\0", 1)[0]
+
+    def section_of(rva):
+        for name, vaddr, vsize, rptr, rsize in pe.secs:
+            if vaddr <= rva < vaddr + max(vsize, rsize):
+                return name
+        return None
+
+    def qwords_at(rva, n):
+        b = raw_at_rva(rva, n * 8)
+        if not b or len(b) != n * 8:
+            return None
+        return list(struct.unpack("<%dQ" % n, b))
+
+    string_checks = [
+        ("language whitelist", 0x1462CD8, b"US DE ES FR JP IT RU PL"),
+        ("table filename format", 0x1462D30, b"%s_%s.%s_strings"),
+        ("table extension", 0x1462D2C, b"le"),
+        ("platform table format", 0x1462D50, b"platform_%s"),
+        ("platform table value", 0x1462CD0, b"PC"),
+        ("charlist filename format", 0x1462CF0, b"charlist_%s.dat"),
+    ]
+    for label, rva, want in string_checks:
+        got = cstr_at(rva, len(want) + 4)
+        if got == want:
+            print("PASS: r131 %s (RVA 0x%X) = %r" % (label, rva, want.decode("ascii")))
+        else:
+            print("FAIL: r131 %s (RVA 0x%X) expected %r, found %r" % (label, rva, want, got))
+            ok = False
+
+    expected_codes = ["US", "ES", "IT", "JP", "DE", "FR", "NL", "SE", "DK", "CZ", "PL", "SK", "RU", "CH"]
+    ct = qwords_at(0x14614C0, 14)
+    got_codes = []
+    if ct:
+        for q in ct:
+            r = q - pe.image_base
+            got_codes.append(cstr_at(r, 8).decode("ascii", "replace") if 0 <= r < pe.size_of_image else "?")
+    if got_codes == expected_codes:
+        print("PASS: r131 engine language code table (RVA 0x14614C0): 14 codes %s" % " ".join(expected_codes))
+    else:
+        print("FAIL: r131 engine language code table (RVA 0x14614C0): expected %s, found %s" %
+              (" ".join(expected_codes), " ".join(got_codes)))
+        ok = False
+
+    expected_names = ["static", "hud", "activity", "diversion", "mission", "menu",
+                      "multiplayer", "customize", "subtitle", "new_sr35", "optional_quests"]
+    cnt_raw = raw_at_rva(0x18245E8, 4)
+    cnt = struct.unpack("<I", cnt_raw)[0] if cnt_raw and len(cnt_raw) == 4 else -1
+    tn = qwords_at(0x1824590, 11)
+    got_names = []
+    if tn:
+        for q in tn:
+            r = q - pe.image_base
+            got_names.append(cstr_at(r, 32).decode("ascii", "replace") if 0 <= r < pe.size_of_image else "?")
+    if cnt == 11 and got_names == expected_names:
+        print("PASS: r131 table names (0x1824590) = 11 entries [%s]; count (0x18245E8) = 11" %
+              ", ".join(expected_names))
+    else:
+        print("FAIL: r131 table names/count: count=%r names=%r" % (cnt, got_names))
+        ok = False
+
+    data_sections = [
+        (".data", [0x1826368, 0x5F9FFFA, 0x71BD92B, 0x1824580, 0x1824570, 0x1824578,
+                   0x1824590, 0x18245E8, 0x17D3744, 0x1826370, 0x1826378,
+                   0x19115A0, 0x1974A38, 0x1974A0C, 0x1976088, 0x71BE2C0]),
+        (".rdata", [0x1462CD8, 0x14614C0, 0x1462D30, 0x1462D2C, 0x1462D50, 0x1462CD0, 0x1462CF0]),
+    ]
+    for want_sec, rvas in data_sections:
+        bad = [r for r in rvas if section_of(r) != want_sec]
+        if not bad:
+            print("PASS: r131 %d data RVAs are in expected section %s" % (len(rvas), want_sec))
+        else:
+            print("FAIL: r131 data RVAs not in %s: %s" %
+                  (want_sec, ", ".join("0x%X" % r for r in bad)))
+            ok = False
+
+    sg = qwords_at(0x19115A0, 1)
+    if sg and pe.image_base <= sg[0] < pe.image_base + pe.size_of_image:
+        print("PASS: r131 steam language global (RVA 0x19115A0) points into the image (0x%X)" % sg[0])
+    else:
+        print("FAIL: r131 steam language global (RVA 0x19115A0) = %s" % (hex(sg[0]) if sg else "None"))
+        ok = False
+    sent = raw_at_rva(0x1974A0C, 4)
+    sent_ptr = qwords_at(0x1974A38, 1)
+    if sent == b"\xff\xff\xff\xff" and sent_ptr and sent_ptr[0] == pe.image_base + 0x1974A0C:
+        print("PASS: r131 active-text sentinel [0x1974A38] -> 0x%X (value -1)" % sent_ptr[0])
+    else:
+        print("FAIL: r131 active-text sentinel mismatch (ptr=%s value=%s)" %
+              (hex(sent_ptr[0]) if sent_ptr else "None", sent.hex() if sent else "None"))
         ok = False
 
     print("")

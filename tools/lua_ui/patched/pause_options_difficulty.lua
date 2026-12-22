@@ -250,11 +250,29 @@ function options_difficulty_nav_down(event, acceleration)
 end
 
 function options_difficulty_nav_left(event, acceleration)
+	if Sr4_state.options_fix_mode == true then
+		local row = Data[List:get_selection()]
+		if row ~= nil and row.sr4_key == "language" then
+			return
+		end
+		List:move_slider(-1)
+		Sr4_fix_apply_option()
+		return
+	end
 	List:move_slider(-1)
 	options_controls_update_option_value()
 end
 
 function options_difficulty_nav_right(event, acceleration)
+	if Sr4_state.options_fix_mode == true then
+		local row = Data[List:get_selection()]
+		if row ~= nil and row.sr4_key == "language" then
+			return
+		end
+		List:move_slider(1)
+		Sr4_fix_apply_option()
+		return
+	end
 	List:move_slider(1)
 	options_controls_update_option_value()
 end
@@ -303,6 +321,16 @@ function options_difficulty_button_b(event, acceleration)
 end
 
 function options_difficulty_button_a(event, acceleration)
+	if Sr4_state.options_fix_mode == true then
+		local row = Data[List:get_selection()]
+		if row ~= nil and row.sr4_key == "language" then
+			Sr4_fix_open_lang_dialog()
+			return
+		end
+		List:move_slider(1)
+		Sr4_fix_apply_option()
+		return
+	end
 	options_difficulty_nav_right(event, acceleration)
 end
 
@@ -329,7 +357,7 @@ function options_difficulty_revert(result, action)
 end
 
 function options_difficulty_button_start(event, acceleration)
-	menu_common_set_screen_data(List, Header_obj, Input_tracker, Screen_back_out_anim, Screen_out_anim)	
+	menu_common_set_screen_data(List, Header_obj, Input_tracker, Screen_back_out_anim, Screen_out_anim)
 	Input_tracker:subscribe(false)
 	menu_common_transition_pop(4) -- options_difficulty, options, pause_menu_top, menu_common
 	bg_saints_slide_out()
@@ -337,6 +365,32 @@ end
 
 -- Mouse inputs
 function pause_options_difficulty_mouse_click(event, target_handle, mouse_x, mouse_y)
+	if Sr4_state.options_fix_mode == true then
+		local hint_index = Menu_hint_bar:get_hint_index(target_handle)
+		if hint_index == 1 then
+			options_difficulty_button_b()
+			return
+		end
+		if hint_index == 2 then
+			options_difficulty_button_x()
+			return
+		end
+		local new_index = List:get_button_index(target_handle)
+		if new_index ~= 0 then
+			List:set_selection(new_index)
+			local row = Data[List:get_selection()]
+			if row ~= nil and row.sr4_key == "language" then
+				Sr4_fix_open_lang_dialog()
+			else
+				options_difficulty_nav_right()
+			end
+			return
+		end
+		if List:is_left_arrow(target_handle) then
+			options_difficulty_nav_left()
+		end
+		return
+	end
 	local hint_index = Menu_hint_bar:get_hint_index(target_handle)
 	if hint_index == 1 then
 		options_difficulty_button_b()
@@ -429,6 +483,11 @@ local function Sr4_fix_make_toggle(id, key, label, options, values, current, tip
 	}
 end
 
+local function Sr4_fix_language_tip()
+	return Sr4_trl("Language: switches the game's native menus and text immediately.",
+		"Мова: одразу перемикає рідні меню та тексти гри.")
+end
+
 local function Sr4_fix_build_data()
 	local idx_lang = 1
 	local lang_codes, lang_names = Sr4_fix_lang_entries()
@@ -446,18 +505,17 @@ local function Sr4_fix_build_data()
 	Data = {}
 	Data[#Data + 1] = Sr4_fix_make_toggle(SR4_FIX_ID_LANGUAGE, "language",
 		Sr4_trl("LANGUAGE", "МОВА"), lang_names, lang_codes, idx_lang,
-		Sr4_trl("Language: official ones load next launch; Ukrainian is live.",
-			"Мова: офіційні — наступний запуск; українська — одразу."))
+		Sr4_fix_language_tip())
 	Data[#Data + 1] = Sr4_fix_make_toggle(SR4_FIX_ID_SUBTITLES, "subtitles_en",
 		Sr4_trl("DEFAULT SUBTITLES", "СУБТИТРИ ЗА ЗАМОВЧУВАННЯМ"),
 		onoff, { "0", "1" }, Sr4_fix_cfg_is_on("subtitles_en") and 2 or 1,
-		Sr4_trl("Default subtitles: English in cutscenes, any language.",
-			"Англійські субтитри в роликах за будь-якої мови."))
+		Sr4_trl("Subtitles: force English in cutscenes. Applies immediately.",
+			"Субтитри: завжди англійською в роликах. Діє одразу."))
 	Data[#Data + 1] = Sr4_fix_make_toggle(SR4_FIX_ID_SKIPBOOT, "skip_boot",
 		Sr4_trl("SKIP STARTUP LOADING", "ПРОПУСТИТИ СТАРТОВЕ ЗАВАНТАЖЕННЯ"),
 		onoff, { "0", "1" }, Sr4_fix_cfg_is_on("skip_boot") and 2 or 1,
-		Sr4_trl("Skip startup loading: no logos; menu sooner. Next launch.",
-			"Пропуск логотипів; меню швидше. Наступний запуск."))
+		Sr4_trl("Skip startup loading: no logos; menu sooner after a restart.",
+			"Пропуск стартового завантаження: без логотипів; меню швидше після перезапуску."))
 end
 
 local function Sr4_fix_set_tooltip_index(idx)
@@ -476,6 +534,71 @@ local function Sr4_fix_rebind_mouse()
 	end
 end
 
+local Sr4_fix_lang_dialog_codes = {}
+
+function Sr4_fix_open_lang_dialog()
+	if Sr4_state.fix_lang_dialog_open == true then
+		return
+	end
+	if dialog_box_open_many == nil then
+		return
+	end
+	local codes, names = Sr4_fix_lang_entries()
+	local cur_code = "auto"
+	if sr4fix_cfg_get ~= nil then
+		local v = sr4fix_cfg_get("language")
+		if v ~= nil then cur_code = tostring(v) end
+	end
+	local cur_idx = 1
+	for i = 1, #codes do
+		if codes[i] == cur_code then
+			cur_idx = i
+		end
+	end
+	local default_idx = cur_idx - 1
+	if default_idx < 0 then
+		default_idx = 0
+	end
+	Sr4_fix_lang_dialog_codes = codes
+	Sr4_state.fix_lang_dialog_open = true
+	local handle = dialog_box_open_many(
+		Sr4_trl("LANGUAGE", "МОВА"),
+		Sr4_trl("Choose the interface language.", "Виберіть мову інтерфейсу."),
+		names,
+		"Sr4_fix_lang_dialog_cb",
+		default_idx,
+		DIALOG_PRIORITY_ACTION)
+	if handle == nil then
+		Sr4_state.fix_lang_dialog_open = false
+	end
+end
+
+function Sr4_fix_lang_dialog_cb(result, action)
+	Sr4_state.fix_lang_dialog_open = false
+	local codes = Sr4_fix_lang_dialog_codes
+	if result == nil or result < 0 or result >= #codes then
+		return
+	end
+	local code = codes[result + 1]
+	local ok = false
+	if sr4fix_cfg_set ~= nil then
+		ok = sr4fix_cfg_set("language", tostring(code)) == true
+	end
+	Sr4_fix_redraw(1)
+	if ok then
+		Sr4_refresh_newsticker()
+	else
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.",
+			"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."))
+	end
+	if ok and sr4fix_lang_live_ok ~= nil and sr4fix_lang_live_ok() ~= true then
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Language: if native menus do not change, restart the game.",
+			"Мова: якщо рідні меню не змінилися, перезапустіть гру."))
+	end
+end
+
 function Sr4_fix_redraw(keep_sel)
 	Sr4_fix_build_data()
 	if keep_sel == nil or Data[keep_sel] == nil then
@@ -484,12 +607,13 @@ function Sr4_fix_redraw(keep_sel)
 	if Header_obj ~= nil then
 		Header_obj:set_text(Sr4_trl("SR4 FIX", "SR4 FIX"), Screen_width)
 	end
-	List:draw_items(Data, keep_sel, Screen_width)
+	List:draw_items(Data, keep_sel, Screen_width, nil, nil, nil, false)
 	Sr4_fix_set_tooltip_index(keep_sel)
 	Sr4_fix_rebind_mouse()
 end
 
 function Sr4_fix_screen_enter()
+	Sr4_state.fix_lang_dialog_open = false
 	Data = {}
 	Sr4_fix_build_data()
 	pause_options_difficulty_set_tool_tip(Data[1].tool_tip_text)
@@ -532,6 +656,7 @@ function Sr4_fix_screen_enter()
 end
 
 function Sr4_fix_screen_leave()
+	Sr4_state.fix_lang_dialog_open = false
 	List:button_b()
 	Input_tracker:subscribe(false)
 	if Mouse_input_tracker ~= nil then
@@ -548,6 +673,10 @@ function Sr4_fix_apply_option()
 	local idx = List:get_selection()
 	local row = Data[idx]
 	if row == nil or row.sr4_key == nil then
+		return
+	end
+	if row.sr4_key == "language" then
+		Sr4_fix_open_lang_dialog()
 		return
 	end
 	local item = nil
@@ -568,18 +697,20 @@ function Sr4_fix_apply_option()
 	if sr4fix_cfg_set ~= nil then
 		ok = sr4fix_cfg_set(row.sr4_key, tostring(value)) == true
 	end
+	Sr4_fix_redraw(idx)
 	if not ok then
 		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
 			"Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.",
 			"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."))
+		return
 	end
-	Sr4_fix_redraw(idx)
 end
 
 function Sr4_fix_revert(result, action)
 	if result ~= 0 then
 		return
 	end
+	Sr4_state.fix_lang_dialog_open = false
 	local defaults = {
 		{ "language", "auto" },
 		{ "subtitles_en", "0" },
@@ -595,13 +726,14 @@ function Sr4_fix_revert(result, action)
 	else
 		ok = false
 	end
-	if not ok then
+	Sr4_fix_redraw(1)
+	if ok then
+		Sr4_refresh_newsticker()
+	else
 		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
 			"Could not save the SR4 Fix defaults to sr4fix.ini. Check that the game folder is writable.",
 			"Не вдалося зберегти типові налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."))
 	end
-	local keep = List:get_selection()
-	Sr4_fix_redraw(keep)
 end
 -- END SR4 Fix options submenu
 
@@ -618,7 +750,7 @@ end
 -- _CatchNilAssignment when it returns nil (__newindex fires even for nil).
 -- Only create the global once; later loads reuse it via _GetDynamicGlobal.
 if _GetAnyGlobalSilent("Sr4_state") == nil then
-	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false }
+	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false, fix_lang_dialog_open = false }
 end
 
 function Sr4_is_steam_mode()
@@ -651,13 +783,23 @@ function Sr4_make_label(name, suffix)
 	return name
 end
 
--- Picks the English or Ukrainian string for live [ui] language (auto|uk).
+-- Picks the localized string via the all-language sr4fix_trl bridge when the
+-- DLL provides it, falling back to the live [ui] language (uk) / English.
 function Sr4_L(en, uk)
 	if en == nil then
 		en = ""
 	end
 	if uk == nil then
 		uk = en
+	end
+	if _GetAnyGlobalSilent ~= nil then
+		local trl = _GetAnyGlobalSilent("sr4fix_trl")
+		if trl ~= nil then
+			local out = trl(en, uk)
+			if out ~= nil and out ~= "" then
+				return out
+			end
+		end
 	end
 	if sr4fix_cfg_get ~= nil and sr4fix_cfg_get("language") == "uk" then
 		return uk
@@ -670,6 +812,29 @@ end
 -- renders in any locale (Cyrillic, Latin, CJK, symbols, emoji).
 function Sr4_trl(en, uk)
 	return Sr4_make_label(Sr4_L(en, uk))
+end
+
+-- Rebuilds the news ticker (main menu / store character) after a live language
+-- switch. Vdo_newsticker:build() (vdo_newsticker.lua) resolves each line's
+-- text_tag, measures its width with element_get_actual_size() and anchors the
+-- clones once from those widths; self.lines keeps the tag names. Calling
+-- build() again re-resolves the tags in the new language and recomputes the
+-- anchors (without it the old-language widths make the longer translated lines
+-- overlap until the ticker is re-created). Current_ticker is -1 when no ticker
+-- exists (e.g. in-game pause menus).
+function Sr4_refresh_newsticker()
+	if _GetAnyGlobalSilent == nil then
+		return false
+	end
+	local ticker = _GetAnyGlobalSilent("Current_ticker")
+	if ticker == nil or ticker == -1 then
+		return false
+	end
+	if ticker.build == nil then
+		return false
+	end
+	ticker:build()
+	return true
 end
 
 -- Inline friend-list search helpers. The C overlay draws the search field

@@ -399,6 +399,12 @@ local function Sr4_coop_refresh_ui()
 	Sr4_coop_refresh_crumb()
 end
 
+-- Dialog close callback: restore the pause CO-OP info line for the currently
+-- selected row after a warning dialog opened by co-op/config flows closes.
+function Sr4_coop_dialog_closed(result, action)
+	Sr4_coop_refresh_ui()
+end
+
 local function Sr4_coop_bind_mouse()
 	if Mouse_input_tracker ~= nil then
 		Mouse_input_tracker:remove_all()
@@ -439,7 +445,7 @@ local function Sr4_coop_after_data_change(keep_id)
 	if sel < 1 then
 		sel = 1
 	end
-	List:draw_items(Data, sel, Screen_width, 10)
+	List:draw_items(Data, sel, Screen_width, 10, nil, nil, false)
 	Sr4_coop_bind_mouse()
 	Sr4_coop_refresh_ui()
 end
@@ -474,10 +480,18 @@ local function Sr4_cfg_reset_defaults()
 	else
 		ok = false
 	end
+	local cur_id = nil
+	if List ~= nil and List.get_id ~= nil then
+		cur_id = List:get_id()
+	end
+	pause_co_op_build_data()
+	Sr4_coop_after_data_change(cur_id)
 	if not ok then
+		Sr4_coop_info("")
 		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
 			"Could not save the SR4 Fix defaults to sr4fix.ini. Check that the game folder is writable.",
-			"Не вдалося зберегти типові налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."))
+			"Не вдалося зберегти типові налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."),
+			nil, nil, "Sr4_coop_dialog_closed")
 	end
 end
 
@@ -508,44 +522,50 @@ function Sr4_apply_cfg_option(id)
 	if sr4fix_cfg_set ~= nil then
 		ok = sr4fix_cfg_set(key, value) == true
 	end
+	Sr4_cfg_after_change()
 	if not ok then
+		Sr4_coop_info("")
 		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
 			"Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.",
-			"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."))
+			"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."),
+			nil, nil, "Sr4_coop_dialog_closed")
+		return
 	end
-	Sr4_cfg_after_change()
 end
 
 local function Sr4_invite_checks(channel)
 	if game_is_connected_to_network() == false then
 		if game_get_platform() ~= "NX64" then
-			dialog_box_message("MENU_TITLE_WARNING", "NO_NETWORK_CONNECTION")
+			Sr4_coop_info("")
+			dialog_box_message("MENU_TITLE_WARNING", "NO_NETWORK_CONNECTION", nil, nil, "Sr4_coop_dialog_closed")
 		end
 		return false
 	end
 	if channel == "epic" and game_is_connected_to_service() == false then
+		Sr4_coop_info("")
 		if game_get_platform() == "NX64" then
-			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_NX64")
+			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_NX64", nil, nil, "Sr4_coop_dialog_closed")
 		elseif game_is_pc_epicstore() == true then
-			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_EPIC")
+			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_EPIC", nil, nil, "Sr4_coop_dialog_closed")
 		elseif game_get_platform() == "PC" and (game_get_sub_platform() ~= "PCGP") then
-			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN")
+			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN", nil, nil, "Sr4_coop_dialog_closed")
 		elseif (game_get_platform() == "XBOX360") or (game_get_platform() == "XBOX3") or (game_get_sub_platform() == "PCGP") then
-			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_XBOX")
+			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_XBOX", nil, nil, "Sr4_coop_dialog_closed")
 		else
-			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_PS3")
+			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_PS3", nil, nil, "Sr4_coop_dialog_closed")
 		end
 		return false
 	end
 	if game_is_signed_in() == false then
+		Sr4_coop_info("")
 		if game_get_platform() == "NX64" then
-			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN_NX64")
+			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN_NX64", nil, nil, "Sr4_coop_dialog_closed")
 		elseif game_get_platform() == "PC" and (game_get_sub_platform() ~= "PCGP") then
-			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN")
+			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN", nil, nil, "Sr4_coop_dialog_closed")
 		elseif (game_get_platform() == "XBOX360") or (game_get_platform() == "XBOX3") or (game_get_sub_platform() == "PCGP") then
-			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN")
+			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN", nil, nil, "Sr4_coop_dialog_closed")
 		else
-			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN_PS3")
+			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN_PS3", nil, nil, "Sr4_coop_dialog_closed")
 		end
 		return false
 	end
@@ -1022,20 +1042,16 @@ function pause_co_op_menu_button_x(event, acceleration)
 	if not Sr4_is_cfg_id(List:get_id()) then
 		return
 	end
+	Sr4_coop_info("")
 	dialog_box_confirmation("OPTIONS_MENU_DEFAULTS_TITLE", "OPTIONS_MENU_DEFAULTS_DESC", "pause_co_op_menu_revert", true, true, 1)
 end
 
 function pause_co_op_menu_revert(result, action)
 	if result ~= 0 then
+		Sr4_coop_refresh_ui()
 		return
 	end
 	Sr4_cfg_reset_defaults()
-	local cur_id = nil
-	if List ~= nil and List.get_id ~= nil then
-		cur_id = List:get_id()
-	end
-	pause_co_op_build_data()
-	Sr4_coop_after_data_change(cur_id)
 end
 
 -------------------------------------------------------------------------------
@@ -1051,7 +1067,7 @@ end
 -- _CatchNilAssignment when it returns nil (__newindex fires even for nil).
 -- Only create the global once; later loads reuse it via _GetDynamicGlobal.
 if _GetAnyGlobalSilent("Sr4_state") == nil then
-	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false }
+	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false, fix_lang_dialog_open = false }
 end
 
 function Sr4_is_steam_mode()
@@ -1084,13 +1100,23 @@ function Sr4_make_label(name, suffix)
 	return name
 end
 
--- Picks the English or Ukrainian string for live [ui] language (auto|uk).
+-- Picks the localized string via the all-language sr4fix_trl bridge when the
+-- DLL provides it, falling back to the live [ui] language (uk) / English.
 function Sr4_L(en, uk)
 	if en == nil then
 		en = ""
 	end
 	if uk == nil then
 		uk = en
+	end
+	if _GetAnyGlobalSilent ~= nil then
+		local trl = _GetAnyGlobalSilent("sr4fix_trl")
+		if trl ~= nil then
+			local out = trl(en, uk)
+			if out ~= nil and out ~= "" then
+				return out
+			end
+		end
 	end
 	if sr4fix_cfg_get ~= nil and sr4fix_cfg_get("language") == "uk" then
 		return uk
@@ -1103,6 +1129,29 @@ end
 -- renders in any locale (Cyrillic, Latin, CJK, symbols, emoji).
 function Sr4_trl(en, uk)
 	return Sr4_make_label(Sr4_L(en, uk))
+end
+
+-- Rebuilds the news ticker (main menu / store character) after a live language
+-- switch. Vdo_newsticker:build() (vdo_newsticker.lua) resolves each line's
+-- text_tag, measures its width with element_get_actual_size() and anchors the
+-- clones once from those widths; self.lines keeps the tag names. Calling
+-- build() again re-resolves the tags in the new language and recomputes the
+-- anchors (without it the old-language widths make the longer translated lines
+-- overlap until the ticker is re-created). Current_ticker is -1 when no ticker
+-- exists (e.g. in-game pause menus).
+function Sr4_refresh_newsticker()
+	if _GetAnyGlobalSilent == nil then
+		return false
+	end
+	local ticker = _GetAnyGlobalSilent("Current_ticker")
+	if ticker == nil or ticker == -1 then
+		return false
+	end
+	if ticker.build == nil then
+		return false
+	end
+	ticker:build()
+	return true
 end
 
 -- Inline friend-list search helpers. The C overlay draws the search field

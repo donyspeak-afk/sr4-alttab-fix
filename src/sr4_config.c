@@ -586,6 +586,8 @@ int sr4_config_save(void) {
 
 int sr4_config_set(const char *key, const char *value) {
     int changed = 0, save_ok;
+    int lang_live = -1, lang_index = -1;
+    const char *lang_code = "";
     if (!key || !value) return 0;
     if (str_ieq(key, "mode") || str_ieq(key, "online_mode")) {
         int m;
@@ -627,15 +629,45 @@ int sr4_config_set(const char *key, const char *value) {
         else sr4_log(SR4_LOG_INFO, "config: live apply %s=%d NOT applied (not initialized or signature mismatch); saved for next launch", key, b);
     } else if (str_ieq(key, "language")) {
         int l = lang_from_value(value);
+        int target_index = 0;
+        const char *target_code = NULL;
         if (l < 0) return 0;
         changed = (g_sr4_cfg.ui_language != l);
         g_sr4_cfg.ui_language = l; /* loc_get hook checks this live */
-        sr4_log(SR4_LOG_INFO, "config: apply language=%s (saved; uk/auto live, official languages load at next launch)",
-                sr4_config_language_name(l));
+        /* Live engine-table switch (r131): update the hook policy first, then
+         * reload the engine tables through the game's own loader APIs. uk maps
+         * to the US base tables plus the loc_get hook; auto uses the cached
+         * boot detection or the guarded best-effort detection. */
+        if (l == SR4_LANG_AUTO) {
+            target_index = sr4_loc_resolve_auto_index();
+            target_code = sr4_loc_lang_code_for_index(target_index);
+        } else if (l == SR4_LANG_UK) {
+            target_index = 0;
+            target_code = "US";
+        } else {
+            target_index = sr4_lang_engine_index(l);
+            target_code = sr4_loc_lang_code_for_index(target_index);
+        }
+        if (!target_code) {
+            target_index = 0;
+            target_code = "US";
+        }
+        lang_index = target_index;
+        lang_code = target_code;
+        lang_live = sr4_loc_switch_engine_language(target_code, target_index);
     } else {
         return 0;
     }
     save_ok = sr4_config_save();
+    if (lang_live >= 0) {
+        sr4_log(SR4_LOG_INFO, "config: apply language=%s saved=%d live_switch=%d code=%s index=%d",
+                sr4_config_language_name(g_sr4_cfg.ui_language), save_ok, lang_live,
+                lang_code, lang_index);
+        if (!lang_live)
+            sr4_log(SR4_LOG_INFO,
+                    "config: language=%s saved but live engine switch failed or is unavailable; restart required for native menus",
+                    sr4_config_language_name(g_sr4_cfg.ui_language));
+    }
     sr4_log(SR4_LOG_INFO, "config: set %s=%s changed=%d saved=%d", key, value, changed, save_ok);
     return save_ok;
 }

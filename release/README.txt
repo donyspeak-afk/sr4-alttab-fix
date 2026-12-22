@@ -1,4 +1,4 @@
-SR4 Alt+Tab + Monitor Hot-Plug + Online Fix 1.2.0
+SR4 Alt+Tab + Monitor Hot-Plug + Online Fix 1.3.0
 ================================================
 Saints Row IV (Re-Elected, 2022) — Steam/Epic PC, x64 sr_hv.exe
 Project page / updates: https://github.com/donyspeak-afk/sr4-alttab-fix
@@ -10,9 +10,11 @@ A small dinput8.dll proxy that combines in one build-locked loader:
   B) a Steam-native online backend for co-op that restores pre-Re-Elected-style
      Steam lobbies, Steam friends/invites and Steam P2P, while keeping the original
      Epic/EOS online stack intact for Epic players and Steam<->Epic crossplay;
-  C) full-Unicode text rendering, friend search/filters, an Options -> SR4 FIX
-     settings screen (language, English subtitles, skip startup loading) and a
-     built-in Ukrainian localization.
+  C) full-Unicode text rendering with native layout and clipping, friend
+     search/filters, an Options -> SR4 FIX settings screen (language - switching
+     the game's native menus and text live - English subtitles, skip startup
+     loading), a built-in Ukrainian localization and SR4 FIX / co-op screens
+     localized in all official languages.
 sr_hv.exe loads it automatically (the game imports DirectInput8Create from
 dinput8.dll; the proxy forwards the call to the system DLL). It only changes the
 running process memory and creates log files. No game files are modified; the real
@@ -70,7 +72,7 @@ Online fix (1.1.0; invite/overlay refinements 1.1.1; full release 1.2.0):
     build; playing DLC content still requires the DLC to be present in the hosting
     player's install.
 
-Text, settings, language and startup (1.2.0):
+Text, settings, language and startup (1.2.0; live switching, overlay clip fix and full official-language UI in 1.3.0):
 12. Full-Unicode text: any game text containing non-ASCII characters (Cyrillic, CJK,
     hieroglyphs, symbols, accented Latin...) is drawn by a Direct2D/DirectWrite
     overlay with system font fallback instead of the engine's Latin-only bitmap
@@ -84,16 +86,40 @@ Text, settings, language and startup (1.2.0):
     overlay) and F1 = all / F2 = Steam only / F3 = Epic only when both backends are
     available. Native hints (Esc Back; F1/F2/F3 on the common lists) are shown.
     Friends in a joinable game are highlighted in purple, idle online friends grey.
-15. Options -> SR4 FIX (regular pause/title Options, 5th row): LANGUAGE (auto, the 8
-    official languages us/fr/de/it/es/pl/ru/jp, and uk), DEFAULT SUBTITLES (English
-    cutscene subtitles in any language, live), SKIP STARTUP LOADING (skip the logo
-    videos and boot waits, ~9 s to the menu, next launch). F1 restores defaults.
-    Every change is saved to sr4fix.ini immediately.
-16. Official languages load the game's native tables at startup; the built-in
-    Ukrainian localization (language=uk) switches live. The old LANGUAGE row was
-    removed from the co-op options; the six SR4 ... config rows stay there.
+15. Options -> SR4 FIX (regular pause/title Options, 5th row): LANGUAGE (the 8
+    official languages us/fr/de/it/es/pl/ru/jp, uk, and auto), DEFAULT SUBTITLES
+    (English cutscene subtitles in any language, live), SKIP STARTUP LOADING (skip
+    the logo videos and boot waits, ~9 s to the menu, next launch). Pressing Enter
+    on LANGUAGE opens a native-style dialog listing all 10 languages with the
+    current one preselected. F1 restores defaults. Every change is saved to
+    sr4fix.ini immediately.
+16. Live language switching (1.3.0): selecting a language in Options -> SR4 FIX
+    changes the game's native menus, headings, dialogs and text immediately
+    (typically 15-63 ms) - no restart. The engine's own localization tables are
+    reloaded in memory: the 19 base-name table keys are unregistered, the
+    main_sr4_game resource context is opened, load_language_code runs, the boot
+    font setup is repeated, the 7 DLC tables are reloaded, CONTROL_OKAY/YES/NO is
+    refreshed, subtitles stay consistent and active text is marked dirty. If a
+    reload ever fails, the old tables are restored, the value is still saved and a
+    warning asks to restart. The news ticker is rebuilt in the new language.
 17. English subtitles: subtitles_en=1 returns baked English subtitle/caption strings
     and forces the engine subtitle flag on; toggling off restores the game's value.
+18. Overlay clipping (1.3.0): the Unicode overlay replays the engine's active VINT
+    clip rectangle for text and quads, so scrolled lists (e.g. the Ukrainian
+    DISPLAY rows below the visible list) no longer draw over the tooltip or hint
+    bar. Text and quads are replayed in engine draw order, so dialogs cover list
+    rows.
+19. SR4 FIX and co-op screens in every official language (1.3.0): the settings
+    screen, tooltips, co-op config rows and dialog texts are translated into
+    French, German, Italian, Spanish, Polish, Russian and Japanese (51 entries x 7
+    languages) in addition to English and Ukrainian (454 Ukrainian tags + 51 raw
+    UI texts). The language tooltip reads "Language: switches the game's native
+    menus and text immediately."
+20. Native multi-option language dialog: dialog.lua is patched in memory
+    (dialog_box_open_many) so the LANGUAGE row opens the game's dialog box with all
+    10 rows; native 1-4 option dialogs are unchanged.
+21. The old LANGUAGE row was removed from the co-op options; the six SR4 ... config
+    rows stay there.
 
 CONFIGURATION (sr4fix.ini, auto-created)
 ----------------------------------------
@@ -111,9 +137,10 @@ The same settings can be changed in-game:
     (RESTART), SR4 ASYNC LOADING (RESTART), SR4 DIAGNOSTICS (RESTART) [OFF/ON] and
     SR4 VERBOSE LOG (LIVE) [OFF/ON].
 Changing a value saves sr4fix.ini immediately (comments and unknown lines kept; a
-warning dialog appears only if saving fails). verbose, subtitles_en, uk and the
-patch switches apply live; mode, skip_boot and official languages take effect on
-the next launch (the screens say so).
+warning dialog appears only if saving fails). verbose, subtitles_en, language and
+the patch switches apply live (a language change reloads the engine's native
+localization tables in memory and rebuilds the ticker); mode and skip_boot take
+effect on the next launch (the screens say so).
 
   [online]
   mode=auto          ; auto = Steam-native shim on Steam launches, real EOS otherwise
@@ -170,25 +197,26 @@ INSTALLATION
    contains sr_hv.exe). In Steam: Library -> right-click Saints Row IV ->
    Manage -> Browse local files.
    The folder should contain:
-     dinput8.dll        (fix 1.2.0, 2,250,752 bytes, SHA-256
-                         C1CEAEC4D7091F55D1F1C5B7747B9C9BF119DD301863D6373EBD79ECFD02CCD7)
+     dinput8.dll        (fix 1.3.0, 2,388,480 bytes, SHA-256
+                         A29DE7DBC83D1B0C5628BFACB7E2C0513B8B54089608E90F1F56F3342562ED68)
      sr4fix.ini         (auto-created on first launch; see above)
      sr4_display_fix.log / sr4_fix.log  (created/appended when the game starts)
 3. Start the game through Steam (or through Epic on an Epic install). Open
    sr4_display_fix.log and check for:
-     SR4 Alt+Tab display fix loader 1.2.0
+     SR4 Alt+Tab display fix loader 1.3.0
      build check: OK (Saints Row IV Steam app 206420 build 10919019, sr_hv.exe 1.0.7.1 ...)
      ...
      patches applied: 9/9
      hotplug monitor thread: started
    Open sr4_fix.log and check for:
-     ===== SR4 Alt+Tab + Online Fix loader 1.2.0 (pid ...) =====
+     ===== SR4 Alt+Tab + Online Fix loader 1.3.0 (pid ...) =====
      patches[stability]: enabled live 4/4
-     loc: loc_get hook active at rva 0x4b5570 ... 295 Ukrainian tags, 17573 English subtitle entries
+     loc: loc_get hook active at rva 0x4b5570 ... 454 Ukrainian tags, 17573 English subtitle entries
      online: backend=steam-shim (...)     (Steam launch, mode=auto/steam)
        or  online: backend=eos-passthrough (...)   (Epic launch or mode=eos)
-     ui: luaL_loadbuffer detour active at rva 0xd04110 ..., 10 embedded Lua scripts
-     ui: sr4fix_* bridge ready (31 functions, ...)
+     ui: luaL_loadbuffer detour active at rva 0xd04110 ..., 11 embedded Lua scripts
+     ui: sr4fix_* bridge ready (33 functions, ...)
+     unicode: layer hooks active (doc=0xce2070 quad=0x5044f0)
      unicode: text callback hook active at rva 0x63c0f40; full-Unicode overlay enabled
      loader init complete
 
@@ -204,21 +232,27 @@ Nothing else is changed.
 
 VERIFICATION STATUS / NOTES / LIMITATIONS
 -----------------------------------------
-- 1.2.0 is verified offline: clean /W4 build of 21 sources, 23/23 patch sites + hook
-  targets verified by tools/verify_build.py, unit tests (test_core ALL OK, test_shim
-  190/190, test_ui 185/185), Lua 5.1 mock UI suite (44/44 scenarios, 1136 checks),
-  build_loc.py --check (295 UA tags, 46 raw texts, 45 Lua pairs, 0 problems).
-- Local single-account launch checks (Windows 11, installed Steam copy): fresh launch
-  with no sr4fix.ini auto-created the 1019-byte template (mode=auto, language=auto,
-  subtitles_en=0, skip_boot=0); Options -> SR4 FIX showed AUTO (GAME) / OFF / OFF;
-  skip_boot=1 opened the main menu in ~9 s; language=ru/de/pl/jp loaded the native
-  official menus; language=uk rendered the Ukrainian UI through the overlay and width
-  hook; toggling the language live in the screen saved to sr4fix.ini; F1 opened the
-  localized reset confirmation and restored the byte-identical default file;
-  subtitles_en=1 set the subtitles flag live and toggling off restored it; mixed
-  Unicode friend lists (Cyrillic, CJK, accented Latin) render, friend search/filters/
-  hints/colours and invite-list spacing were verified in the 1.1.3 iteration.
-- Live two-account co-op testing (Steam<->Steam, Epic<->Epic, Steam mode=eos <->
+- 1.3.0 is verified offline: clean /W4 build of 23 sources, 23/23 patch sites +
+  hook/data targets verified by tools/verify_build.py (loader 1.3.0), unit tests
+  (test_core ALL OK, test_shim 190/190, test_ui 376/376), Lua 5.1 mock UI suite
+  (55/55 scenarios, 2519 checks), build_loc.py --check (454 UA tags, 51 raw texts,
+  UI_I18N 51 x 7, 47 Lua pairs, 0 problems), check_r130.py PASS.
+- Live on a hardlink clone of the installed Steam copy (2026-12-22, real game
+  folder untouched): Ukrainian DISPLAY overlay clip fix, live language switching
+  uk<->fr, cold FR boot -> live UK -> live FR, us -> ru -> de -> us (native
+  French/Russian/German menus and Display pages, re-anchored ticker, INI restored
+  identical), French live sub-pages, and the full EN/UK UI walk-through suites
+  (options pages, controls/remap, display, audio, extras/credits, language dialog,
+  quick tours). The final 1.3.0 build was re-smoked (SC00 20/20, SC12 3/3,
+  SC10b 7/7).
+- Local single-account checks from 1.2.0 remain valid: fresh launch auto-creates the
+  1019-byte template (mode=auto, language=auto, subtitles_en=0, skip_boot=0);
+  skip_boot=1 opens the main menu in ~9 s; language=ru/de/pl/jp booted native
+  official menus; language=uk rendered the Ukrainian UI; F1 restored the
+  byte-identical default file; subtitles_en=1 forced the subtitles flag live;
+  mixed Unicode friend lists, search/filters/hints/colours and invite-list spacing
+  were verified in the 1.1.3 iteration.
+- Signed-in real-folder checks (6-row main menu, Co-op Options) and live two-account co-op testing (Steam<->Steam, Epic<->Epic, Steam mode=eos <->
   Epic crossplay, overlays Shift+Tab / Shift+F3, invites/joins, Cyrillic names,
   mission loading and disconnect behaviour, real cutscene English subtitles) is still
   required with two accounts. If something misbehaves, set verbose=1 (in sr4fix.ini
@@ -227,8 +261,11 @@ VERIFICATION STATUS / NOTES / LIMITATIONS
   can be changed in-game via the SR4 MODE row or in sr4fix.ini. The Network menu
   shows separate Steam and Epic entries; crossplay requires the Steam player to
   select mode=eos.
-- Official language entries load at the next launch; Ukrainian switches live. The
-  custom SR4 Fix screens are in English or Ukrainian.
+- A language change applies live to the game's native menus and text (all
+  official languages and Ukrainian). Not yet covered live: switching during active
+  gameplay/loading, the remaining languages it/es/pl/jp switches, the rollback path
+  after a real load failure and subtitle-flag edge cases. The custom SR4 FIX / co-op
+  screens are localized in all official languages and Ukrainian.
 - DLC is untouched; DLC missions require the DLC content on the hosting player's
   install.
 - In Fullscreen mode the resolution in display.ini must match the monitor resolution

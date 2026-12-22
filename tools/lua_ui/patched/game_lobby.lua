@@ -246,7 +246,7 @@ function game_lobby_joined(join_complete)
 	
 	Game_lobby_joined = join_complete
 	
-	local values = { [0] = game_lobby_get_remote_player_name(), }
+	local values = { [0] = Sr4_make_label(game_lobby_get_remote_player_name()), }
 	local tag = nil
 	
 	if In_invite == true then
@@ -314,7 +314,7 @@ function game_lobby_disconnect()
 	game_lobby_set_screen_layout()
 	
 	-- Update the spinner to show "Left" text
-	local values = { [0] = game_lobby_get_remote_player_name(), }
+	local values = { [0] = Sr4_make_label(game_lobby_get_remote_player_name()), }
 	local tag = vint_insert_values_in_string("COOP_LOBBY_LEFT", values)
 	game_lobby_show_spinner(false, tag)
 	
@@ -475,7 +475,7 @@ function game_lobby_set_waiting_prompt()
 		if game_get_is_host() == true then
 			game_lobby_show_spinner(true, "COOP_LOBBY_WAITING")
 		else
-			local values = { [0] = game_lobby_get_remote_player_name() }
+			local values = { [0] = Sr4_make_label(game_lobby_get_remote_player_name()) }
 			local tag = vint_insert_values_in_string("COOP_LOBBY_WAITING_FOR_HOST", values)
 			game_lobby_show_spinner(false, tag)
 		end
@@ -919,7 +919,7 @@ function game_lobby_invite_friend()
 	if row == nil then
 		return
 	end
-	local insert_values = { [0] = row.invite_tag or row.label }
+	local insert_values = { [0] = Sr4_make_label(row.invite_tag or row.label) }
 	local body = vint_insert_values_in_string("MP_INVITE_SENT_BODY", insert_values)
 
 	if row.channel == "steam" then
@@ -1279,7 +1279,7 @@ end
 -- _CatchNilAssignment when it returns nil (__newindex fires even for nil).
 -- Only create the global once; later loads reuse it via _GetDynamicGlobal.
 if _GetAnyGlobalSilent("Sr4_state") == nil then
-	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false }
+	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false, fix_lang_dialog_open = false }
 end
 
 function Sr4_is_steam_mode()
@@ -1312,13 +1312,23 @@ function Sr4_make_label(name, suffix)
 	return name
 end
 
--- Picks the English or Ukrainian string for live [ui] language (auto|uk).
+-- Picks the localized string via the all-language sr4fix_trl bridge when the
+-- DLL provides it, falling back to the live [ui] language (uk) / English.
 function Sr4_L(en, uk)
 	if en == nil then
 		en = ""
 	end
 	if uk == nil then
 		uk = en
+	end
+	if _GetAnyGlobalSilent ~= nil then
+		local trl = _GetAnyGlobalSilent("sr4fix_trl")
+		if trl ~= nil then
+			local out = trl(en, uk)
+			if out ~= nil and out ~= "" then
+				return out
+			end
+		end
 	end
 	if sr4fix_cfg_get ~= nil and sr4fix_cfg_get("language") == "uk" then
 		return uk
@@ -1331,6 +1341,29 @@ end
 -- renders in any locale (Cyrillic, Latin, CJK, symbols, emoji).
 function Sr4_trl(en, uk)
 	return Sr4_make_label(Sr4_L(en, uk))
+end
+
+-- Rebuilds the news ticker (main menu / store character) after a live language
+-- switch. Vdo_newsticker:build() (vdo_newsticker.lua) resolves each line's
+-- text_tag, measures its width with element_get_actual_size() and anchors the
+-- clones once from those widths; self.lines keeps the tag names. Calling
+-- build() again re-resolves the tags in the new language and recomputes the
+-- anchors (without it the old-language widths make the longer translated lines
+-- overlap until the ticker is re-created). Current_ticker is -1 when no ticker
+-- exists (e.g. in-game pause menus).
+function Sr4_refresh_newsticker()
+	if _GetAnyGlobalSilent == nil then
+		return false
+	end
+	local ticker = _GetAnyGlobalSilent("Current_ticker")
+	if ticker == nil or ticker == -1 then
+		return false
+	end
+	if ticker.build == nil then
+		return false
+	end
+	ticker:build()
+	return true
 end
 
 -- Inline friend-list search helpers. The C overlay draws the search field

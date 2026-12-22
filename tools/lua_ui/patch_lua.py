@@ -41,6 +41,7 @@ ORIGINAL_RELPATHS = {
     "game_lobby.lua": "game_lobby/game_lobby.lua",
     "pause_options_menu.lua": "pause_options_menu/pause_options_menu.lua",
     "pause_options_difficulty.lua": "pause_options_difficulty/pause_options_difficulty.lua",
+    "dialog.lua": "dialog/dialog.lua",
 }
 
 # Order used in the generated C table.
@@ -55,6 +56,7 @@ PATCH_ORDER = [
     "game_lobby.lua",
     "pause_options_menu.lua",
     "pause_options_difficulty.lua",
+    "dialog.lua",
 ]
 
 HELPER_BLOCK = r'''
@@ -71,7 +73,7 @@ HELPER_BLOCK = r'''
 -- _CatchNilAssignment when it returns nil (__newindex fires even for nil).
 -- Only create the global once; later loads reuse it via _GetDynamicGlobal.
 if _GetAnyGlobalSilent("Sr4_state") == nil then
-	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false }
+	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false, fix_lang_dialog_open = false }
 end
 
 function Sr4_is_steam_mode()
@@ -104,13 +106,23 @@ function Sr4_make_label(name, suffix)
 	return name
 end
 
--- Picks the English or Ukrainian string for live [ui] language (auto|uk).
+-- Picks the localized string via the all-language sr4fix_trl bridge when the
+-- DLL provides it, falling back to the live [ui] language (uk) / English.
 function Sr4_L(en, uk)
 	if en == nil then
 		en = ""
 	end
 	if uk == nil then
 		uk = en
+	end
+	if _GetAnyGlobalSilent ~= nil then
+		local trl = _GetAnyGlobalSilent("sr4fix_trl")
+		if trl ~= nil then
+			local out = trl(en, uk)
+			if out ~= nil and out ~= "" then
+				return out
+			end
+		end
 	end
 	if sr4fix_cfg_get ~= nil and sr4fix_cfg_get("language") == "uk" then
 		return uk
@@ -123,6 +135,29 @@ end
 -- renders in any locale (Cyrillic, Latin, CJK, symbols, emoji).
 function Sr4_trl(en, uk)
 	return Sr4_make_label(Sr4_L(en, uk))
+end
+
+-- Rebuilds the news ticker (main menu / store character) after a live language
+-- switch. Vdo_newsticker:build() (vdo_newsticker.lua) resolves each line's
+-- text_tag, measures its width with element_get_actual_size() and anchors the
+-- clones once from those widths; self.lines keeps the tag names. Calling
+-- build() again re-resolves the tags in the new language and recomputes the
+-- anchors (without it the old-language widths make the longer translated lines
+-- overlap until the ticker is re-created). Current_ticker is -1 when no ticker
+-- exists (e.g. in-game pause menus).
+function Sr4_refresh_newsticker()
+	if _GetAnyGlobalSilent == nil then
+		return false
+	end
+	local ticker = _GetAnyGlobalSilent("Current_ticker")
+	if ticker == nil or ticker == -1 then
+		return false
+	end
+	if ticker.build == nil then
+		return false
+	end
+	ticker:build()
+	return true
 end
 
 -- Inline friend-list search helpers. The C overlay draws the search field
@@ -1363,7 +1398,7 @@ INVITE_BUTTON_A_NEW = r'''function pause_invite_friends_button_a(event, accelera
 			if row == nil then
 				return
 			end
-			local insert_values = { [0] = row.invite_tag }
+			local insert_values = { [0] = Sr4_make_label(row.invite_tag) }
 			if row.channel == "steam" then
 				if game_is_joinable() == false or sr4fix_steam_invite(row.tag) == false then
 					local body = vint_insert_values_in_string("INVITE_FAILED_BODY", insert_values)
@@ -1409,7 +1444,7 @@ INVITE_BUTTON_A_NEW = r'''function pause_invite_friends_button_a(event, accelera
 			if row == nil then
 				return
 			end
-			local insert_values = { [0] = row.invite_tag }
+			local insert_values = { [0] = Sr4_make_label(row.invite_tag) }
 			if row.channel == "steam" then
 				if sr4fix_steam_can_join(row.tag) == false then
 					local body = vint_insert_values_in_string("INVITE_FAILED_BODY", insert_values)
@@ -1672,6 +1707,22 @@ GAME_LOBBY_PATCHES = [
 \tInput_tracker:add_input("scancode", "game_lobby_filter_steam", 50, false, 60)
 \tInput_tracker:add_input("scancode", "game_lobby_filter_epic", 50, false, 61)
 ''',
+    ),
+    # SR4 Fix (issue 13): remote player names inserted into spinner tags must be
+    # compact-wide 0x81 blobs; vint_insert_values_in_string widens raw UTF-8
+    # byte-by-byte as Latin-1 (mojibake for Cyrillic/CJK names).  Only the
+    # substituted value is wrapped; the template tags stay raw.
+    (
+        '\tlocal values = { [0] = game_lobby_get_remote_player_name(), }\n\tlocal tag = nil',
+        '\tlocal values = { [0] = Sr4_make_label(game_lobby_get_remote_player_name()), }\n\tlocal tag = nil',
+    ),
+    (
+        '\tlocal values = { [0] = game_lobby_get_remote_player_name(), }\n\tlocal tag = vint_insert_values_in_string("COOP_LOBBY_LEFT", values)',
+        '\tlocal values = { [0] = Sr4_make_label(game_lobby_get_remote_player_name()), }\n\tlocal tag = vint_insert_values_in_string("COOP_LOBBY_LEFT", values)',
+    ),
+    (
+        '\t\t\tlocal values = { [0] = game_lobby_get_remote_player_name() }\n\t\t\tlocal tag = vint_insert_values_in_string("COOP_LOBBY_WAITING_FOR_HOST", values)',
+        '\t\t\tlocal values = { [0] = Sr4_make_label(game_lobby_get_remote_player_name()) }\n\t\t\tlocal tag = vint_insert_values_in_string("COOP_LOBBY_WAITING_FOR_HOST", values)',
     ),
 ]
 
@@ -2032,7 +2083,7 @@ GAME_LOBBY_INVITE_FRIEND_NEW = r'''function game_lobby_invite_friend()
 	if row == nil then
 		return
 	end
-	local insert_values = { [0] = row.invite_tag or row.label }
+	local insert_values = { [0] = Sr4_make_label(row.invite_tag or row.label) }
 	local body = vint_insert_values_in_string("MP_INVITE_SENT_BODY", insert_values)
 
 	if row.channel == "steam" then
@@ -2487,6 +2538,12 @@ local function Sr4_coop_refresh_ui()
 	Sr4_coop_refresh_crumb()
 end
 
+-- Dialog close callback: restore the pause CO-OP info line for the currently
+-- selected row after a warning dialog opened by co-op/config flows closes.
+function Sr4_coop_dialog_closed(result, action)
+	Sr4_coop_refresh_ui()
+end
+
 local function Sr4_coop_bind_mouse()
 	if Mouse_input_tracker ~= nil then
 		Mouse_input_tracker:remove_all()
@@ -2527,7 +2584,7 @@ local function Sr4_coop_after_data_change(keep_id)
 	if sel < 1 then
 		sel = 1
 	end
-	List:draw_items(Data, sel, Screen_width, 10)
+	List:draw_items(Data, sel, Screen_width, 10, nil, nil, false)
 	Sr4_coop_bind_mouse()
 	Sr4_coop_refresh_ui()
 end
@@ -2562,10 +2619,18 @@ local function Sr4_cfg_reset_defaults()
 	else
 		ok = false
 	end
+	local cur_id = nil
+	if List ~= nil and List.get_id ~= nil then
+		cur_id = List:get_id()
+	end
+	pause_co_op_build_data()
+	Sr4_coop_after_data_change(cur_id)
 	if not ok then
+		Sr4_coop_info("")
 		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
 			"Could not save the SR4 Fix defaults to sr4fix.ini. Check that the game folder is writable.",
-			"Не вдалося зберегти типові налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."))
+			"Не вдалося зберегти типові налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."),
+			nil, nil, "Sr4_coop_dialog_closed")
 	end
 end
 
@@ -2596,44 +2661,50 @@ function Sr4_apply_cfg_option(id)
 	if sr4fix_cfg_set ~= nil then
 		ok = sr4fix_cfg_set(key, value) == true
 	end
+	Sr4_cfg_after_change()
 	if not ok then
+		Sr4_coop_info("")
 		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
 			"Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.",
-			"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."))
+			"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."),
+			nil, nil, "Sr4_coop_dialog_closed")
+		return
 	end
-	Sr4_cfg_after_change()
 end
 
 local function Sr4_invite_checks(channel)
 	if game_is_connected_to_network() == false then
 		if game_get_platform() ~= "NX64" then
-			dialog_box_message("MENU_TITLE_WARNING", "NO_NETWORK_CONNECTION")
+			Sr4_coop_info("")
+			dialog_box_message("MENU_TITLE_WARNING", "NO_NETWORK_CONNECTION", nil, nil, "Sr4_coop_dialog_closed")
 		end
 		return false
 	end
 	if channel == "epic" and game_is_connected_to_service() == false then
+		Sr4_coop_info("")
 		if game_get_platform() == "NX64" then
-			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_NX64")
+			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_NX64", nil, nil, "Sr4_coop_dialog_closed")
 		elseif game_is_pc_epicstore() == true then
-			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_EPIC")
+			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_EPIC", nil, nil, "Sr4_coop_dialog_closed")
 		elseif game_get_platform() == "PC" and (game_get_sub_platform() ~= "PCGP") then
-			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN")
+			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN", nil, nil, "Sr4_coop_dialog_closed")
 		elseif (game_get_platform() == "XBOX360") or (game_get_platform() == "XBOX3") or (game_get_sub_platform() == "PCGP") then
-			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_XBOX")
+			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_XBOX", nil, nil, "Sr4_coop_dialog_closed")
 		else
-			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_PS3")
+			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_PS3", nil, nil, "Sr4_coop_dialog_closed")
 		end
 		return false
 	end
 	if game_is_signed_in() == false then
+		Sr4_coop_info("")
 		if game_get_platform() == "NX64" then
-			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN_NX64")
+			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN_NX64", nil, nil, "Sr4_coop_dialog_closed")
 		elseif game_get_platform() == "PC" and (game_get_sub_platform() ~= "PCGP") then
-			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN")
+			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN", nil, nil, "Sr4_coop_dialog_closed")
 		elseif (game_get_platform() == "XBOX360") or (game_get_platform() == "XBOX3") or (game_get_sub_platform() == "PCGP") then
-			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN")
+			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN", nil, nil, "Sr4_coop_dialog_closed")
 		else
-			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN_PS3")
+			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN_PS3", nil, nil, "Sr4_coop_dialog_closed")
 		end
 		return false
 	end
@@ -2944,20 +3015,16 @@ PAUSE_COOP_BUTTON_X_NEW = r'''function pause_co_op_menu_button_x(event, accelera
 	if not Sr4_is_cfg_id(List:get_id()) then
 		return
 	end
+	Sr4_coop_info("")
 	dialog_box_confirmation("OPTIONS_MENU_DEFAULTS_TITLE", "OPTIONS_MENU_DEFAULTS_DESC", "pause_co_op_menu_revert", true, true, 1)
 end
 
 function pause_co_op_menu_revert(result, action)
 	if result ~= 0 then
+		Sr4_coop_refresh_ui()
 		return
 	end
 	Sr4_cfg_reset_defaults()
-	local cur_id = nil
-	if List ~= nil and List.get_id ~= nil then
-		cur_id = List:get_id()
-	end
-	pause_co_op_build_data()
-	Sr4_coop_after_data_change(cur_id)
 end'''
 
 PAUSE_COOP_NAV_LEFT_NEW = r'''function pause_co_op_menu_nav_left(event, acceleration)
@@ -3218,6 +3285,119 @@ OPTIONS_DIFF_BACK_PATCH = (
     "\tend\n"
     "\t--back up a screen\n",
 )
+OPTIONS_DIFF_BUTTON_A_PATCH = (
+    "function options_difficulty_button_a(event, acceleration)\n"
+    "\toptions_difficulty_nav_right(event, acceleration)\n"
+    "end",
+    "function options_difficulty_button_a(event, acceleration)\n"
+    "\tif Sr4_state.options_fix_mode == true then\n"
+    "\t\tlocal row = Data[List:get_selection()]\n"
+    "\t\tif row ~= nil and row.sr4_key == \"language\" then\n"
+    "\t\t\tSr4_fix_open_lang_dialog()\n"
+    "\t\t\treturn\n"
+    "\t\tend\n"
+    "\t\tList:move_slider(1)\n"
+    "\t\tSr4_fix_apply_option()\n"
+    "\t\treturn\n"
+    "\tend\n"
+    "\toptions_difficulty_nav_right(event, acceleration)\n"
+    "end",
+)
+OPTIONS_DIFF_NAV_LR_PATCH = (
+    (
+        "function options_difficulty_nav_left(event, acceleration)\n"
+        "\tList:move_slider(-1)\n"
+        "\toptions_controls_update_option_value()\n"
+        "end",
+        "function options_difficulty_nav_left(event, acceleration)\n"
+        "\tif Sr4_state.options_fix_mode == true then\n"
+        "\t\tlocal row = Data[List:get_selection()]\n"
+        "\t\tif row ~= nil and row.sr4_key == \"language\" then\n"
+        "\t\t\treturn\n"
+        "\t\tend\n"
+        "\t\tList:move_slider(-1)\n"
+        "\t\tSr4_fix_apply_option()\n"
+        "\t\treturn\n"
+        "\tend\n"
+        "\tList:move_slider(-1)\n"
+        "\toptions_controls_update_option_value()\n"
+        "end",
+    ),
+    (
+        "function options_difficulty_nav_right(event, acceleration)\n"
+        "\tList:move_slider(1)\n"
+        "\toptions_controls_update_option_value()\n"
+        "end",
+        "function options_difficulty_nav_right(event, acceleration)\n"
+        "\tif Sr4_state.options_fix_mode == true then\n"
+        "\t\tlocal row = Data[List:get_selection()]\n"
+        "\t\tif row ~= nil and row.sr4_key == \"language\" then\n"
+        "\t\t\treturn\n"
+        "\t\tend\n"
+        "\t\tList:move_slider(1)\n"
+        "\t\tSr4_fix_apply_option()\n"
+        "\t\treturn\n"
+        "\tend\n"
+        "\tList:move_slider(1)\n"
+        "\toptions_controls_update_option_value()\n"
+        "end",
+    ),
+)
+OPTIONS_DIFF_START_NEW = r'''function options_difficulty_button_start(event, acceleration)
+	menu_common_set_screen_data(List, Header_obj, Input_tracker, Screen_back_out_anim, Screen_out_anim)
+	Input_tracker:subscribe(false)
+	menu_common_transition_pop(4) -- options_difficulty, options, pause_menu_top, menu_common
+	bg_saints_slide_out()
+end'''
+OPTIONS_DIFF_BUTTON_X_NEW = r'''function options_difficulty_button_x(event, acceleration)
+	dialog_box_confirmation("OPTIONS_MENU_DEFAULTS_TITLE", "OPTIONS_MENU_DEFAULTS_DESC", "options_difficulty_revert", true, true,1)
+end'''
+OPTIONS_DIFF_MOUSE_CLICK_NEW = r'''function pause_options_difficulty_mouse_click(event, target_handle, mouse_x, mouse_y)
+	if Sr4_state.options_fix_mode == true then
+		local hint_index = Menu_hint_bar:get_hint_index(target_handle)
+		if hint_index == 1 then
+			options_difficulty_button_b()
+			return
+		end
+		if hint_index == 2 then
+			options_difficulty_button_x()
+			return
+		end
+		local new_index = List:get_button_index(target_handle)
+		if new_index ~= 0 then
+			List:set_selection(new_index)
+			local row = Data[List:get_selection()]
+			if row ~= nil and row.sr4_key == "language" then
+				Sr4_fix_open_lang_dialog()
+			else
+				options_difficulty_nav_right()
+			end
+			return
+		end
+		if List:is_left_arrow(target_handle) then
+			options_difficulty_nav_left()
+		end
+		return
+	end
+	local hint_index = Menu_hint_bar:get_hint_index(target_handle)
+	if hint_index == 1 then
+		options_difficulty_button_b()
+	end
+	if hint_index == 2 then
+		options_difficulty_button_x()
+	end
+
+	local new_index = List:get_button_index(target_handle)
+	if new_index ~= 0 then
+		List:set_selection(new_index)
+		-- Because only toggles are used in this menu, this acts as nav_right
+		options_difficulty_nav_right()
+	end
+	if List:is_left_arrow(target_handle) then
+		List:move_slider(-1)
+		options_controls_update_option_value()
+	end
+end'''
 OPTIONS_DIFF_REVERT_PATCH = (
     "function options_difficulty_revert(result, action)\n\tif result == 0 then\n",
     "function options_difficulty_revert(result, action)\n"
@@ -3288,6 +3468,11 @@ local function Sr4_fix_make_toggle(id, key, label, options, values, current, tip
 	}
 end
 
+local function Sr4_fix_language_tip()
+	return Sr4_trl("Language: switches the game's native menus and text immediately.",
+		"Мова: одразу перемикає рідні меню та тексти гри.")
+end
+
 local function Sr4_fix_build_data()
 	local idx_lang = 1
 	local lang_codes, lang_names = Sr4_fix_lang_entries()
@@ -3305,18 +3490,17 @@ local function Sr4_fix_build_data()
 	Data = {}
 	Data[#Data + 1] = Sr4_fix_make_toggle(SR4_FIX_ID_LANGUAGE, "language",
 		Sr4_trl("LANGUAGE", "МОВА"), lang_names, lang_codes, idx_lang,
-		Sr4_trl("Language: official ones load next launch; Ukrainian is live.",
-			"Мова: офіційні — наступний запуск; українська — одразу."))
+		Sr4_fix_language_tip())
 	Data[#Data + 1] = Sr4_fix_make_toggle(SR4_FIX_ID_SUBTITLES, "subtitles_en",
 		Sr4_trl("DEFAULT SUBTITLES", "СУБТИТРИ ЗА ЗАМОВЧУВАННЯМ"),
 		onoff, { "0", "1" }, Sr4_fix_cfg_is_on("subtitles_en") and 2 or 1,
-		Sr4_trl("Default subtitles: English in cutscenes, any language.",
-			"Англійські субтитри в роликах за будь-якої мови."))
+		Sr4_trl("Subtitles: force English in cutscenes. Applies immediately.",
+			"Субтитри: завжди англійською в роликах. Діє одразу."))
 	Data[#Data + 1] = Sr4_fix_make_toggle(SR4_FIX_ID_SKIPBOOT, "skip_boot",
 		Sr4_trl("SKIP STARTUP LOADING", "ПРОПУСТИТИ СТАРТОВЕ ЗАВАНТАЖЕННЯ"),
 		onoff, { "0", "1" }, Sr4_fix_cfg_is_on("skip_boot") and 2 or 1,
-		Sr4_trl("Skip startup loading: no logos; menu sooner. Next launch.",
-			"Пропуск логотипів; меню швидше. Наступний запуск."))
+		Sr4_trl("Skip startup loading: no logos; menu sooner after a restart.",
+			"Пропуск стартового завантаження: без логотипів; меню швидше після перезапуску."))
 end
 
 local function Sr4_fix_set_tooltip_index(idx)
@@ -3335,6 +3519,71 @@ local function Sr4_fix_rebind_mouse()
 	end
 end
 
+local Sr4_fix_lang_dialog_codes = {}
+
+function Sr4_fix_open_lang_dialog()
+	if Sr4_state.fix_lang_dialog_open == true then
+		return
+	end
+	if dialog_box_open_many == nil then
+		return
+	end
+	local codes, names = Sr4_fix_lang_entries()
+	local cur_code = "auto"
+	if sr4fix_cfg_get ~= nil then
+		local v = sr4fix_cfg_get("language")
+		if v ~= nil then cur_code = tostring(v) end
+	end
+	local cur_idx = 1
+	for i = 1, #codes do
+		if codes[i] == cur_code then
+			cur_idx = i
+		end
+	end
+	local default_idx = cur_idx - 1
+	if default_idx < 0 then
+		default_idx = 0
+	end
+	Sr4_fix_lang_dialog_codes = codes
+	Sr4_state.fix_lang_dialog_open = true
+	local handle = dialog_box_open_many(
+		Sr4_trl("LANGUAGE", "МОВА"),
+		Sr4_trl("Choose the interface language.", "Виберіть мову інтерфейсу."),
+		names,
+		"Sr4_fix_lang_dialog_cb",
+		default_idx,
+		DIALOG_PRIORITY_ACTION)
+	if handle == nil then
+		Sr4_state.fix_lang_dialog_open = false
+	end
+end
+
+function Sr4_fix_lang_dialog_cb(result, action)
+	Sr4_state.fix_lang_dialog_open = false
+	local codes = Sr4_fix_lang_dialog_codes
+	if result == nil or result < 0 or result >= #codes then
+		return
+	end
+	local code = codes[result + 1]
+	local ok = false
+	if sr4fix_cfg_set ~= nil then
+		ok = sr4fix_cfg_set("language", tostring(code)) == true
+	end
+	Sr4_fix_redraw(1)
+	if ok then
+		Sr4_refresh_newsticker()
+	else
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.",
+			"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."))
+	end
+	if ok and sr4fix_lang_live_ok ~= nil and sr4fix_lang_live_ok() ~= true then
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Language: if native menus do not change, restart the game.",
+			"Мова: якщо рідні меню не змінилися, перезапустіть гру."))
+	end
+end
+
 function Sr4_fix_redraw(keep_sel)
 	Sr4_fix_build_data()
 	if keep_sel == nil or Data[keep_sel] == nil then
@@ -3343,12 +3592,13 @@ function Sr4_fix_redraw(keep_sel)
 	if Header_obj ~= nil then
 		Header_obj:set_text(Sr4_trl("SR4 FIX", "SR4 FIX"), Screen_width)
 	end
-	List:draw_items(Data, keep_sel, Screen_width)
+	List:draw_items(Data, keep_sel, Screen_width, nil, nil, nil, false)
 	Sr4_fix_set_tooltip_index(keep_sel)
 	Sr4_fix_rebind_mouse()
 end
 
 function Sr4_fix_screen_enter()
+	Sr4_state.fix_lang_dialog_open = false
 	Data = {}
 	Sr4_fix_build_data()
 	pause_options_difficulty_set_tool_tip(Data[1].tool_tip_text)
@@ -3391,6 +3641,7 @@ function Sr4_fix_screen_enter()
 end
 
 function Sr4_fix_screen_leave()
+	Sr4_state.fix_lang_dialog_open = false
 	List:button_b()
 	Input_tracker:subscribe(false)
 	if Mouse_input_tracker ~= nil then
@@ -3407,6 +3658,10 @@ function Sr4_fix_apply_option()
 	local idx = List:get_selection()
 	local row = Data[idx]
 	if row == nil or row.sr4_key == nil then
+		return
+	end
+	if row.sr4_key == "language" then
+		Sr4_fix_open_lang_dialog()
 		return
 	end
 	local item = nil
@@ -3427,18 +3682,20 @@ function Sr4_fix_apply_option()
 	if sr4fix_cfg_set ~= nil then
 		ok = sr4fix_cfg_set(row.sr4_key, tostring(value)) == true
 	end
+	Sr4_fix_redraw(idx)
 	if not ok then
 		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
 			"Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.",
 			"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."))
+		return
 	end
-	Sr4_fix_redraw(idx)
 end
 
 function Sr4_fix_revert(result, action)
 	if result ~= 0 then
 		return
 	end
+	Sr4_state.fix_lang_dialog_open = false
 	local defaults = {
 		{ "language", "auto" },
 		{ "subtitles_en", "0" },
@@ -3454,15 +3711,100 @@ function Sr4_fix_revert(result, action)
 	else
 		ok = false
 	end
-	if not ok then
+	Sr4_fix_redraw(1)
+	if ok then
+		Sr4_refresh_newsticker()
+	else
 		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
 			"Could not save the SR4 Fix defaults to sr4fix.ini. Check that the game folder is writable.",
 			"Не вдалося зберегти типові налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."))
 	end
-	local keep = List:get_selection()
-	Sr4_fix_redraw(keep)
 end
 -- END SR4 Fix options submenu
+'''
+
+DIALOG_EXTRA_BLOCK = r'''
+-- BEGIN SR4 Fix: multi-option native dialog (Lua-only Plan B)
+-- Native dialog_box_open / dialog_box_create_internal pass only 4 option
+-- strings, and dialog_populate is the engine's widget-push target.  This
+-- block keeps native usage untouched and lets dialog_box_open_many() pass
+-- the first 4 labels to the native binding, then append the remaining labels
+-- as OPTION widgets once the engine's OPTION pushes for that handle finish.
+local Sr4_dialog_extra_pending = {} -- handle -> { extras = { labels }, expected = k }
+local Sr4_dialog_extra_active = {}  -- handle -> state while the engine pushes widgets
+
+function Sr4_dialog_clear_extras(handle)
+	Sr4_dialog_extra_pending[handle] = nil
+	Sr4_dialog_extra_active[handle] = nil
+end
+
+function Sr4_dialog_populate_extra(handle, widget_type)
+	if widget_type == DIALOG_WIDGET_TYPE_TITLE then
+		local p = Sr4_dialog_extra_pending[handle]
+		if p ~= nil then
+			Sr4_dialog_extra_active[handle] = { extras = p.extras, expected = p.expected, seen = 0 }
+		else
+			Sr4_dialog_extra_active[handle] = nil
+		end
+		return
+	end
+	if widget_type ~= DIALOG_WIDGET_TYPE_OPTION then
+		return
+	end
+	local st = Sr4_dialog_extra_active[handle]
+	if st == nil then
+		return
+	end
+	st.seen = st.seen + 1
+	if st.seen < st.expected then
+		return
+	end
+	Sr4_dialog_extra_active[handle] = nil
+	local d = Dialogs[handle]
+	if d == nil then
+		return
+	end
+	for i = 1, #st.extras do
+		local widget_num = d.widgets_count
+		d[widget_num] = {
+			type = DIALOG_WIDGET_TYPE_OPTION,
+			has_second_option = false,
+			disabled = false,
+			tag_1 = st.extras[i],
+			tag_2 = "",
+			option_id = st.expected + i - 1,
+		}
+		d.widgets_count = widget_num + 1
+	end
+end
+
+function dialog_box_open_many(header, body, labels, callback, default, priority)
+	if labels == nil then
+		return nil
+	end
+	local n = #labels
+	local k = n
+	if k > 4 then
+		k = 4
+	end
+	if k < 1 then
+		return nil
+	end
+	local handle = dialog_box_create_internal(header, body,
+		callback or "dialog_box_do_nothing",
+		priority or DIALOG_PRIORITY_ACTION, false, false,
+		labels[1], labels[2], labels[3], labels[4],
+		default or 0, true, false, true, -1)
+	if n > k and handle ~= nil then
+		local extras = {}
+		for i = k + 1, n do
+			extras[#extras + 1] = labels[i]
+		end
+		Sr4_dialog_extra_pending[handle] = { extras = extras, expected = k }
+	end
+	return handle
+end
+-- END SR4 Fix multi-option native dialog
 '''
 
 
@@ -3484,6 +3826,15 @@ def patch_all(originals: dict[str, str]) -> dict[str, str]:
 
     # ---- main_menu_common.lua: append helper block ----
     s = originals["main_menu_common.lua"]
+    # SR4 Fix (issue 13): the Silverlink/Steam/Epic login id is inserted into
+    # SL_LOGIN_DISPLAY via vint_insert_values_in_string(), which widens raw
+    # UTF-8 as Latin-1; wrap it in Sr4_make_label() to get a 0x81 wide blob.
+    s = _replace_once(
+        s,
+        '\t\tlocal insert_values = { [0] = login_id_tag}\n',
+        '\t\tlocal insert_values = { [0] = Sr4_make_label(login_id_tag)}\n',
+        "main_menu_common login insert_values",
+    )
     out["main_menu_common.lua"] = s
 
     # ---- pause_menu_common.lua: append helper block + suppress auto-invite ----
@@ -3564,14 +3915,22 @@ def patch_all(originals: dict[str, str]) -> dict[str, str]:
 
     # ---- pause_options_difficulty.lua: SR4 FIX submenu branch ----
     s = originals["pause_options_difficulty.lua"]
-    for i, (old, new) in enumerate((
+    diff_patches = (
         OPTIONS_DIFF_INIT_PATCH,
         OPTIONS_DIFF_UPDATE_PATCH,
         OPTIONS_DIFF_BACK_PATCH,
         OPTIONS_DIFF_REVERT_PATCH,
         OPTIONS_DIFF_POPULATE_PATCH,
-    ), 1):
+        OPTIONS_DIFF_BUTTON_A_PATCH,
+    ) + OPTIONS_DIFF_NAV_LR_PATCH
+    for i, (old, new) in enumerate(diff_patches, 1):
         s = _replace_once(s, old, new, f"pause_options_difficulty patch {i}")
+    s = _replace_function(s, "options_difficulty_button_start", OPTIONS_DIFF_START_NEW,
+                          "pause_options_difficulty button_start")
+    s = _replace_function(s, "options_difficulty_button_x", OPTIONS_DIFF_BUTTON_X_NEW,
+                          "pause_options_difficulty button_x")
+    s = _replace_function(s, "pause_options_difficulty_mouse_click", OPTIONS_DIFF_MOUSE_CLICK_NEW,
+                          "pause_options_difficulty mouse_click")
     s = s.rstrip("\n") + "\n\n" + OPTIONS_DIFF_FIX_BLOCK + "\n"
     out["pause_options_difficulty.lua"] = s
 
@@ -3593,6 +3952,35 @@ def patch_all(originals: dict[str, str]) -> dict[str, str]:
     if "function game_lobby_filter_apply(" not in s:
         s = s.rstrip("\n") + "\n\n" + GAME_LOBBY_FILTER_FUNCS + "\n\n" + GAME_LOBBY_SEARCH_POLL_NEW + "\n"
     out["game_lobby.lua"] = s
+
+    # ---- dialog.lua: Lua-only multi-option native dialog (Plan B) ----
+    s = originals["dialog.lua"]
+    s = _replace_once(
+        s,
+        "\tlocal widget_num = Dialogs[handle].widgets_count\n"
+        "\tDialogs[handle][widget_num] = widget\n"
+        "\tDialogs[handle].widgets_count = widget_num + 1\n"
+        "end\n",
+        "\tlocal widget_num = Dialogs[handle].widgets_count\n"
+        "\tDialogs[handle][widget_num] = widget\n"
+        "\tDialogs[handle].widgets_count = widget_num + 1\n"
+        "\tSr4_dialog_populate_extra(handle, widget_type)\n"
+        "end\n",
+        "dialog_populate extra hook",
+    )
+    s = _replace_once(
+        s,
+        "\telseif dialog_operation == DIALOG_OPERATION_CLOSE then\n"
+        "\t\tlocal dialog_data = Dialogs[handle]\n"
+        "\t\tlocal dialog = dialog_data.object\n",
+        "\telseif dialog_operation == DIALOG_OPERATION_CLOSE then\n"
+        "\t\tlocal dialog_data = Dialogs[handle]\n"
+        "\t\tSr4_dialog_clear_extras(handle)\n"
+        "\t\tlocal dialog = dialog_data.object\n",
+        "dialog_build close clears extras",
+    )
+    s = s.rstrip("\n") + "\n\n" + DIALOG_EXTRA_BLOCK + "\n"
+    out["dialog.lua"] = s
 
     # Every patched script carries the helper block so that each entry-point
     # screen is self-contained no matter which common script the engine has

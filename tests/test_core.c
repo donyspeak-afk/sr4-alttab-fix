@@ -241,7 +241,7 @@ int main(void) {
             if (g_sr4_loc_hash[i].text == NULL || g_sr4_loc_hash[i].text[0] == 0) all_text = 0;
             prev = g_sr4_loc_hash[i].hash;
         }
-        CHECK(g_sr4_loc_hash_count == 295, "295 Ukrainian tag translations generated");
+        CHECK(g_sr4_loc_hash_count == 454, "454 Ukrainian tag translations generated");
         CHECK(g_sr4_loc_text_count > 20, "raw UI translation table generated");
         CHECK(sorted, "tag hashes strictly ascending (binary search precondition)");
         CHECK(all_text, "every tag translation non-empty");
@@ -328,6 +328,70 @@ int main(void) {
         write_ini("[ui]\nlanguage=ru\n");
         sr4_config_load();
         CHECK(g_sr4_cfg.ui_language == 7, "language=ru parsed");
+        g_sr4_cfg.ui_language = SR4_LANG_AUTO;
+
+        /* r131: engine language index <-> code mapping + offline live switch API. */
+        CHECK(sr4_loc_lang_index_for_code("US") == 0, "code US -> index 0");
+        CHECK(sr4_loc_lang_index_for_code("ES") == 1, "code ES -> index 1");
+        CHECK(sr4_loc_lang_index_for_code("IT") == 2, "code IT -> index 2");
+        CHECK(sr4_loc_lang_index_for_code("JP") == 3, "code JP -> index 3");
+        CHECK(sr4_loc_lang_index_for_code("DE") == 4, "code DE -> index 4");
+        CHECK(sr4_loc_lang_index_for_code("FR") == 5, "code FR -> index 5");
+        CHECK(sr4_loc_lang_index_for_code("PL") == 10, "code PL -> index 10");
+        CHECK(sr4_loc_lang_index_for_code("RU") == 12, "code RU -> index 12");
+        CHECK(sr4_loc_lang_index_for_code("fr") == 5, "code mapping is case-insensitive (fr)");
+        CHECK(sr4_loc_lang_index_for_code("us") == 0, "code mapping is case-insensitive (us)");
+        CHECK(sr4_loc_lang_index_for_code("NL") == -1, "NL is not whitelisted");
+        CHECK(sr4_loc_lang_index_for_code("CZ") == -1, "CZ is not whitelisted");
+        CHECK(sr4_loc_lang_index_for_code("UK") == -1, "UK is not an engine code");
+        CHECK(sr4_loc_lang_index_for_code("USA") == -1, "3-letter code rejected");
+        CHECK(sr4_loc_lang_index_for_code("") == -1, "empty code rejected");
+        CHECK(sr4_loc_lang_index_for_code(NULL) == -1, "NULL code rejected");
+        CHECK(strcmp(sr4_loc_lang_code_for_index(0), "US") == 0, "index 0 -> code US");
+        CHECK(strcmp(sr4_loc_lang_code_for_index(1), "ES") == 0, "index 1 -> code ES");
+        CHECK(strcmp(sr4_loc_lang_code_for_index(2), "IT") == 0, "index 2 -> code IT");
+        CHECK(strcmp(sr4_loc_lang_code_for_index(3), "JP") == 0, "index 3 -> code JP");
+        CHECK(strcmp(sr4_loc_lang_code_for_index(4), "DE") == 0, "index 4 -> code DE");
+        CHECK(strcmp(sr4_loc_lang_code_for_index(5), "FR") == 0, "index 5 -> code FR");
+        CHECK(strcmp(sr4_loc_lang_code_for_index(10), "PL") == 0, "index 10 -> code PL");
+        CHECK(strcmp(sr4_loc_lang_code_for_index(12), "RU") == 0, "index 12 -> code RU");
+        CHECK(sr4_loc_lang_code_for_index(6) == NULL, "index 6 (NL) not whitelisted");
+        CHECK(sr4_loc_lang_code_for_index(9) == NULL, "index 9 (CZ) not whitelisted");
+        CHECK(sr4_loc_lang_code_for_index(-1) == NULL, "index -1 has no code");
+
+        /* Offline (no game module attached): the live switch API fails closed. */
+        CHECK(sr4_loc_switch_available() == 0, "live switch unavailable offline");
+        CHECK(sr4_loc_switch_engine_language("FR", 5) == 0, "offline switch returns 0");
+        CHECK(sr4_loc_last_switch_ok() == 0, "last switch ok = 0 offline");
+        CHECK(strcmp(sr4_loc_last_switch_code(), "FR") == 0, "last switch code FR recorded");
+        CHECK(sr4_loc_last_switch_index() == 5, "last switch index 5 recorded");
+        CHECK(sr4_loc_switch_engine_language("fr", 5) == 0 && strcmp(sr4_loc_last_switch_code(), "FR") == 0,
+              "lowercase target recorded uppercase");
+        CHECK(sr4_loc_switch_engine_language("FR", 4) == 0, "code/index mismatch refused");
+        CHECK(sr4_loc_switch_engine_language("NL", 6) == 0, "non-whitelisted target refused");
+        CHECK(sr4_loc_switch_engine_language(NULL, 5) == 0, "NULL target refused");
+        CHECK(sr4_loc_switch_engine_language("FR", 5) == 0 && sr4_loc_last_switch_ok() == 0,
+              "last switch ok follows failed attempt");
+        CHECK(sr4_loc_resolve_auto_index() == 0, "auto resolver offline falls back to US (0)");
+
+        /* Live language config change offline: INI save still succeeds even
+         * though the engine switch fails -> restart-required path. */
+        CHECK(sr4_config_set("language", "fr") == 1 && g_sr4_cfg.ui_language == 2,
+              "offline cfg set language=fr still saves");
+        CHECK(sr4_loc_last_switch_ok() == 0 && strcmp(sr4_loc_last_switch_code(), "FR") == 0 &&
+              sr4_loc_last_switch_index() == 5,
+              "offline cfg set language=fr attempted live switch FR/5 and failed");
+        CHECK(sr4_config_set("language", "uk") == 1 && g_sr4_cfg.ui_language == SR4_LANG_UK,
+              "offline cfg set language=uk still saves");
+        CHECK(sr4_loc_last_switch_ok() == 0 && strcmp(sr4_loc_last_switch_code(), "US") == 0 &&
+              sr4_loc_last_switch_index() == 0,
+              "uk maps to engine code US/index 0 on live switch attempt");
+        CHECK(sr4_config_set("language", "auto") == 1 && g_sr4_cfg.ui_language == SR4_LANG_AUTO,
+              "offline cfg set language=auto still saves");
+        CHECK(sr4_loc_last_switch_ok() == 0 && strcmp(sr4_loc_last_switch_code(), "US") == 0 &&
+              sr4_loc_last_switch_index() == 0,
+              "auto resolves to fallback US/0 offline");
+        CHECK(sr4_config_set("language", "bogus") == 0, "invalid language value still refused");
         g_sr4_cfg.ui_language = SR4_LANG_AUTO;
 
         /* Baked English subtitle/caption table. */

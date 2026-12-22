@@ -20,16 +20,21 @@
  * [ui]
  *   language = auto | us | fr | de | it | es | pl | ru | jp | uk
  *     (default auto: the game's own language; official entries select that
- *      language at engine startup - the 8 official SR4 languages; uk = built-in
- *      Ukrainian localization over the English base, live)
+ *      language at engine startup AND live at runtime through the engine's own
+ *      language loader/tables; uk = built-in Ukrainian localization over the
+ *      English base, live; auto follows the game-detected boot language or a
+ *      guarded best-effort detection). The saved INI value always applies at
+ *      the next launch, so if a live engine switch is unavailable or fails the
+ *      in-game dialog warns that a restart is required for native menus.)
  *   subtitles_en = 0 | 1 (default 0; 1 = English subtitles regardless of language)
  *   skip_boot    = 0 | 1 (default 0; 1 = skip the startup loading screen)
  *
  * stability, loading, loading_async, verbose and subtitles_en are applied
  * immediately from the in-game settings screen; mode and skip_boot take effect
  * on the next launch (diagnostics is saved and live-read by hooks that query
- * it). Some language changes may require a restart where the game itself only
- * loads locales at startup.
+ * it). Language changes switch the loaded engine tables live via
+ * sr4_loc_switch_engine_language(); if the build-locked signatures/data do not
+ * match, the value is still saved and takes effect at the next launch.
  */
 #ifndef SR4_CONFIG_H
 #define SR4_CONFIG_H

@@ -7,7 +7,7 @@
  *    absolute jmp fallback if the DLL is ever mapped >2 GiB away). The detour
  *    re-implements the original 36-byte wrapper (lua_load 0xD02200 + LoadS
  *    reader 0xD03240) and, when the chunkname basename matches one of the
- *    ten embedded interface scripts (case-insensitive, optional ".lua"
+ *    eleven embedded interface scripts (case-insensitive, optional ".lua"
  *    suffix, path prefixes ignored), feeds Lua the patched source from
  *    sr4_ui_lua_data.c while preserving the original chunkname pointer. The
  *    chunkname is what _PrepareForDynamicGlobals()/_DynamicGlobalsLoadComplete()
@@ -44,7 +44,13 @@
  *   sr4fix_open_steam_overlay()   -> boolean (Steam friends overlay)
  *   sr4fix_open_epic_overlay()    -> boolean (EOS_UI_ShowFriends, EOS mode only)
  *   sr4fix_cfg_get(key)           -> string value or nothing (known ini key)
+ *   sr4fix_trl(en, uk)            -> string: custom UI text for the live
+ *                                    language (uk/official/auto->engine; en
+ *                                    fallback)
  *   sr4fix_cfg_set(key, value)    -> boolean (update + save sr4fix.ini)
+ *   sr4fix_lang_live_ok()         -> boolean: last [ui] language live engine
+ *                                    switch succeeded (0 = restart required
+ *                                    for native menus; value still saved)
  *   sr4fix_label(name[, suffix])  -> VINT compact-wide blob string: widens
  *                                    UTF-8 / decodes existing 0x81 blobs,
  *                                    repairs UTF-8-bytes-widened mojibake,
@@ -96,9 +102,11 @@
 
 #include "sr4_ui.h"
 #include "sr4_ui_lua_data.h"
+#include "sr4_ui_i18n.h"
 #include "sr4_online.h"
 #include "sr4_iat.h"
 #include "sr4_config.h"
+#include "sr4_loc.h"
 #include "sr4_unicode.h"
 #include "sr4_log.h"
 
@@ -184,6 +192,7 @@ static const Sr4UiScript g_ui_scripts[] = {
     { "game_lobby",                sr4_lua_game_lobby_lua,                &sr4_lua_game_lobby_lua_len },
     { "pause_options_menu",        sr4_lua_pause_options_menu_lua,        &sr4_lua_pause_options_menu_lua_len },
     { "pause_options_difficulty",  sr4_lua_pause_options_difficulty_lua,  &sr4_lua_pause_options_difficulty_lua_len },
+    { "dialog",                    sr4_lua_dialog_lua,                    &sr4_lua_dialog_lua_len },
 };
 #define SR4_UI_SCRIPT_COUNT ((int)(sizeof(g_ui_scripts) / sizeof(g_ui_scripts[0])))
 
@@ -1449,6 +1458,41 @@ static int __cdecl ui_lua_sr4fix_open_epic_overlay(void *L) {
 
 /* ============================================================ config bridge */
 
+/* Effective language code for custom UI strings (sr4fix_trl): live cfg
+ * [ui] language when set (us/fr/de/it/es/pl/ru/jp/uk); "auto" follows the
+ * language the engine loaded (g_lang_index). */
+static const char *ui_effective_lang(void) {
+    const char *code = sr4_config_language_name(g_sr4_cfg.ui_language);
+    if (code && strcmp(code, "auto") != 0) return code;
+    switch (sr4_loc_engine_lang_index()) {
+        case 1:  return "es";
+        case 2:  return "it";
+        case 3:  return "jp";
+        case 4:  return "de";
+        case 5:  return "fr";
+        case 10: return "pl";
+        case 12: return "ru";
+        default: return "us";
+    }
+}
+
+/* sr4fix_trl(en, uk) -> string: localized custom-UI text for the effective
+ * language (uk -> uk, official languages -> generated UI_I18N translation,
+ * us/unknown -> en). Falls back to en on any lookup miss. */
+static int __cdecl ui_lua_sr4fix_trl(void *L) {
+    size_t len = 0, ulen = 0;
+    const char *en = NULL, *uk = NULL, *out;
+    if (!g_ui.pushstring) return 0;
+    if (g_ui.tolstring) {
+        en = g_ui.tolstring(L, 1, &len);
+        uk = g_ui.tolstring(L, 2, &ulen);
+    }
+    out = sr4_ui_i18n_lookup(en ? en : "", uk, ui_effective_lang());
+    if (!out || !out[0]) out = en ? en : "";
+    g_ui.pushstring(L, out);
+    return 1;
+}
+
 static int __cdecl ui_lua_sr4fix_cfg_get(void *L) {
     size_t klen = 0;
     const char *key = g_ui.tolstring(L, 1, &klen);
@@ -1503,6 +1547,14 @@ static int __cdecl ui_lua_sr4fix_cfg_set(void *L) {
         ok = sr4_config_set(key, val);
     }
     return ui_push_bool(L, ok);
+}
+
+/* sr4fix_lang_live_ok() -> boolean: result of the live engine language switch
+ * attempted by the last [ui] language change (sr4_config_set). 0 means the
+ * value was saved for the next launch and a restart is required for native
+ * menus. */
+static int __cdecl ui_lua_sr4fix_lang_live_ok(void *L) {
+    return ui_push_bool(L, sr4_loc_last_switch_ok());
 }
 
 /* ============================================================ VINT label encoding */
@@ -1872,6 +1924,8 @@ static const struct {
     { "sr4fix_open_epic_overlay",  ui_lua_sr4fix_open_epic_overlay },
     { "sr4fix_cfg_get",            ui_lua_sr4fix_cfg_get },
     { "sr4fix_cfg_set",            ui_lua_sr4fix_cfg_set },
+    { "sr4fix_lang_live_ok",       ui_lua_sr4fix_lang_live_ok },
+    { "sr4fix_trl",                ui_lua_sr4fix_trl },
     { "sr4fix_lang_count",         ui_lua_sr4fix_lang_count },
     { "sr4fix_lang_code",          ui_lua_sr4fix_lang_code },
     { "sr4fix_lang_name",          ui_lua_sr4fix_lang_name },
@@ -2199,5 +2253,9 @@ int sr4_ui_test_label(const char *in, int in_len, const char *suffix, unsigned c
     if (in_len < 0) in_len = in ? (int)strlen(in) : 0;
     total = ui_label_build(in, (size_t)in_len, suffix, (char *)out, cap);
     return total > 0 ? total - 1 : 0; /* C string length (excludes NUL) */
+}
+
+const char *sr4_ui_test_trl(const char *en, const char *uk) {
+    return sr4_ui_i18n_lookup(en, uk, ui_effective_lang());
 }
 #endif /* SR4_SELFTEST */

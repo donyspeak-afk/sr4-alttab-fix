@@ -12,6 +12,9 @@
 #include <stdio.h>
 #include <string.h>
 #include "sr4_ui.h"
+#include "sr4_ui_i18n.h"
+#include "sr4_config.h"
+#include "sr4_loc.h"
 #include "sr4_unicode.h"
 #include "sr4_online.h"
 #include "sr4_log.h"
@@ -664,6 +667,491 @@ static void test_unicode_search(void) {
     (void)qback;
 }
 
+static void test_unicode_layer(void) {
+    /* Ordered overlay layer helpers: quad AABB (0x5044f0 geometry), DIB quad
+     * application, synthetic owner-layer placement, merged stream order. */
+    float q6[6], pos[2], out[4];
+    int cell[2];
+    unsigned int dib[4 * 2];
+    double seq;
+    int i;
+
+    /* --- quad_aabb --- */
+    q6[0] = 0.5f; q6[1] = 0.0f; q6[2] = 0.0f;
+    q6[3] = 0.0f; q6[4] = 1.0f; q6[5] = 0.0f;
+    pos[0] = 100.0f; pos[1] = 50.0f;
+    cell[0] = 200; cell[1] = 100;
+    sr4_unicode_test_quad_aabb(q6, pos, cell, out);
+    CHECK(out[0] == 100.0f && out[1] == 50.0f && out[2] == 200.0f && out[3] == 150.0f);
+
+    /* Flipped X, scaled Y: w0=100, h0=50 -> v1=(250,200), v2=(300,250). */
+    q6[0] = -0.5f; q6[1] = 0.0f; q6[2] = 0.0f;
+    q6[3] = 0.0f; q6[4] = 1.0f; q6[5] = 0.0f;
+    pos[0] = 300.0f; pos[1] = 200.0f;
+    cell[0] = 100; cell[1] = 50;
+    sr4_unicode_test_quad_aabb(q6, pos, cell, out);
+    CHECK(out[0] == 250.0f && out[1] == 200.0f && out[2] == 300.0f && out[3] == 250.0f);
+
+    /* Sheared quad: v1=(250,200), v2=(325,250), v3=(275,250). */
+    q6[1] = 0.5f;
+    sr4_unicode_test_quad_aabb(q6, pos, cell, out);
+    CHECK(out[0] == 250.0f && out[1] == 200.0f && out[2] == 325.0f && out[3] == 250.0f);
+
+    /* Translation terms q6[2]/q6[5] shift the +w/+h corners:
+     * ax=110, bx=10, ay=20, by=70 -> v3=(220,140). */
+    q6[0] = 0.5f; q6[1] = 0.0f; q6[2] = 10.0f;
+    q6[3] = 0.0f; q6[4] = 0.5f; q6[5] = 20.0f;
+    pos[0] = 100.0f; pos[1] = 50.0f;
+    cell[0] = 200; cell[1] = 100;
+    sr4_unicode_test_quad_aabb(q6, pos, cell, out);
+    CHECK(out[0] == 100.0f && out[1] == 50.0f && out[2] == 220.0f && out[3] == 140.0f);
+
+    /* --- apply_quad_dib --- */
+    /* Opaque quad erases premultiplied overlay pixels inside [l,r)x[t,b). */
+    for (i = 0; i < 8; i++) dib[i] = 0x80FFFFFFu;
+    {
+        float opaque[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        sr4_unicode_test_apply_quad(dib, 4, 2, 1, 0, 3, 2, opaque);
+    }
+    CHECK(dib[0] == 0x80FFFFFFu && dib[1] == 0u && dib[2] == 0u && dib[3] == 0x80FFFFFFu);
+    CHECK(dib[4] == 0x80FFFFFFu && dib[5] == 0u && dib[6] == 0u && dib[7] == 0x80FFFFFFu);
+
+    /* Translucent quad colour-lerps premultiplied text (alpha preserved):
+     * a8=128 white, qa=0.5 red -> b=128, g=128, r=192, a=128. */
+    for (i = 0; i < 8; i++) dib[i] = 0x80FFFFFFu;
+    {
+        float half[4] = { 1.0f, 0.0f, 0.0f, 0.5f };
+        sr4_unicode_test_apply_quad(dib, 4, 2, 0, 0, 1, 1, half);
+    }
+    CHECK(dib[0] == (128u | (128u << 8) | (192u << 16) | (128u << 24)));
+    CHECK(dib[1] == 0x80FFFFFFu);
+
+    /* Transparent pixels (alpha 0) stay untouched; opaque erase only clears
+     * pixels that carry overlay alpha. */
+    dib[0] = 0x00000000u;
+    dib[1] = 0x00FFFFFFu;
+    {
+        float opaque[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        sr4_unicode_test_apply_quad(dib, 4, 2, 0, 0, 2, 1, opaque);
+    }
+    CHECK(dib[0] == 0u && dib[1] == 0x00FFFFFFu && dib[2] == 0x80FFFFFFu);
+
+    /* Zero/NaN alpha is a no-op; out-of-bounds rect clamps safely. */
+    dib[0] = 0x40FFFFFFu;
+    {
+        float zero[4] = { 1.0f, 1.0f, 1.0f, 0.0f };
+        float nan_a[4] = { 1.0f, 1.0f, 1.0f, 0.0f };
+        unsigned int nb = 0x7FC00000u;
+        memcpy(&nan_a[3], &nb, 4);
+        sr4_unicode_test_apply_quad(dib, 4, 2, 0, 0, 1, 1, zero);
+        CHECK(dib[0] == 0x40FFFFFFu);
+        sr4_unicode_test_apply_quad(dib, 4, 2, 0, 0, 1, 1, nan_a);
+        CHECK(dib[0] == 0x40FFFFFFu);
+        sr4_unicode_test_apply_quad(dib, 4, 2, -5, -5, 100, 100, zero);
+        CHECK(dib[0] == 0x40FFFFFFu);
+        sr4_unicode_test_apply_quad(NULL, 4, 2, 0, 0, 1, 1, zero);
+    }
+    /* Full-coverage translucent lerp saturates at 255, never wraps. */
+    dib[0] = 0xFFFFFFFFu;
+    {
+        float near1[4] = { 1.0f, 1.0f, 1.0f, 0.75f };
+        sr4_unicode_test_apply_quad(dib, 4, 2, 0, 0, 1, 1, near1);
+    }
+    CHECK(dib[0] == 0xFFFFFFFFu);
+
+    /* --- layer_synth_seq --- */
+    {
+        int d0[4] = { -95, -100, -200, -500 };
+        unsigned s0[4] = { 1, 6, 30, 50 };
+        unsigned e0[4] = { 10, 25, 40, 60 };
+        int d1[1] = { -25 };
+        unsigned s1[1] = { 5 };
+        unsigned e1[1] = { 12 };
+        int d2[2] = { -200, -500 };
+        unsigned s2[2] = { 5, 30 };
+        unsigned e2[2] = { 10, 40 };
+        int d3[2] = { -95, -500 };
+        unsigned s3[2] = { 1, 50 };
+        unsigned e3[2] = { 10, 60 };
+
+        /* Owner layer -100: after the last doc with depth >= -100. */
+        seq = -1.0;
+        CHECK(sr4_unicode_test_layer_seq(d0, s0, e0, 4, -100, &seq) == 1);
+        CHECK(seq == 25.5);
+        seq = -1.0;
+        CHECK(sr4_unicode_test_layer_seq(d1, s1, e1, 1, -100, &seq) == 1);
+        CHECK(seq == 12.5);
+        /* Every doc deeper than owner: before the first doc. */
+        seq = -1.0;
+        CHECK(sr4_unicode_test_layer_seq(d2, s2, e2, 2, -100, &seq) == 1);
+        CHECK(seq == 4.5);
+        /* Dialog (-500) alone is deeper; -95 still owns the synthetic layer. */
+        seq = -1.0;
+        CHECK(sr4_unicode_test_layer_seq(d3, s3, e3, 2, -100, &seq) == 1);
+        CHECK(seq == 10.5);
+        /* No docs: synthetic skipped this frame. */
+        seq = -1.0;
+        CHECK(sr4_unicode_test_layer_seq(d0, s0, e0, 0, -100, &seq) == 0);
+        CHECK(seq == 0.0);
+        CHECK(sr4_unicode_test_layer_seq(NULL, NULL, NULL, 0, -100, &seq) == 0);
+    }
+
+    /* --- stream_merge order --- */
+    {
+        unsigned rs[2] = { 2, 5 };
+        unsigned qs[3] = { 1, 3, 4 };
+        double keys[16];
+        int kinds[16];
+        int n;
+
+        n = sr4_unicode_test_stream_order(rs, 2, qs, 3, 3.5, 1, keys, kinds, 16);
+        CHECK(n == 6);
+        CHECK(keys[0] == 1.0 && kinds[0] == 1);
+        CHECK(keys[1] == 2.0 && kinds[1] == 0);
+        CHECK(keys[2] == 3.0 && kinds[2] == 1);
+        CHECK(keys[3] == 3.5 && kinds[3] == 2);
+        CHECK(keys[4] == 4.0 && kinds[4] == 1);
+        CHECK(keys[5] == 5.0 && kinds[5] == 0);
+
+        /* Synthetic before every engine event. */
+        n = sr4_unicode_test_stream_order(rs, 2, qs, 3, 0.5, 1, keys, kinds, 16);
+        CHECK(n == 6 && keys[0] == 0.5 && kinds[0] == 2 && keys[1] == 1.0 && kinds[1] == 1);
+
+        /* No synthetic item. */
+        n = sr4_unicode_test_stream_order(rs, 2, qs, 3, 3.5, 0, keys, kinds, 16);
+        CHECK(n == 5);
+        CHECK(keys[0] == 1.0 && keys[1] == 2.0 && keys[2] == 3.0 &&
+              keys[3] == 4.0 && keys[4] == 5.0);
+        CHECK(sr4_unicode_test_stream_order(rs, 0, qs, 0, 0.0, 0, keys, kinds, 16) == 0);
+
+        /* Deterministic tie order: record, then quad, then synthetic. */
+        {
+            unsigned r3[1] = { 3 };
+            unsigned q3[1] = { 3 };
+            n = sr4_unicode_test_stream_order(r3, 1, q3, 1, 2.5, 1, keys, kinds, 16);
+            CHECK(n == 3);
+            CHECK(keys[0] == 2.5 && kinds[0] == 2);
+            CHECK(keys[1] == 3.0 && kinds[1] == 0);
+            CHECK(keys[2] == 3.0 && kinds[2] == 1);
+        }
+
+        /* Capacity clamp. */
+        n = sr4_unicode_test_stream_order(rs, 2, qs, 3, 3.5, 1, keys, kinds, 3);
+        CHECK(n == 3 && keys[2] == 3.0 && kinds[2] == 1);
+    }
+}
+
+static void clip_put_i32(void *base, int byte_off, int v) {
+    memcpy((unsigned char *)base + byte_off, &v, 4);
+}
+
+static void test_unicode_clip(void) {
+    /* Engine active VINT scissor reader (doc+0x5d0 count, 1-based 16-byte
+     * entries at doc+16*N) and DIB clamp used by the overlay replay. */
+    int doc[0x600 / 4];
+    int l, t, r, b, out[4];
+
+    memset(doc, 0, sizeof(doc));
+
+    /* Null doc / count 0 / negative count -> no clip. */
+    l = t = r = b = -1;
+    CHECK(sr4_unicode_test_clip_from_doc(NULL, &l, &t, &r, &b) == 0);
+    CHECK(l == 0 && t == 0 && r == 0 && b == 0);
+    CHECK(sr4_unicode_test_clip_from_doc(doc, &l, &t, &r, &b) == 0);
+    clip_put_i32(doc, 0x5d0, -1);
+    CHECK(sr4_unicode_test_clip_from_doc(doc, &l, &t, &r, &b) == 0);
+
+    /* count 1 -> entry 1 at doc+0x10 (ignore a distinct entry 2 decoy). */
+    clip_put_i32(doc, 0x5d0, 1);
+    clip_put_i32(doc, 0x10 + 0, 100);
+    clip_put_i32(doc, 0x10 + 4, 150);
+    clip_put_i32(doc, 0x10 + 8, 500);
+    clip_put_i32(doc, 0x10 + 12, 373);
+    clip_put_i32(doc, 0x20 + 0, 1);
+    clip_put_i32(doc, 0x20 + 4, 2);
+    clip_put_i32(doc, 0x20 + 8, 3);
+    clip_put_i32(doc, 0x20 + 12, 4);
+    l = t = r = b = 0;
+    CHECK(sr4_unicode_test_clip_from_doc(doc, &l, &t, &r, &b) == 1);
+    CHECK(l == 100 && t == 150 && r == 500 && b == 373);
+
+    /* count 2 -> entry 2 at doc+0x20. */
+    clip_put_i32(doc, 0x5d0, 2);
+    CHECK(sr4_unicode_test_clip_from_doc(doc, &l, &t, &r, &b) == 1);
+    CHECK(l == 1 && t == 2 && r == 3 && b == 4);
+
+    /* count 8 -> entry 8 at doc+0x80. */
+    clip_put_i32(doc, 0x80 + 0, 20);
+    clip_put_i32(doc, 0x80 + 4, 40);
+    clip_put_i32(doc, 0x80 + 8, 300);
+    clip_put_i32(doc, 0x80 + 12, 200);
+    clip_put_i32(doc, 0x5d0, 8);
+    CHECK(sr4_unicode_test_clip_from_doc(doc, &l, &t, &r, &b) == 1);
+    CHECK(l == 20 && t == 40 && r == 300 && b == 200);
+
+    /* count 9 (engine stopped pushing at 8) -> entry 8, ignore entry 9. */
+    clip_put_i32(doc, 0x90 + 0, 7);
+    clip_put_i32(doc, 0x90 + 4, 7);
+    clip_put_i32(doc, 0x90 + 8, 70);
+    clip_put_i32(doc, 0x90 + 12, 70);
+    clip_put_i32(doc, 0x5d0, 9);
+    CHECK(sr4_unicode_test_clip_from_doc(doc, &l, &t, &r, &b) == 1);
+    CHECK(l == 20 && t == 40 && r == 300 && b == 200);
+
+    /* Zero-size / inverted / disjoint intersection -> CLIP_EMPTY. */
+    clip_put_i32(doc, 0x5d0, 1);
+    clip_put_i32(doc, 0x10 + 0, 100);
+    clip_put_i32(doc, 0x10 + 4, 150);
+    clip_put_i32(doc, 0x10 + 8, 100);
+    clip_put_i32(doc, 0x10 + 12, 373);
+    CHECK(sr4_unicode_test_clip_from_doc(doc, &l, &t, &r, &b) == 2);
+    clip_put_i32(doc, 0x10 + 8, 50);
+    CHECK(sr4_unicode_test_clip_from_doc(doc, &l, &t, &r, &b) == 2);
+    clip_put_i32(doc, 0x10 + 0, 0);
+    clip_put_i32(doc, 0x10 + 4, 0);
+    clip_put_i32(doc, 0x10 + 8, 0);
+    clip_put_i32(doc, 0x10 + 12, 0);
+    CHECK(sr4_unicode_test_clip_from_doc(doc, &l, &t, &r, &b) == 2);
+    /* NULL out pointers are tolerated. */
+    CHECK(sr4_unicode_test_clip_from_doc(doc, NULL, NULL, NULL, NULL) == 2);
+
+    /* --- clamp_clip_to (DIB 1920x1080) --- */
+    out[0] = out[1] = out[2] = out[3] = 0;
+    CHECK(sr4_unicode_test_clamp_clip(0, 10, 20, 30, 40, 1920, 1080, out) == 2);
+    CHECK(out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 0);
+    CHECK(sr4_unicode_test_clamp_clip(1, 100, 150, 500, 373, 1920, 1080, out) == 1);
+    CHECK(out[0] == 100 && out[1] == 150 && out[2] == 500 && out[3] == 373);
+    CHECK(sr4_unicode_test_clamp_clip(1, -50, -20, 500, 2000, 1920, 1080, out) == 1);
+    CHECK(out[0] == 0 && out[1] == 0 && out[2] == 500 && out[3] == 1080);
+    CHECK(sr4_unicode_test_clamp_clip(1, 0, 0, 1920, 1080, 1920, 1080, out) == 1);
+    CHECK(out[0] == 0 && out[1] == 0 && out[2] == 1920 && out[3] == 1080);
+    /* Entirely outside the DIB -> cull. */
+    CHECK(sr4_unicode_test_clamp_clip(1, 1920, 0, 2500, 100, 1920, 1080, out) == 0);
+    CHECK(sr4_unicode_test_clamp_clip(1, -300, 100, -10, 200, 1920, 1080, out) == 0);
+    CHECK(sr4_unicode_test_clamp_clip(1, 100, 1080, 300, 1200, 1920, 1080, out) == 0);
+    /* CLIP_EMPTY always culls; zero-size DIB culls everything. */
+    CHECK(sr4_unicode_test_clamp_clip(2, 10, 20, 300, 400, 1920, 1080, out) == 0);
+    CHECK(sr4_unicode_test_clamp_clip(1, 10, 20, 300, 400, 0, 0, out) == 0);
+    /* NULL out is tolerated. */
+    CHECK(sr4_unicode_test_clamp_clip(1, 10, 20, 300, 400, 1920, 1080, NULL) == 1);
+}
+
+/* ---- i18n lookup + sr4fix_trl bridge (cfg + engine language) ------------- */
+
+static int cfg_index_for_code(const char *code) {
+    int i;
+    for (i = 1; i <= sr4_lang_option_count(); i++) {
+        const char *c = sr4_lang_option_code(i);
+        if (c && strcmp(c, code) == 0) return i - 1;
+    }
+    return -1;
+}
+
+static void test_i18n_trl(void) {
+    static const char *en = "LANGUAGE";
+    /* Ukrainian "MOVA" (UTF-8). */
+    static const char *uk = "\xD0\x9C\xD0\x9E\xD0\x92\xD0\x90";
+    static const char *official[7] = { "fr", "de", "it", "es", "pl", "ru", "jp" };
+    static const struct { int idx; const char *code; } autoMap[7] = {
+        { 1, "es" }, { 2, "it" }, { 3, "jp" }, { 4, "de" },
+        { 5, "fr" }, { 10, "pl" }, { 12, "ru" }
+    };
+    const char *s;
+    int i, auto_idx, us_idx, uk_idx;
+
+    /* Engine language index accessor: -1 offline by default + test override. */
+    CHECK(sr4_loc_engine_lang_index() == -1);
+    sr4_loc_test_set_engine_lang_index(4);
+    CHECK(sr4_loc_engine_lang_index() == 4);
+    sr4_loc_test_set_engine_lang_index(99);
+    CHECK(sr4_loc_engine_lang_index() == 99);
+    sr4_loc_test_set_engine_lang_index(-2);
+    CHECK(sr4_loc_engine_lang_index() == -1);
+
+    /* Direct lookup basics (never NULL; uk arg wins for uk). */
+    CHECK(sr4_ui_i18n_count() > 0);
+    s = sr4_ui_i18n_lookup(en, uk, "uk");
+    CHECK(s != NULL && strcmp(s, uk) == 0);
+    s = sr4_ui_i18n_lookup(en, uk, "us");
+    CHECK(s != NULL && strcmp(s, en) == 0);
+    s = sr4_ui_i18n_lookup("SR4FIX NO SUCH KEY", uk, "de");
+    CHECK(s != NULL && strcmp(s, "SR4FIX NO SUCH KEY") == 0);
+    for (i = 0; i < 7; i++) {
+        s = sr4_ui_i18n_lookup(en, uk, official[i]);
+        CHECK(s != NULL && s[0] != 0);
+        if (s) CHECK(strcmp(s, uk) != 0);
+    }
+    /* Language-dialog body string (r130): present in all languages. */
+    {
+        const char *key = "Choose the interface language.";
+        const char *uk_body =
+            "\xD0\x92\xD0\xB8\xD0\xB1\xD0\xB5\xD1\x80\xD1\x96\xD1\x82\xD1\x8C\x20\xD0\xBC\xD0\xBE\xD0"
+            "\xB2\xD1\x83\x20\xD1\x96\xD0\xBD\xD1\x82\xD0\xB5\xD1\x80\xD1\x84\xD0\xB5\xD0\xB9\xD1\x81"
+            "\xD1\x83\x2E";
+        s = sr4_ui_i18n_lookup(key, uk_body, "uk");
+        CHECK(s != NULL && strcmp(s, uk_body) == 0);
+        s = sr4_ui_i18n_lookup(key, uk_body, "us");
+        CHECK(s != NULL && strcmp(s, key) == 0);
+        for (i = 0; i < 7; i++) {
+            s = sr4_ui_i18n_lookup(key, uk_body, official[i]);
+            CHECK(s != NULL && s[0] != 0 && strcmp(s, key) != 0 && strcmp(s, uk_body) != 0);
+        }
+    }
+    s = sr4_ui_i18n_lookup(NULL, NULL, "uk");
+    CHECK(s != NULL);
+    s = sr4_ui_i18n_lookup(NULL, NULL, "us");
+    CHECK(s != NULL);
+    s = sr4_ui_i18n_lookup(NULL, NULL, NULL);
+    CHECK(s != NULL);
+
+    auto_idx = cfg_index_for_code("auto");
+    us_idx = cfg_index_for_code("us");
+    uk_idx = cfg_index_for_code("uk");
+    CHECK(auto_idx >= 0 && us_idx > 0 && uk_idx > 0);
+    CHECK(strcmp(sr4_config_language_name(auto_idx), "auto") == 0);
+    CHECK(strcmp(sr4_config_language_name(us_idx), "us") == 0);
+    CHECK(strcmp(sr4_config_language_name(uk_idx), "uk") == 0);
+
+    /* Live cfg language wins over the engine index for every official code. */
+    sr4_loc_test_set_engine_lang_index(-2);
+    for (i = 0; i < 7; i++) {
+        int cfg = cfg_index_for_code(official[i]);
+        const char *want;
+        CHECK(cfg > 0);
+        g_sr4_cfg.ui_language = cfg;
+        /* Auto mapping would pick "us" for -1; force a conflicting engine
+         * index (4 = de) so this also proves the cfg code is used. */
+        sr4_loc_test_set_engine_lang_index(4);
+        want = sr4_ui_i18n_lookup(en, uk, official[i]);
+        s = sr4_ui_test_trl(en, uk);
+        CHECK(want != NULL && s != NULL && strcmp(s, want) == 0);
+        sr4_loc_test_set_engine_lang_index(-2);
+    }
+
+    /* us -> English. */
+    g_sr4_cfg.ui_language = us_idx;
+    sr4_loc_test_set_engine_lang_index(4);
+    CHECK(strcmp(sr4_ui_test_trl(en, uk), en) == 0);
+    sr4_loc_test_set_engine_lang_index(-2);
+
+    /* uk -> uk argument (non-empty); NULL/empty falls back to table/en. */
+    g_sr4_cfg.ui_language = uk_idx;
+    CHECK(strcmp(sr4_ui_test_trl(en, uk), uk) == 0);
+    {
+        const char *want = sr4_ui_i18n_lookup(en, NULL, "uk");
+        s = sr4_ui_test_trl(en, NULL);
+        CHECK(want != NULL && s != NULL && strcmp(s, want) == 0);
+        s = sr4_ui_test_trl(en, "");
+        CHECK(want != NULL && s != NULL && strcmp(s, want) == 0);
+    }
+    s = sr4_ui_test_trl(NULL, NULL);
+    CHECK(s != NULL);
+
+    /* auto -> engine language index mapping (0/-1/unknown -> us). */
+    g_sr4_cfg.ui_language = auto_idx;
+    for (i = 0; i < 7; i++) {
+        const char *want;
+        sr4_loc_test_set_engine_lang_index(autoMap[i].idx);
+        want = sr4_ui_i18n_lookup(en, uk, autoMap[i].code);
+        s = sr4_ui_test_trl(en, uk);
+        CHECK(want != NULL && s != NULL && strcmp(s, want) == 0);
+    }
+    sr4_loc_test_set_engine_lang_index(0);
+    CHECK(strcmp(sr4_ui_test_trl(en, uk), en) == 0);
+    sr4_loc_test_set_engine_lang_index(-1);
+    CHECK(strcmp(sr4_ui_test_trl(en, uk), en) == 0);
+    sr4_loc_test_set_engine_lang_index(99);
+    CHECK(strcmp(sr4_ui_test_trl(en, uk), en) == 0);
+    sr4_loc_test_set_engine_lang_index(-2);
+    CHECK(sr4_loc_engine_lang_index() == -1);
+    CHECK(strcmp(sr4_ui_test_trl(en, uk), en) == 0);
+
+    /* NULL en must stay safe (empty fallback, never NULL). */
+    s = sr4_ui_test_trl(NULL, uk);
+    CHECK(s != NULL);
+
+    g_sr4_cfg.ui_language = SR4_LANG_AUTO;
+}
+
+/* ---- r131 live language switch selftests (mapping, auto cache, offline) --- */
+
+static void test_loc_live_switch_selftest(void) {
+    /* index <-> code mapping (same table as the engine loader whitelist). */
+    CHECK(sr4_loc_lang_index_for_code("US") == 0);
+    CHECK(sr4_loc_lang_index_for_code("ES") == 1);
+    CHECK(sr4_loc_lang_index_for_code("IT") == 2);
+    CHECK(sr4_loc_lang_index_for_code("JP") == 3);
+    CHECK(sr4_loc_lang_index_for_code("DE") == 4);
+    CHECK(sr4_loc_lang_index_for_code("FR") == 5);
+    CHECK(sr4_loc_lang_index_for_code("PL") == 10);
+    CHECK(sr4_loc_lang_index_for_code("RU") == 12);
+    CHECK(sr4_loc_lang_index_for_code("ru") == 12);
+    CHECK(sr4_loc_lang_index_for_code("NL") == -1);
+    CHECK(sr4_loc_lang_index_for_code(NULL) == -1);
+    CHECK(strcmp(sr4_loc_lang_code_for_index(0), "US") == 0);
+    CHECK(strcmp(sr4_loc_lang_code_for_index(12), "RU") == 0);
+    CHECK(sr4_loc_lang_code_for_index(11) == NULL);
+
+    /* Whitelist clamp: only 0,1,2,3,4,5,10,12 survive; everything else -> 0. */
+    CHECK(sr4_loc_test_whitelist_index(0) == 0);
+    CHECK(sr4_loc_test_whitelist_index(1) == 1);
+    CHECK(sr4_loc_test_whitelist_index(2) == 2);
+    CHECK(sr4_loc_test_whitelist_index(3) == 3);
+    CHECK(sr4_loc_test_whitelist_index(4) == 4);
+    CHECK(sr4_loc_test_whitelist_index(5) == 5);
+    CHECK(sr4_loc_test_whitelist_index(10) == 10);
+    CHECK(sr4_loc_test_whitelist_index(12) == 12);
+    CHECK(sr4_loc_test_whitelist_index(6) == 0);   /* NL */
+    CHECK(sr4_loc_test_whitelist_index(9) == 0);   /* CZ */
+    CHECK(sr4_loc_test_whitelist_index(11) == 0);  /* KO */
+    CHECK(sr4_loc_test_whitelist_index(13) == 0);  /* CH */
+    CHECK(sr4_loc_test_whitelist_index(-1) == 0);
+    CHECK(sr4_loc_test_whitelist_index(99) == 0);
+
+    /* Auto resolver: cached boot index wins only when boot config was auto. */
+    sr4_loc_test_reset_boot_auto();
+    CHECK(sr4_loc_resolve_auto_index() == 0); /* offline -> US fallback */
+    sr4_loc_test_set_boot_auto(1, 4);
+    CHECK(sr4_loc_resolve_auto_index() == 4);
+    sr4_loc_test_set_boot_auto(1, 12);
+    CHECK(sr4_loc_resolve_auto_index() == 12);
+    sr4_loc_test_set_boot_auto(1, 0);
+    CHECK(sr4_loc_resolve_auto_index() == 0);
+    sr4_loc_test_set_boot_auto(1, 6); /* NL not whitelisted -> ignore cache, fallback */
+    CHECK(sr4_loc_resolve_auto_index() == 0);
+    sr4_loc_test_set_boot_auto(1, -1); /* no cache -> fallback offline */
+    CHECK(sr4_loc_resolve_auto_index() == 0);
+    sr4_loc_test_set_boot_auto(0, 4); /* explicit boot: cached value ignored */
+    CHECK(sr4_loc_resolve_auto_index() == 0);
+    sr4_loc_test_reset_boot_auto();
+
+    /* Offline switch API + last-switch query state. */
+    CHECK(sr4_loc_switch_available() == 0);
+    CHECK(sr4_loc_switch_engine_language("DE", 4) == 0);
+    CHECK(sr4_loc_last_switch_ok() == 0);
+    CHECK(strcmp(sr4_loc_last_switch_code(), "DE") == 0);
+    CHECK(sr4_loc_last_switch_index() == 4);
+    sr4_loc_test_set_last_switch(1, "jp", 3);
+    CHECK(sr4_loc_last_switch_ok() == 1);
+    CHECK(strcmp(sr4_loc_last_switch_code(), "JP") == 0);
+    CHECK(sr4_loc_last_switch_index() == 3);
+    sr4_loc_test_set_last_switch(0, "", -1);
+    CHECK(sr4_loc_last_switch_ok() == 0);
+    CHECK(strcmp(sr4_loc_last_switch_code(), "") == 0);
+    CHECK(sr4_loc_last_switch_index() == -1);
+
+    /* cfg language offline: save succeeds, live switch fails (restart). */
+    CHECK(sr4_config_set("language", "de") == 1 && g_sr4_cfg.ui_language == 3);
+    CHECK(sr4_loc_last_switch_ok() == 0 && strcmp(sr4_loc_last_switch_code(), "DE") == 0 &&
+          sr4_loc_last_switch_index() == 4);
+    CHECK(sr4_config_set("language", "auto") == 1 && g_sr4_cfg.ui_language == SR4_LANG_AUTO);
+    CHECK(sr4_loc_last_switch_ok() == 0 && strcmp(sr4_loc_last_switch_code(), "US") == 0 &&
+          sr4_loc_last_switch_index() == 0);
+    sr4_loc_test_set_last_switch(1, "US", 0);
+    CHECK(sr4_loc_last_switch_ok() == 1);
+    sr4_loc_test_set_last_switch(0, "", -1);
+}
+
 static void test_install_safe(void) {
     /* The test executable is not sr_hv.exe: install must fail cleanly. */
     g_sr4_backend = SR4_BACKEND_STEAM;
@@ -695,6 +1183,10 @@ int main(void) {
     test_label_coverage();
     test_unicode_overlay_helpers();
     test_unicode_search();
+    test_unicode_layer();
+    test_unicode_clip();
+    test_i18n_trl();
+    test_loc_live_switch_selftest();
     test_install_safe();
 
     printf("== test_ui: %d ok, %d failed ==\n", g_ok, g_fail);

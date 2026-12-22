@@ -35,6 +35,8 @@ int sr4_ui_test_gameid_matches(unsigned long long gameid, unsigned int appid);
  * (excluding the trailing NUL), or 0. */
 int sr4_ui_test_label(const char *in, int in_len, const char *suffix,
                       unsigned char *out, int cap);
+/* sr4fix_trl lookup for the current cfg/engine language without a Lua state. */
+const char *sr4_ui_test_trl(const char *en, const char *uk);
 #endif
 
 #endif /* SR4_UI_H */

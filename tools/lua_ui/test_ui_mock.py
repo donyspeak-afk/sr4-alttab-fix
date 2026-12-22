@@ -11,6 +11,7 @@ Usage:
 """
 from __future__ import annotations
 
+import re
 import sys
 import traceback
 from pathlib import Path
@@ -47,6 +48,60 @@ def check_generated(patched: dict[str, str]) -> None:
             )
 
 
+_INSERT_CALL_RE = re.compile(
+    r'vint_insert_values_in_string\(\s*"[^"]+"\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)'
+)
+_INSERT_VALUES_ASSIGN_RE = re.compile(
+    r"^[ \t]*(?:local[ \t]+)?(values|insert_values)[ \t]*=[ \t]*\{[ \t]*\[0\][ \t]*=[ \t]*(.*?)[ \t]*,?[ \t]*\}[ \t]*$"
+)
+_INSERT_INLINE_TABLE_RE = re.compile(
+    r'vint_insert_values_in_string\(\s*"[^"]+"\s*,\s*\{[^}\n]*\[0\][^}\n]*\}'
+)
+
+
+def check_insert_values_wrapped(patched: dict[str, str]) -> None:
+    """Issue 13 Lua regression: every dynamic player/friend/login name passed
+    to vint_insert_values_in_string() must be wrapped in Sr4_make_label() so
+    the engine receives a 0x81 compact-wide blob instead of raw UTF-8 bytes
+    (which the formatter widens as Latin-1 -> mojibake)."""
+    expected = {
+        "main_menu_common.lua": 1,
+        "pause_invite_friends.lua": 2,
+        "game_lobby.lua": 4,
+    }
+    counts: dict[str, int] = {name: 0 for name in expected}
+    problems: list[str] = []
+    for name, src in patched.items():
+        used_vars = set(_INSERT_CALL_RE.findall(src))
+        if not used_vars:
+            continue
+        for line_no, line in enumerate(src.splitlines(), 1):
+            m = _INSERT_VALUES_ASSIGN_RE.match(line)
+            if not m:
+                continue
+            var, expr = m.group(1), m.group(2).strip()
+            if var not in used_vars:
+                continue
+            if name in counts:
+                counts[name] += 1
+            if not (expr.startswith("Sr4_make_label(") and expr.endswith(")")):
+                problems.append(f"{name}:{line_no}: raw {var} value: {expr}")
+        for m in _INSERT_INLINE_TABLE_RE.finditer(src):
+            if "Sr4_make_label(" not in m.group(0):
+                problems.append(f"{name}: unwrapped inline value table: {m.group(0)}")
+    for name, want in expected.items():
+        if counts.get(name, 0) != want:
+            problems.append(
+                f"{name}: expected {want} vint_insert_values_in_string value tables, "
+                f"found {counts.get(name, 0)}"
+            )
+    if problems:
+        raise SystemExit(
+            "issue 13 Lua regression (values inserted via vint_insert_values_in_string "
+            "must be wrapped in Sr4_make_label):\n  " + "\n  ".join(problems)
+        )
+
+
 def make_lua(lua51, srcs: dict[str, str], env_src: str, test_src: str):
     lua = lua51.LuaRuntime(unpack_returned_tuples=True)
     lua.execute(env_src)
@@ -61,6 +116,7 @@ def main() -> int:
     originals = patch_lua.load_originals(patch_lua.DEFAULT_ORIGINALS)
     patched = patch_lua.patch_all(originals)
     check_generated(patched)
+    check_insert_values_wrapped(patched)
 
     env_src = (HERE / "mock_env.lua").read_text(encoding="utf-8")
     test_src = (HERE / "test_ui_mock.lua").read_text(encoding="utf-8")

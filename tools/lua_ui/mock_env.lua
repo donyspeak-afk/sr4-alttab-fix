@@ -142,6 +142,7 @@ function ENV.default_conf()
 		coop_starting = false,
 		coop_active = false,
 		cfg_save_ok = true,
+		lang_live_ok = true,
 		syslink = false,
 		online_privilege = true,
 		native_responder = false,
@@ -194,8 +195,11 @@ function ENV.clear_events()
 		epic_refresh_last = nil,
 		crumbs = {}, tween_props = {}, tween_last = {}, mouse_adds = {},
 		inputs = {}, highlights = {}, confirm_calls = {}, coop_infos = {},
+		trl_calls = {},
+		dialog_open_many = {}, dialog_creates = {},
 		search_begin = {}, search_show = {}, search_end = {},
 		search = { active = false, x = 0, y = 0, w = 0, placeholder = "", query = "", revision = 0 },
+		events = {},
 	}
 end
 
@@ -215,6 +219,10 @@ function ENV.reset()
 	ENV.delay_stop_value = nil
 	ENV.delay_stop_after = nil
 	ENV.on_delay = nil
+	ENV.simulate_intro_anim = false
+	ENV.simulate_label_blob = false
+	ENV.trl = nil
+	ENV.trl_auto = nil
 	ENV.clear_events()
 	_rawset(_G, "Online_validator_result", 0)
 	-- Native friend-list row colours (runtime-overridden by Sr4_apply_colors).
@@ -237,6 +245,19 @@ function ENV.getg(k) return _G[k] end
 function ENV.setg(k, v) _G[k] = v end
 function ENV.call(k, ...) return _G[k](...) end
 function ENV.is_table(t) return _type(t) == "table" end
+
+-- Simulates a script's dynamic global (e.g. Current_ticker defined by
+-- vdo_newsticker.lua) so _GetAnyGlobalSilent() can find it.
+function ENV.set_dynamic_global(chunk, k, v)
+	if _DynamicGlobals[chunk] == nil then _DynamicGlobals[chunk] = {} end
+	_rawset(_DynamicGlobals[chunk], k, v)
+end
+
+function ENV.make_mock_ticker()
+	local t = { build_calls = 0 }
+	function t:build() self.build_calls = self.build_calls + 1 end
+	return t
+end
 
 -- ---------------------------------------------------------------------------
 -- Assertions
@@ -307,13 +328,34 @@ end
 
 local LIST = {}
 function LIST:draw_items(data, selection, width, max_buttons, ...)
+	local extra = { ... }
+	local font_scale = extra[1]
+	local force_width = extra[2]
+	local animate_list = extra[3]
 	self.drawn = data
 	self.data = data
 	self.selection = selection or 1
 	if data[self.selection] ~= nil then
 		self.id = data[self.selection].id
 	end
-	H.draws[#H.draws + 1] = { data = data, selection = selection, width = width, max_buttons = max_buttons }
+	-- Optional simulation of Vdo_mega_list's intro animation: default draw
+	-- (animate_list nil/true) blocks cursor/selection until finished; the
+	-- explicit animate_list=false in-place redraw does not.
+	if ENV.simulate_intro_anim == true then
+		self.intro_anim = (animate_list ~= false)
+	end
+	H.draws[#H.draws + 1] = {
+		data = data, selection = selection, width = width, max_buttons = max_buttons,
+		font_scale = font_scale, force_width = force_width, animate_list = animate_list,
+		extra = extra,
+	}
+	H.events[#H.events + 1] = {
+		name = "draw_items", selection = selection, animate_list = animate_list,
+		count = #data, max_buttons = max_buttons,
+	}
+end
+function LIST:finish_intro_anim()
+	self.intro_anim = false
 end
 function LIST:return_data() return self.drawn end
 function LIST:return_selected_data()
@@ -321,7 +363,10 @@ function LIST:return_selected_data()
 	return row or {}
 end
 function LIST:get_selection() return self.selection or 1 end
-function LIST:set_selection(i) self.selection = i end
+function LIST:set_selection(i)
+	if ENV.simulate_intro_anim == true and self.intro_anim == true then return end
+	self.selection = i
+end
 function LIST:get_id()
 	local row = self.drawn and self.drawn[self.selection or 1]
 	if row ~= nil then return row.id end
@@ -331,6 +376,7 @@ function LIST:set_visible(v) self.visible = v end
 function LIST:get_button_index(h) return ENV.button_targets[h] or 0 end
 function LIST:move_cursor(direction, snap)
 	if direction == nil or direction == 0 then return end
+	if ENV.simulate_intro_anim == true and self.intro_anim == true then return end
 	local n = self.drawn and #self.drawn or 0
 	if n == 0 then return end
 	local s = (self.selection or 1) + direction
@@ -438,6 +484,7 @@ function ENV.reset_widgets()
 	LIST.id = nil
 	LIST.visible = nil
 	LIST.on_move_cursor = nil
+	LIST.intro_anim = false
 	HEADER.text = nil
 	HEADER.crumb = nil
 	HEADER.handle = 1
@@ -487,7 +534,15 @@ ONLINE_VALIDATOR_IN_PROGRESS = 0
 ONLINE_VALIDATOR_PASSED = 1
 MENU_TITLE_NOTICE = "MENU_TITLE_NOTICE"
 MENU_TITLE_WARNING = "MENU_TITLE_WARNING"
+DIALOG_PRIORITY_INFORMATION = 0
 DIALOG_PRIORITY_ACTION = 1
+DIALOG_PRIORITY_GAME_CRITICAL = 2
+DIALOG_PRIORITY_SYSTEM_CRITICAL = 3
+DIALOG_WIDGET_TYPE_OPTION = 0
+DIALOG_WIDGET_TYPE_TITLE = 1
+DIALOG_WIDGET_TYPE_TEXT = 2
+DIALOG_WIDGET_TYPE_IMAGE = 3
+DIALOG_WIDGET_TYPE_SPINNER = 4
 LIST_FONT_SCALE = 1
 BG_TYPE_VIDEO = 1
 BG_TYPE_PAUSE = 2
@@ -545,9 +600,14 @@ function sr4fix_cfg_get(key)
 end
 function sr4fix_cfg_set(key, value)
 	H.cfg_sets[#H.cfg_sets + 1] = { key = key, value = _tostring(value) }
+	H.events[#H.events + 1] = { name = "cfg_set", key = key, value = _tostring(value) }
 	if CONF.cfg_save_ok == false then return false end
 	CFG[key] = _tostring(value)
 	return true
+end
+function sr4fix_lang_live_ok()
+	H.lang_live_calls = (H.lang_live_calls or 0) + 1
+	return CONF.lang_live_ok ~= false
 end
 function sr4fix_lang_count() return #ENV.lang_options end
 function sr4fix_lang_code(i)
@@ -558,16 +618,90 @@ function sr4fix_lang_name(i)
 	local e = ENV.lang_options[tonumber(i) or 0]
 	return e and e.name or nil
 end
+function sr4fix_trl(en, uk)
+	H.trl_calls[#H.trl_calls + 1] = { en = en, uk = uk }
+	if ENV.trl == nil then return nil end
+	if _type(ENV.trl) == "function" then
+		return ENV.trl(en, uk)
+	end
+	if _type(ENV.trl) == "table" then
+		local lang = CFG.language or "auto"
+		if lang == "auto" then lang = ENV.trl_auto or "en" end
+		if lang == "uk" then return uk end
+		local entry = ENV.trl[en]
+		if entry == nil then return nil end
+		if _type(entry) == "table" then return entry[lang] end
+		return entry
+	end
+	return nil
+end
+-- Compact-wide 0x81 blob encoder mirroring ui_label_encode_blob in sr4_ui.c.
+-- Used only when ENV.simulate_label_blob is enabled so tests can distinguish
+-- values that went through Sr4_make_label/sr4fix_label from raw UTF-8 strings.
+local function utf8_codepoints(s)
+	local cps = {}
+	local i = 1
+	local n = #s
+	while i <= n do
+		local b = string.byte(s, i)
+		local cp, len
+		if b < 0x80 then cp, len = b, 1
+		elseif b >= 0xC0 and b < 0xE0 then cp, len = b - 0xC0, 2
+		elseif b >= 0xE0 and b < 0xF0 then cp, len = b - 0xE0, 3
+		elseif b >= 0xF0 and b < 0xF8 then cp, len = b - 0xF0, 4
+		else cp, len = 0xFFFD, 1 end
+		for k = 1, len - 1 do
+			local b2 = string.byte(s, i + k)
+			if b2 == nil or b2 < 0x80 or b2 >= 0xC0 then
+				cp, len = 0xFFFD, 1
+				break
+			end
+			cp = cp * 64 + (b2 - 0x80)
+		end
+		cps[#cps + 1] = cp
+		i = i + len
+	end
+	return cps
+end
+
+function ENV.make_label_blob(s)
+	local out = { string.char(0x81) }
+	for _, cp in _ipairs(utf8_codepoints(_tostring(s or ""))) do
+		local units
+		if cp > 0xFFFF then
+			cp = cp - 0x10000
+			units = { 0xD800 + math.floor(cp / 1024), 0xDC00 + (cp % 1024) }
+		else
+			units = { cp }
+		end
+		for _, u in _ipairs(units) do
+			local lo = u % 256
+			local hi = math.floor(u / 256) % 256
+			local flag = 1
+			if lo == 0 then flag = flag + 2; lo = 255 end
+			if hi == 0 then flag = flag + 4; hi = 255 end
+			out[#out + 1] = string.char(flag, lo, hi)
+		end
+	end
+	out[#out + 1] = string.char(0x80)
+	return table.concat(out)
+end
+
 function sr4fix_label(s, suffix)
 	if s == nil then s = "" end
 	if suffix == nil then suffix = "" end
 	H.label_calls[#H.label_calls + 1] = { name = s, suffix = suffix }
-	if suffix == "" then return s end
-	return _tostring(s) .. suffix
+	local text = _tostring(s) .. suffix
+	if ENV.simulate_label_blob == true then
+		return ENV.make_label_blob(text)
+	end
+	return text
 end
 -- C overlay bottom description line (pause CO-OP sr4fix.ini rows).
 function sr4fix_coop_info(s)
-	H.coop_infos[#H.coop_infos + 1] = _tostring(s or "")
+	local txt = _tostring(s or "")
+	H.coop_infos[#H.coop_infos + 1] = txt
+	H.events[#H.events + 1] = { name = "coop_info", value = txt }
 end
 function ENV.coop_info()
 	return H.coop_infos[#H.coop_infos]
@@ -746,7 +880,7 @@ function game_is_connected_to_network() return CONF.connected_network == true en
 function game_is_connected_to_internet() return CONF.connected_internet == true end
 function game_is_connected_to_service() return CONF.connected_service ~= false end
 function game_is_signed_in() return CONF.signed_in ~= false end
-function game_lobby_get_remote_player_name() return "RemotePlayer" end
+function game_lobby_get_remote_player_name() return CONF.remote_player_name or "RemotePlayer" end
 function game_show_coop_partner_gamercard() end
 function game_get_coop_join_type() return 0 end
 function game_get_coop_friendly_fire() return 0 end
@@ -760,6 +894,8 @@ function main_menu_check_messages() H.misc[#H.misc + 1] = { "check_messages" } e
 function game_get_is_host() return CONF.is_host == true end
 function game_is_syslink() return CONF.syslink == true end
 function game_coop_get_starting_coop() return CONF.coop_starting == true end
+function game_coop_get_starting_syslink() return CONF.coop_starting_syslink == true end
+function silverlink_get_login() return CONF.login_name or "Player" end
 function game_get_party_member_count() return 1 end
 function game_show_coop_gamercard(i) H.gamercard[#H.gamercard + 1] = i end
 function game_coop_start_new_syslink() H.misc[#H.misc + 1] = { "start_new_syslink" } end
@@ -787,12 +923,69 @@ function get_hvs_voice_coop_mode_override() return -1 end
 -- UI / dialogs / screens
 function dialog_box_message(title, body, ...)
 	H.dialogs[#H.dialogs + 1] = { title = title, body = body, args = { ... } }
+	H.events[#H.events + 1] = { name = "dialog_message", title = title, body = body }
 end
 function dialog_box_confirmation(title, body, cb, ...)
 	H.confirm_calls[#H.confirm_calls + 1] = cb
 	H.dialogs[#H.dialogs + 1] = { title = title, body = body, cb = cb, confirmation = true, args = { ... } }
+	H.events[#H.events + 1] = { name = "dialog_confirmation", title = title, body = body, cb = cb }
 end
-function dialog_box_open(...) H.dialogs[#H.dialogs + 1] = { open = { ... } } end
+function dialog_box_open(...)
+	H.dialogs[#H.dialogs + 1] = { open = { ... } }
+	H.events[#H.events + 1] = { name = "dialog_open" }
+end
+-- Native binding stub: the real dialog_box_create_internal reads exactly four
+-- option strings at arguments 7..10 and returns a dialog handle. Record the
+-- call so integration tests can inspect the labels/header/body/default.
+function dialog_box_create_internal(header, body, callback, priority, is_confirmation, is_spinner, opt0, opt1, opt2, opt3, default, is_close_on_death, is_close_on_damage, is_close_on_mission_end, back_option)
+	local handle = ENV.next_handle
+	ENV.next_handle = ENV.next_handle + 1
+	local options = {}
+	if opt0 ~= nil then options[#options + 1] = opt0 end
+	if opt1 ~= nil then options[#options + 1] = opt1 end
+	if opt2 ~= nil then options[#options + 1] = opt2 end
+	if opt3 ~= nil then options[#options + 1] = opt3 end
+	local rec = {
+		handle = handle,
+		header = header, body = body, callback = callback, priority = priority,
+		is_confirmation = is_confirmation, is_spinner = is_spinner,
+		options = options, option_count = #options,
+		default = default,
+		is_close_on_death = is_close_on_death,
+		is_close_on_damage = is_close_on_damage,
+		is_close_on_mission_end = is_close_on_mission_end,
+		back_option = back_option,
+	}
+	H.dialog_creates[#H.dialog_creates + 1] = rec
+	H.dialogs[#H.dialogs + 1] = { create = rec }
+	H.events[#H.events + 1] = { name = "dialog_create", handle = handle }
+	return handle
+end
+-- Plan B opener stub for SR4 FIX integration tests. The real implementation
+-- lives in patched dialog.lua and is exercised by the isolated dialog harness
+-- tests; here we record the arguments and route the first four labels through
+-- the native binding stub (so one dialog open = one dialog_create entry).
+function dialog_box_open_many(header, body, labels, callback, default, priority)
+	local rec = {
+		header = header, body = body, labels = labels,
+		callback = callback, default = default, priority = priority,
+	}
+	H.dialog_open_many[#H.dialog_open_many + 1] = rec
+	if labels == nil or #labels < 1 then
+		H.events[#H.events + 1] = { name = "dialog_open_many", handle = nil }
+		return nil
+	end
+	local handle = dialog_box_create_internal(header, body,
+		callback or "dialog_box_do_nothing",
+		priority or DIALOG_PRIORITY_ACTION, false, false,
+		labels[1], labels[2], labels[3], labels[4],
+		default or 0, true, false, true, -1)
+	rec.handle = handle
+	H.events[#H.events + 1] = { name = "dialog_open_many", handle = handle }
+	return handle
+end
+-- Simulates the engine formatter.  The value is concatenated verbatim, so a
+-- compact-wide 0x81 blob passed by Sr4_make_label() stays intact byte-for-byte.
 function vint_insert_values_in_string(tag, vals)
 	local v = vals and vals[0]
 	return _tostring(tag) .. "|" .. _tostring(v)

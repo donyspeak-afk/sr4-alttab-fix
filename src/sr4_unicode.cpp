@@ -36,9 +36,13 @@
 #include <stdint.h>
 #include <wchar.h>
 #include <limits.h>
+#include <math.h>
 
 #include "sr4_log.h"
 #include "sr4_unicode.h"
+extern "C" {
+#include "sr4_hooks.h"
+}
 
 namespace {
 
@@ -67,6 +71,38 @@ const unsigned kRvaGlyphToUnicode = 0x4B69E0u; /* glyph code -> real Unicode uni
 const int kMaxRecords = 128;
 const int kMaxText    = 512; /* UTF-16 units per queued run */
 const int kMaxFormats = 16;
+
+/* ---- ordered layer capture (r130_R2_overlay_research.md §8.2) ----
+ * The overlay intercepts non-ASCII text runs and paints them after the engine
+ * frame, so it has no draw order relative to the engine's own quads (dialog
+ * panels, save_warning black, screen_fade, ...). We hook the document render
+ * entry (0xce2070) and the quad/sprite draw (0x5044f0) to capture the engine's
+ * quad draws in the same monotonic sequence as the queued text records, then
+ * replay the event stream into the DIB at Present: when a quad is reached the
+ * DIB batch is flushed and the quad is applied to the already-rasterised
+ * overlay pixels inside its screen rectangle (erase for opaque, premultiplied
+ * colour-lerp for translucent). Text drawn later is unaffected. */
+const unsigned kRvaDocRender = 0xCE2070u;  /* document render entry (doc, dl) */
+const unsigned kRvaQuadDraw  = 0x5044F0u;  /* iface+0x48 quad/sprite draw */
+const int kDocDepthOffset = 0x5d8;         /* int32 document_depth in doc */
+const int kMaxQuads = 512;
+const int kMaxDocs  = 64;
+const int kOwnerDepth  = -100;             /* owner layer of synthetic info/search */
+const int kDialogDepth = -450;             /* doc depth <= this means a dialog is visible */
+
+/* Verified 16-byte prologues (instruction boundaries, no RIP-relative operands).
+ * 0xce2070: mov rax,rsp; mov [rax+0x18],rbx; mov [rax+0x20],rdi; push rbp;
+ *           lea rbp,[rax-0x5f]
+ * 0x5044f0: mov rax,rsp; push rbx; push rbp; push rsi; push rdi; push r14;
+ *           sub rsp,0xe0 */
+const unsigned char kDocPrologue[16] = {
+    0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x18, 0x48, 0x89, 0x78, 0x20,
+    0x55, 0x48, 0x8D, 0x68, 0xA1
+};
+const unsigned char kQuadPrologue[16] = {
+    0x48, 0x8B, 0xC4, 0x53, 0x55, 0x56, 0x57, 0x41, 0x56, 0x48, 0x81, 0xEC,
+    0xE0, 0x00, 0x00, 0x00
+};
 
 /* DirectWrite font sizes (px at 96 DPI) that reproduce the native VF3 text
  * metrics (font cell heights: body 33, header 93, ug-debug 20).  Tuned against
@@ -102,6 +138,30 @@ float g_dx_body = 0.0f, g_dy_body = -2.0f;
 float g_dx_header = 0.0f, g_dy_header = -20.0f;
 float g_dx_other = 0.0f, g_dy_other = 0.0f;
 
+/* ---- active VINT clip capture (r131_overlay_clip.md) ----
+ * The engine clips VINT children with a D3D11 scissor pushed by 0xCE2B50
+ * (clip element) onto a per-document stack: int32 count at doc+0x5D0 and
+ * 1-based 16-byte {left,top,right,bottom} entries in back-buffer pixels at
+ * doc+16*N (entry 1 = doc+0x10, entry 8 = doc+0x80). For count > 8 the engine
+ * stops issuing scissor calls, so entry 8 is the last applied scissor. The
+ * callback hooks capture the active scissor per text run / quad; Present
+ * replay then applies it, because the engine scissor state is gone by then
+ * and the overlay draws after the engine frame. */
+const int kDocClipCountOffset = 0x5d0; /* int32 active clip stack count */
+const int kDocClipEntryStride = 16;    /* 4 x int32, 1-based; entry N at doc+16*N */
+const int kDocClipMax         = 8;     /* engine stops pushing scissor at count>=8 */
+
+enum ClipKind : unsigned char {
+    CLIP_NONE  = 0, /* no VINT clip active: draw unclipped */
+    CLIP_RECT  = 1, /* draw clipped to l,t,r,b in back-buffer pixels */
+    CLIP_EMPTY = 2  /* active clip is empty/disjoint: cull the record */
+};
+
+struct ClipInfo {
+    int l, t, r, b;      /* back-buffer pixels; meaningful when kind == CLIP_RECT */
+    unsigned char kind;
+};
+
 struct DrawRec {
     float x;
     float y;
@@ -109,12 +169,39 @@ struct DrawRec {
     float color[4];  /* straight RGBA 0..1 */
     int   cls;       /* 0 body, 1 header, 2 other (for logging/tuning) */
     int   len;       /* UTF-16 units */
+    unsigned int seq;   /* shared monotonic frame event sequence */
+    unsigned char flag; /* text_cb_hook flag argument (debug only) */
+    ClipInfo clip;   /* active VINT scissor at callback time */
     wchar_t text[kMaxText];
+};
+
+struct QuadEvent {
+    unsigned int seq;
+    float depth;     /* current document depth when the quad was drawn */
+    float l, t, r, b;/* screen-space AABB in back-buffer pixels */
+    float rgba[4];   /* straight RGBA 0..1 (TLS render colour at draw time) */
+    int atlas;       /* ecx argument (-1 = blank) */
+    ClipInfo clip;   /* active VINT scissor when quad was drawn */
+};
+
+struct DocEvent {
+    int depth;       /* *(int *)(doc + 0x5d8) */
+    unsigned int start_seq;
+    unsigned int end_seq;
+};
+
+struct StreamItem {
+    double key;
+    int kind;        /* 0 text record, 1 quad, 2 synthetic */
+    int idx;
 };
 
 typedef void (__fastcall *fn_text_cb)(int style, const wchar_t *text, int start,
                                       int count, const void *blockA,
                                       const float *pos, unsigned char flag);
+typedef void (__fastcall *fn_doc_render)(void *doc, int a2);
+typedef void (__fastcall *fn_quad_draw)(int atlas, const float *q6, const float *pos,
+                                        const int *src, const int *cell);
 typedef void (__fastcall *fn_color_get)(void *renderer, float *out);
 typedef void *(__fastcall *fn_font_lookup)(int index);
 typedef bool (__fastcall *fn_measure_pair)(int *out, wchar_t cur, wchar_t next, int style);
@@ -133,6 +220,40 @@ SRWLOCK g_q_lock = SRWLOCK_INIT;
 DrawRec g_queue[kMaxRecords];
 int g_q_count = 0;
 DrawRec g_draw_local[kMaxRecords];
+
+/* Ordered layer event capture (guarded by g_q_lock, drained in draw_overlay). */
+volatile LONG g_event_seq = 0;      /* shared monotonic text/quad sequence */
+QuadEvent g_quads[kMaxQuads];
+int g_quad_count = 0;
+QuadEvent g_quads_local[kMaxQuads];
+DocEvent g_docs[kMaxDocs];
+int g_doc_count = 0;
+DocEvent g_docs_local[kMaxDocs];
+volatile LONG g_layer_hooks_ok = 0;
+volatile LONG g_dialog_visible_this_frame = 0;
+volatile LONG g_quad_overflow_logged = 0;
+volatile LONG g_doc_overflow_logged = 0;
+volatile LONG g_quad_logged = 0;
+volatile LONG g_frame_events_logged = 0;
+__declspec(thread) int t_doc_depth = 0; /* current thread's document depth */
+__declspec(thread) int t_doc_nest = 0;  /* doc render nesting depth */
+__declspec(thread) void *t_current_doc = nullptr; /* doc being rendered on this thread */
+fn_doc_render g_orig_doc_render = nullptr;
+fn_quad_draw g_orig_quad_draw = nullptr;
+
+/* Bounded clip diagnostics (SR4_LOG_DEBUG, verbose=1 only): first few clipped
+ * text/quad records, first distinct docs seen at text callbacks and first
+ * frames with any clip activity. Normal frames log nothing. */
+const int kClipTextLogMax  = 24; /* clipped text records per session */
+const int kClipQuadLogMax  = 8;  /* clipped quad records per session */
+const int kClipDocLogMax   = 16; /* distinct docs seen in text_cb_hook */
+const int kClipFrameLogMax = 12; /* frames with non-trivial clip state */
+volatile LONG g_clip_text_logged = 0;
+volatile LONG g_clip_quad_logged = 0;
+volatile LONG g_clip_frame_logged = 0;
+SRWLOCK g_clip_doc_lock = SRWLOCK_INIT;
+void *g_clip_docs_logged[kClipDocLogMax] = { nullptr };
+int g_clip_doc_n = 0;
 
 /* Persistent bottom info line (UTF-16, set by Lua via sr4fix_coop_info). */
 SRWLOCK g_info_lock = SRWLOCK_INIT;
@@ -242,6 +363,282 @@ bool g_d2d_ready = false;
 volatile LONG g_draw_logged = 0;
 volatile LONG g_hook_logged = 0;
 volatile LONG g_blend_error_logged = 0;
+
+/* ------------------------------------------- ordered layer helpers (pure) */
+
+/* Screen-space AABB of a draw-list cmd 3 quad (0x5044f0). The engine writes
+ * the four vertex positions (verified from the disassembly at
+ * 0x504732-0x5047d0):
+ *   v0 = pos
+ *   v1 = pos + (q6[0]*w0 + q6[2], q6[3]*w0 + q6[5])
+ *   v2 = pos + (q6[1]*h0 + q6[2], q6[4]*h0 + q6[5])
+ *   v3 = v1 + v2 - v0
+ * with w0 = (float)cell[0], h0 = (float)cell[1]. */
+static void quad_aabb(const float q6[6], const float pos[2], const int cell[2], float out[4]) {
+    float w0 = (float)cell[0];
+    float h0 = (float)cell[1];
+    float ax = q6[0] * w0 + q6[2];
+    float ay = q6[3] * w0 + q6[5];
+    float bx = q6[1] * h0 + q6[2];
+    float by = q6[4] * h0 + q6[5];
+    float xs[4], ys[4];
+    float l, t, r, b;
+    int i;
+    xs[0] = pos[0];           ys[0] = pos[1];
+    xs[1] = pos[0] + ax;      ys[1] = pos[1] + ay;
+    xs[2] = pos[0] + bx;      ys[2] = pos[1] + by;
+    xs[3] = pos[0] + ax + bx; ys[3] = pos[1] + ay + by;
+    l = r = xs[0];
+    t = b = ys[0];
+    for (i = 1; i < 4; i++) {
+        if (xs[i] < l) l = xs[i];
+        if (xs[i] > r) r = xs[i];
+        if (ys[i] < t) t = ys[i];
+        if (ys[i] > b) b = ys[i];
+    }
+    out[0] = l;
+    out[1] = t;
+    out[2] = r;
+    out[3] = b;
+}
+
+/* Rejects NaN/huge/inverted quad geometry before recording. */
+static bool quad_rect_valid(const float rect[4]) {
+    int i;
+    for (i = 0; i < 4; i++) {
+        float v = rect[i];
+        if (!(v == v)) return false;
+        if (v < -65536.0f || v > 65536.0f) return false;
+    }
+    if (!(rect[2] > rect[0]) || !(rect[3] > rect[1])) return false;
+    return true;
+}
+
+static bool quad_args_valid(const float q6[6], const float pos[2], const int cell[2]) {
+    int i;
+    for (i = 0; i < 6; i++) {
+        float v = q6[i];
+        if (!(v == v) || v < -1048576.0f || v > 1048576.0f) return false;
+    }
+    for (i = 0; i < 2; i++) {
+        float v = pos[i];
+        if (!(v == v) || v < -1048576.0f || v > 1048576.0f) return false;
+    }
+    if (cell[0] < -65536 || cell[0] > 65536 || cell[1] < -65536 || cell[1] > 65536) return false;
+    return true;
+}
+
+/* Float AABB -> clamped integer rectangle [left,right) x [top,bottom). */
+static void quad_int_rect(const float rect[4], int w, int h, int out[4]) {
+    int l = (int)floorf(rect[0]);
+    int t = (int)floorf(rect[1]);
+    int r = (int)ceilf(rect[2]);
+    int b = (int)ceilf(rect[3]);
+    if (l < 0) l = 0;
+    if (t < 0) t = 0;
+    if (r > w) r = w;
+    if (b > h) b = h;
+    out[0] = l;
+    out[1] = t;
+    out[2] = r;
+    out[3] = b;
+}
+
+/* Pure reader for the engine's active VINT scissor stack in a document
+ * buffer (0xCE2B50 push). No SEH here so tests can drive it on synthetic
+ * buffers; get_active_clip() wraps it with SEH for live documents. */
+ClipInfo clip_from_doc_buffer(const void *doc) {
+    ClipInfo c = { 0, 0, 0, 0, CLIP_NONE };
+    int count, idx;
+    const int *rc;
+    if (!doc) return c;
+    count = *(const int *)((const unsigned char *)doc + kDocClipCountOffset);
+    if (count > 0) {
+        idx = count <= kDocClipMax ? count : kDocClipMax;
+        rc = (const int *)((const unsigned char *)doc +
+                           (size_t)idx * kDocClipEntryStride);
+        c.l = rc[0];
+        c.t = rc[1];
+        c.r = rc[2];
+        c.b = rc[3];
+        c.kind = (c.r > c.l && c.b > c.t) ? CLIP_RECT : CLIP_EMPTY;
+    }
+    return c;
+}
+
+ClipInfo get_active_clip(void *doc) {
+    ClipInfo c = { 0, 0, 0, 0, CLIP_NONE };
+    if (!doc) return c;
+    __try {
+        c = clip_from_doc_buffer(doc);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        c.l = c.t = c.r = c.b = 0;
+        c.kind = CLIP_NONE; /* fail open to pre-fix behavior */
+    }
+    return c;
+}
+
+/* Reads count + entry index for debug logging only (SEH-safe). */
+void read_clip_diag(void *doc, int *out_count, int *out_idx) {
+    int count = 0, idx = 0;
+    if (doc) {
+        __try {
+            count = *(const int *)((const unsigned char *)doc + kDocClipCountOffset);
+            if (count > 0) idx = count <= kDocClipMax ? count : kDocClipMax;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            count = 0;
+            idx = 0;
+        }
+    }
+    if (out_count) *out_count = count;
+    if (out_idx) *out_idx = idx;
+}
+
+/* Clips a ClipInfo to the DIB [0,w] x [0,h]. Pure for testability.
+ * Returns 0 = cull, 1 = clipped to out[4], 2 = unclipped. */
+int clamp_clip_to(const ClipInfo *c, int w, int h, int out[4]) {
+    int l, t, r, b;
+    if (!c || c->kind == CLIP_NONE) return 2;
+    if (c->kind == CLIP_EMPTY) return 0;
+    l = c->l; t = c->t; r = c->r; b = c->b;
+    if (l < 0) l = 0;
+    if (t < 0) t = 0;
+    if (r > w) r = w;
+    if (b > h) b = h;
+    if (r <= l || b <= t) return 0;
+    out[0] = l; out[1] = t; out[2] = r; out[3] = b;
+    return 1;
+}
+
+/* Clips a ClipInfo to the live overlay DIB (g_ov_w/g_ov_h). */
+int clamp_clip(const ClipInfo *c, int out[4]) {
+    return clamp_clip_to(c, g_ov_w, g_ov_h, out);
+}
+
+/* Logs one line the first time a document pointer shows up in a queued text
+ * callback (verbose only, bounded to kClipDocLogMax docs per session). */
+void log_clip_doc_once(void *doc, int depth, int count, int idx, const ClipInfo *clip,
+                       float x, float y, int style) {
+    int i, slot = -1;
+    if (!doc || !sr4_log_verbose()) return;
+    AcquireSRWLockExclusive(&g_clip_doc_lock);
+    for (i = 0; i < g_clip_doc_n; i++) {
+        if (g_clip_docs_logged[i] == doc) { slot = -2; break; }
+    }
+    if (slot == -1 && g_clip_doc_n < kClipDocLogMax) {
+        slot = g_clip_doc_n;
+        g_clip_docs_logged[g_clip_doc_n++] = doc;
+    }
+    ReleaseSRWLockExclusive(&g_clip_doc_lock);
+    if (slot >= 0) {
+        sr4_log(SR4_LOG_DEBUG,
+                "unicode: clipdoc#%d doc=%p depth=%d count=%d idx=%d kind=%d rect=%d,%d..%d,%d at=%d,%d style=%d",
+                slot + 1, doc, depth, count, idx, (int)clip->kind,
+                clip->l, clip->t, clip->r, clip->b, (int)x, (int)y, style);
+    }
+}
+
+/* Applies a quad's colour to premultiplied BGRA overlay DIB pixels (byte0 B,
+ * byte1 G, byte2 R, byte3 A) inside [left,right) x [top,bottom). Opaque quads
+ * erase the overlay pixels; translucent quads colour-lerp the premultiplied
+ * text so it composites under the quad exactly like native text:
+ *   C' = (1 - qa) * C + qa * q_rgb * a8      (a8 in 0..255, alpha unchanged) */
+static void apply_quad_dib(unsigned int *dib, int w, int h, int left, int top,
+                           int right, int bottom, const float rgba[4]) {
+    int x, y;
+    float qa, qr, qg, qb, f;
+    if (!dib || !rgba || w <= 0 || h <= 0) return;
+    qa = rgba[3];
+    if (!(qa > 0.0f)) return;
+    if (qa > 1.0f) qa = 1.0f;
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    if (right > w) right = w;
+    if (bottom > h) bottom = h;
+    if (right <= left || bottom <= top) return;
+    if (qa >= 0.999f) {
+        for (y = top; y < bottom; y++) {
+            unsigned int *row = dib + (size_t)y * (size_t)w;
+            for (x = left; x < right; x++) {
+                if ((row[x] >> 24) == 0u) continue;
+                row[x] = 0u;
+            }
+        }
+        return;
+    }
+    qr = rgba[0]; qg = rgba[1]; qb = rgba[2];
+    if (!(qr == qr) || qr < 0.0f) qr = 0.0f; if (qr > 1.0f) qr = 1.0f;
+    if (!(qg == qg) || qg < 0.0f) qg = 0.0f; if (qg > 1.0f) qg = 1.0f;
+    if (!(qb == qb) || qb < 0.0f) qb = 0.0f; if (qb > 1.0f) qb = 1.0f;
+    f = 1.0f - qa;
+    for (y = top; y < bottom; y++) {
+        unsigned int *row = dib + (size_t)y * (size_t)w;
+        for (x = left; x < right; x++) {
+            unsigned int p = row[x];
+            unsigned int a8 = p >> 24;
+            float af, b, g, r;
+            unsigned int bi, gi, ri;
+            if (a8 == 0u) continue;
+            af = (float)a8;
+            b = (float)(p & 0xFFu) * f + qb * qa * af;
+            g = (float)((p >> 8) & 0xFFu) * f + qg * qa * af;
+            r = (float)((p >> 16) & 0xFFu) * f + qr * qa * af;
+            bi = (unsigned int)(b + 0.5f); if (bi > 255u) bi = 255u;
+            gi = (unsigned int)(g + 0.5f); if (gi > 255u) gi = 255u;
+            ri = (unsigned int)(r + 0.5f); if (ri > 255u) ri = 255u;
+            row[x] = bi | (gi << 8) | (ri << 16) | (a8 << 24);
+        }
+    }
+}
+
+/* Timeline position of synthetic overlay items (info lines + search box).
+ * Doc events are in draw order (larger document_depth first). Owner layer is
+ * kOwnerDepth (-100): the synthetic items sit just after the last doc with
+ * depth >= owner_depth, or just before the first doc if every doc is deeper
+ * (screen_fade -200 / dialog -500). Returns 0 when no docs were recorded. */
+static int layer_synth_seq(const int *depths, const unsigned int *starts,
+                           const unsigned int *ends, int ndocs, int owner_depth,
+                           double *out_seq) {
+    int i, found = -1;
+    if (out_seq) *out_seq = 0.0;
+    if (ndocs <= 0 || !depths || !starts || !ends) return 0;
+    for (i = 0; i < ndocs; i++) {
+        if (depths[i] >= owner_depth) found = i;
+    }
+    if (out_seq) {
+        if (found >= 0) *out_seq = (double)ends[found] + 0.5;
+        else *out_seq = (double)starts[0] - 0.5;
+    }
+    return 1;
+}
+
+/* Merges ascending engine record keys, ascending quad keys and synth_total
+ * synthetic events at synth_seq into one ascending stream. Returns the number
+ * of items written (<= cap). */
+static int stream_merge(const double *rec_keys, int nrec, const double *quad_keys, int nquad,
+                        int synth_total, double synth_seq, StreamItem *out, int cap) {
+    int ri = 0, qi = 0, si = 0, n = 0;
+    while ((ri < nrec || qi < nquad || si < synth_total) && n < cap) {
+        double rk = ri < nrec ? rec_keys[ri] : 0.0;
+        double qk = qi < nquad ? quad_keys[qi] : 0.0;
+        double sk = si < synth_total ? synth_seq : 0.0;
+        if (ri < nrec && (qi >= nquad || rk <= qk) && (si >= synth_total || rk <= sk)) {
+            out[n].key = rk;
+            out[n].kind = 0;
+            out[n].idx = ri++;
+        } else if (qi < nquad && (si >= synth_total || qk <= sk)) {
+            out[n].key = qk;
+            out[n].kind = 1;
+            out[n].idx = qi++;
+        } else {
+            out[n].key = sk;
+            out[n].kind = 2;
+            out[n].idx = si++;
+        }
+        n++;
+    }
+    return n;
+}
 
 /* ------------------------------------------------------------ text queue */
 
@@ -359,7 +756,8 @@ int prepare_overlay_text(const wchar_t *in, int in_len, wchar_t *out, int cap) {
 }
 
 bool queue_push(float x, float y, float px, int cls, const float color[4],
-                const wchar_t *text, int len) {
+                const wchar_t *text, int len, unsigned int seq, unsigned char flag,
+                const ClipInfo *clip) {
     bool ok = false;
     AcquireSRWLockExclusive(&g_q_lock);
     if (g_q_count < kMaxRecords) {
@@ -371,6 +769,10 @@ bool queue_push(float x, float y, float px, int cls, const float color[4],
         for (i = 0; i < 4; i++) r->color[i] = color[i];
         r->cls = cls;
         r->len = len;
+        r->seq = seq;
+        r->flag = flag;
+        if (clip) r->clip = *clip;
+        else { r->clip.l = 0; r->clip.t = 0; r->clip.r = 0; r->clip.b = 0; r->clip.kind = CLIP_NONE; }
         for (i = 0; i < len; i++) r->text[i] = text[i];
         r->text[len] = 0;
         g_q_count++;
@@ -399,6 +801,193 @@ void read_render_color(float out[4]) {
         if (v > 1.0f) v = 1.0f;
         out[i] = v;
     }
+}
+
+/* ------------------------------------------------------------ layer hooks */
+
+/* 0xce2070 (doc, dl): tracks the current document depth per thread and records
+ * DocEvent { depth, start_seq, end_seq } on exit. */
+void __fastcall doc_render_hook(void *doc, int a2) {
+    int prev_depth = t_doc_depth;
+    int prev_nest = t_doc_nest;
+    void *prev_doc = t_current_doc;
+    int depth = 0;
+    int slot = -1;
+    int overflow = 0;
+    unsigned int start_seq = 0;
+
+    __try {
+        if (doc) depth = *(const int *)((const unsigned char *)doc + kDocDepthOffset);
+        t_doc_depth = depth;
+        t_doc_nest = prev_nest + 1;
+        t_current_doc = doc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        depth = 0;
+        t_current_doc = nullptr; /* unreadable doc: keep records unclipped */
+    }
+    if (InterlockedCompareExchange(&g_layer_hooks_ok, 0, 0) != 0) {
+        start_seq = (unsigned int)InterlockedCompareExchange(&g_event_seq, 0, 0);
+        AcquireSRWLockExclusive(&g_q_lock);
+        if (g_doc_count < kMaxDocs) {
+            slot = g_doc_count++;
+            g_docs[slot].depth = depth;
+            g_docs[slot].start_seq = start_seq;
+            g_docs[slot].end_seq = start_seq;
+        } else {
+            overflow = 1;
+        }
+        ReleaseSRWLockExclusive(&g_q_lock);
+        if (overflow && InterlockedExchange(&g_doc_overflow_logged, 1) == 0) {
+            sr4_log(SR4_LOG_INFO, "unicode: doc event buffer full (%d); extra docs ignored this frame",
+                    kMaxDocs);
+        }
+    }
+    if (g_orig_doc_render) g_orig_doc_render(doc, a2);
+    if (slot >= 0) {
+        unsigned int end_seq = (unsigned int)InterlockedCompareExchange(&g_event_seq, 0, 0);
+        AcquireSRWLockExclusive(&g_q_lock);
+        if (slot < g_doc_count) g_docs[slot].end_seq = end_seq;
+        ReleaseSRWLockExclusive(&g_q_lock);
+    }
+    t_doc_depth = prev_depth;
+    t_doc_nest = prev_nest;
+    t_current_doc = prev_doc;
+}
+
+/* 0x5044f0 (atlas, q6, pos, src, cell): records every quad draw in the shared
+ * text/quad event sequence with its screen AABB, TLS colour and document depth. */
+void __fastcall quad_draw_hook(int atlas, const float *q6, const float *pos,
+                               const int *src, const int *cell) {
+    int log_idx = 0;
+    unsigned int log_seq = 0;
+    int log_depth = 0, log_atlas = 0;
+    float log_rect[4] = { 0, 0, 0, 0 };
+    float log_rgba[4] = { 0, 0, 0, 0 };
+    int log_qc = 0, log_qc_depth = 0, log_qc_count = 0, log_qc_idx = 0;
+    unsigned int log_qc_seq = 0;
+    float log_qc_rect[4] = { 0, 0, 0, 0 };
+    ClipInfo log_qc_clip = { 0, 0, 0, 0, CLIP_NONE };
+    __try {
+        if (InterlockedCompareExchange(&g_layer_hooks_ok, 0, 0) != 0 &&
+            q6 && pos && cell && quad_args_valid(q6, pos, cell)) {
+            float rect[4];
+            float rgba[4];
+            ClipInfo clip = { 0, 0, 0, 0, CLIP_NONE };
+            int valid = 0;
+            quad_aabb(q6, pos, cell, rect);
+            if (quad_rect_valid(rect)) {
+                read_render_color(rgba);
+                if (rgba[3] > 0.002f) valid = 1;
+            }
+            if (valid) {
+                unsigned int seq = (unsigned int)InterlockedIncrement(&g_event_seq);
+                int depth = t_doc_depth;
+                void *qdoc = t_current_doc;
+                int overflow = 0, slot = 0, k;
+                clip = get_active_clip(qdoc);
+                AcquireSRWLockExclusive(&g_q_lock);
+                if (g_quad_count < kMaxQuads) {
+                    QuadEvent *q = &g_quads[g_quad_count++];
+                    q->seq = seq;
+                    q->depth = (float)depth;
+                    q->l = rect[0];
+                    q->t = rect[1];
+                    q->r = rect[2];
+                    q->b = rect[3];
+                    for (k = 0; k < 4; k++) q->rgba[k] = rgba[k];
+                    q->atlas = atlas;
+                    q->clip = clip;
+                    slot = g_quad_count;
+                } else {
+                    overflow = 1;
+                }
+                ReleaseSRWLockExclusive(&g_q_lock);
+                if (overflow) {
+                    if (InterlockedExchange(&g_quad_overflow_logged, 1) == 0) {
+                        sr4_log(SR4_LOG_INFO,
+                                "unicode: quad event buffer full (%d); extra quads ignored this frame",
+                                kMaxQuads);
+                    }
+                } else if (slot > 0) {
+                    int n = (int)InterlockedIncrement(&g_quad_logged);
+                    if (n <= 8) {
+                        log_idx = n;
+                        log_seq = seq;
+                        log_depth = depth;
+                        log_atlas = atlas;
+                        for (k = 0; k < 4; k++) { log_rect[k] = rect[k]; log_rgba[k] = rgba[k]; }
+                    }
+                    if (clip.kind != CLIP_NONE && sr4_log_verbose()) {
+                        LONG cn = InterlockedIncrement(&g_clip_quad_logged);
+                        if (cn <= kClipQuadLogMax) {
+                            log_qc = (int)cn;
+                            log_qc_seq = seq;
+                            log_qc_depth = depth;
+                            for (k = 0; k < 4; k++) log_qc_rect[k] = rect[k];
+                            log_qc_clip = clip;
+                            read_clip_diag(qdoc, &log_qc_count, &log_qc_idx);
+                        }
+                    }
+                }
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        log_idx = 0;
+        log_qc = 0;
+    }
+    if (log_qc > 0) {
+        sr4_log(SR4_LOG_DEBUG,
+                "unicode: clipquad#%d seq=%u depth=%d count=%d idx=%d kind=%d clip=%d,%d..%d,%d rect=%d,%d..%d,%d",
+                log_qc, log_qc_seq, log_qc_depth, log_qc_count, log_qc_idx,
+                (int)log_qc_clip.kind, log_qc_clip.l, log_qc_clip.t, log_qc_clip.r, log_qc_clip.b,
+                (int)log_qc_rect[0], (int)log_qc_rect[1], (int)log_qc_rect[2], (int)log_qc_rect[3]);
+    }
+    if (log_idx > 0) {
+        sr4_log(SR4_LOG_DEBUG,
+                "unicode: quad#%d seq=%u depth=%d atlas=%d rect=%d,%d..%d,%d col=%d,%d,%d,%d",
+                log_idx, log_seq, log_depth, log_atlas,
+                (int)log_rect[0], (int)log_rect[1], (int)log_rect[2], (int)log_rect[3],
+                (int)(log_rgba[0] * 255.0f + 0.5f), (int)(log_rgba[1] * 255.0f + 0.5f),
+                (int)(log_rgba[2] * 255.0f + 0.5f), (int)(log_rgba[3] * 255.0f + 0.5f));
+    }
+    if (g_orig_quad_draw) g_orig_quad_draw(atlas, q6, pos, src, cell);
+}
+
+/* Verifies the two 16-byte prologues and installs the doc + quad detours.
+ * Failure never fails the overlay: the flat post-frame behaviour is kept. */
+void install_layer_hooks(unsigned char *base) {
+    unsigned char *doc_fn = base + kRvaDocRender;
+    unsigned char *quad_fn = base + kRvaQuadDraw;
+    int doc_ok = memcmp(doc_fn, kDocPrologue, sizeof(kDocPrologue)) == 0;
+    int quad_ok = memcmp(quad_fn, kQuadPrologue, sizeof(kQuadPrologue)) == 0;
+    void *tramp = nullptr;
+    if (!doc_ok) {
+        sr4_log(SR4_LOG_INFO, "unicode: doc hook prologue mismatch; layer occlusion disabled");
+    }
+    if (!quad_ok) {
+        sr4_log(SR4_LOG_INFO, "unicode: quad hook prologue mismatch; layer occlusion disabled");
+    }
+    if (!doc_ok || !quad_ok) {
+        InterlockedExchange(&g_layer_hooks_ok, 0);
+        return;
+    }
+    if (!sr4_hook_install(doc_fn, (void *)&doc_render_hook, (int)sizeof(kDocPrologue),
+                          nullptr, &tramp)) {
+        sr4_log(SR4_LOG_INFO, "unicode: doc hook install failed; layer occlusion disabled");
+        InterlockedExchange(&g_layer_hooks_ok, 0);
+        return;
+    }
+    g_orig_doc_render = (fn_doc_render)tramp;
+    tramp = nullptr;
+    if (!sr4_hook_install(quad_fn, (void *)&quad_draw_hook, (int)sizeof(kQuadPrologue),
+                          nullptr, &tramp)) {
+        sr4_log(SR4_LOG_INFO, "unicode: quad hook install failed; layer occlusion disabled");
+        InterlockedExchange(&g_layer_hooks_ok, 0);
+        return;
+    }
+    g_orig_quad_draw = (fn_quad_draw)tramp;
+    InterlockedExchange(&g_layer_hooks_ok, 1);
+    sr4_log(SR4_LOG_INFO, "unicode: layer hooks active (doc=0xce2070 quad=0x5044f0)");
 }
 
 /* Resolves the style's VF3 font via the engine style table and returns the
@@ -950,10 +1539,14 @@ bool init_overlay(IDXGISwapChain *swap) {
 
 void draw_record(ID2D1RenderTarget *rt, const DrawRec *rec) {
     ID2D1SolidColorBrush *brush = nullptr;
-    IDWriteTextFormat *fmt = format_for_px(rec->px, rec->cls);
+    IDWriteTextFormat *fmt;
     D2D1_COLOR_F col;
     D2D1_RECT_F rect;
     float dx = g_dx_body, dy = g_dy_body;
+    int cr[4];
+    int mode = clamp_clip(&rec->clip, cr);
+    if (mode == 0) return; /* empty / outside DIB: cull */
+    fmt = format_for_px(rec->px, rec->cls);
     if (rec->cls == 1) { dx = g_dx_header; dy = g_dy_header; }
     else if (rec->cls == 2) { dx = g_dx_other; dy = g_dy_other; }
     if (!fmt) return;
@@ -966,8 +1559,13 @@ void draw_record(ID2D1RenderTarget *rt, const DrawRec *rec) {
     rect.top = rec->y + dy;
     rect.right = rect.left + 8192.0f;
     rect.bottom = rect.top + 1024.0f;
+    if (mode == 1) {
+        D2D1_RECT_F clip = { (float)cr[0], (float)cr[1], (float)cr[2], (float)cr[3] };
+        rt->PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+    }
     rt->DrawText(rec->text, (UINT32)rec->len, fmt, &rect, brush,
                  D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+    if (mode == 1) rt->PopAxisAlignedClip();
     brush->Release();
 }
 
@@ -981,6 +1579,13 @@ void push_info_rec(DrawRec *r, float x, float y, const wchar_t *text, int len) {
     r->color[2] = 1.0f;
     r->color[3] = 1.0f;
     r->len = len;
+    r->seq = 0;
+    r->flag = 0;
+    r->clip.l = 0;
+    r->clip.t = 0;
+    r->clip.r = 0;
+    r->clip.b = 0;
+    r->clip.kind = CLIP_NONE; /* synthetic info stays unclipped */
     memcpy(r->text, text, (size_t)len * sizeof(wchar_t));
     r->text[len] = 0;
 }
@@ -1069,8 +1674,72 @@ void draw_search_box(ID2D1RenderTarget *rt, const SearchDraw *sd) {
     }
 }
 
+/* ---- ordered replay helpers (draw_overlay) ---- */
+
+/* Expands the conservative overlay-dirty rectangle [l,t,r,b) with a float
+ * box, clamped to the DIB. Empty dirty is represented by r <= l or b <= t. */
+void dirty_expand_f(int dirty[4], float l, float t, float r, float b) {
+    int il, it, ir, ib;
+    if (!(l == l) || !(t == t) || !(r == r) || !(b == b)) return;
+    if (l < 0.0f) l = 0.0f; else if (l > (float)g_ov_w) l = (float)g_ov_w;
+    if (r < 0.0f) r = 0.0f; else if (r > (float)g_ov_w) r = (float)g_ov_w;
+    if (t < 0.0f) t = 0.0f; else if (t > (float)g_ov_h) t = (float)g_ov_h;
+    if (b < 0.0f) b = 0.0f; else if (b > (float)g_ov_h) b = (float)g_ov_h;
+    il = (int)floorf(l);
+    it = (int)floorf(t);
+    ir = (int)ceilf(r);
+    ib = (int)ceilf(b);
+    if (ir <= il || ib <= it) return;
+    if (dirty[2] <= dirty[0] || dirty[3] <= dirty[1]) {
+        dirty[0] = il; dirty[1] = it; dirty[2] = ir; dirty[3] = ib;
+    } else {
+        if (il < dirty[0]) dirty[0] = il;
+        if (it < dirty[1]) dirty[1] = it;
+        if (ir > dirty[2]) dirty[2] = ir;
+        if (ib > dirty[3]) dirty[3] = ib;
+    }
+}
+
+void dirty_expand_text(int dirty[4], const DrawRec *rec) {
+    float dx = g_dx_body, dy = g_dy_body;
+    float l, t, r, b;
+    int cr[4];
+    int mode = clamp_clip(&rec->clip, cr);
+    if (mode == 0) return;
+    if (rec->cls == 1) { dx = g_dx_header; dy = g_dy_header; }
+    else if (rec->cls == 2) { dx = g_dx_other; dy = g_dy_other; }
+    l = rec->x + dx - 4.0f;
+    t = rec->y + dy - 6.0f;
+    r = rec->x + dx + rec->px * (float)rec->len * 1.2f + 32.0f;
+    b = rec->y + dy + rec->px * 2.2f + 8.0f;
+    if (mode == 1) {
+        if (l < (float)cr[0]) l = (float)cr[0];
+        if (t < (float)cr[1]) t = (float)cr[1];
+        if (r > (float)cr[2]) r = (float)cr[2];
+        if (b > (float)cr[3]) b = (float)cr[3];
+        if (r <= l || b <= t) return;
+    }
+    dirty_expand_f(dirty, l, t, r, b);
+}
+
+void dirty_expand_search(int dirty[4], const SearchDraw *sd) {
+    float sx = (float)g_ov_w / 1280.0f;
+    float sy = (float)g_ov_h / 720.0f;
+    dirty_expand_f(dirty, sd->x * sx - 4.0f, sd->y * sy - 4.0f,
+                   (sd->x + sd->w) * sx + 4.0f, (sd->y + kSearchBoxH) * sy + 4.0f);
+}
+
 void draw_overlay(IDXGISwapChain *swap) {
-    int n = 0, i;
+    int n = 0, nq = 0, nd = 0, i;
+    int hooks_ok;
+    int synth_n = 0;
+    bool synth_search = false;
+    double synth_seq = 0.0;
+    int erased = 0;
+    int clip_recs = 0, clip_quads = 0;
+    int clip_drawn = 0, clip_culled = 0, clip_qskip = 0;
+    int dirty[4] = { 0, 0, 0, 0 };
+    DrawRec synth_info[2];
     SearchDraw sd;
     bool search_active = false;
     ID3D11Texture2D *bb = nullptr;
@@ -1081,15 +1750,54 @@ void draw_overlay(IDXGISwapChain *swap) {
     D3D11_MAPPED_SUBRESOURCE mr, mw;
 
     memset(&sd, 0, sizeof(sd));
+    hooks_ok = InterlockedCompareExchange(&g_layer_hooks_ok, 0, 0) != 0;
     AcquireSRWLockExclusive(&g_q_lock);
     if (g_q_count > 0) {
         n = g_q_count;
         memcpy(g_draw_local, g_queue, (size_t)n * sizeof(DrawRec));
         g_q_count = 0;
     }
+    if (hooks_ok) {
+        if (g_quad_count > 0) {
+            nq = g_quad_count;
+            memcpy(g_quads_local, g_quads, (size_t)nq * sizeof(QuadEvent));
+            g_quad_count = 0;
+        }
+        if (g_doc_count > 0) {
+            nd = g_doc_count;
+            memcpy(g_docs_local, g_docs, (size_t)nd * sizeof(DocEvent));
+            g_doc_count = 0;
+        }
+    } else {
+        g_quad_count = 0;
+        g_doc_count = 0;
+    }
+    InterlockedExchange(&g_event_seq, 0);
     ReleaseSRWLockExclusive(&g_q_lock);
-    /* Append the persistent pause CO-OP info/help lines, if set: optional
-     * description (first line) + key legend (second line / only line). */
+
+    for (i = 0; i < n; i++) {
+        if (g_draw_local[i].clip.kind != CLIP_NONE) clip_recs++;
+    }
+    if (hooks_ok) {
+        for (i = 0; i < nq; i++) {
+            if (g_quads_local[i].clip.kind != CLIP_NONE) clip_quads++;
+        }
+    }
+
+    /* Dialog visibility for raw-input gating: any document at depth <= -450
+     * (native dialog document depth is -500). Reset every Present. */
+    InterlockedExchange(&g_dialog_visible_this_frame, 0);
+    for (i = 0; i < nd; i++) {
+        if (g_docs_local[i].depth <= kDialogDepth) {
+            InterlockedExchange(&g_dialog_visible_this_frame, 1);
+            break;
+        }
+    }
+
+    /* Persistent pause CO-OP info/help lines, if set: optional description
+     * (first line) + key legend (second line / only line). Flat mode (layer
+     * hooks inactive) appends them to the record list exactly as before;
+     * ordered mode keeps them as synthetic events at the owner layer. */
     {
         wchar_t info[kMaxText];
         int info_len = 0;
@@ -1106,7 +1814,21 @@ void draw_overlay(IDXGISwapChain *swap) {
             for (k = 0; k < info_len; k++) {
                 if (info[k] == L'\n') { nl = k; break; }
             }
-            if (nl >= 0) {
+            if (hooks_ok) {
+                if (nd > 0) {
+                    if (nl >= 0) {
+                        if (nl > 0 && synth_n < 2) {
+                            push_info_rec(&synth_info[synth_n++], kInfoDescX, kInfoDescY, info, nl);
+                        }
+                        if (info_len - nl - 1 > 0 && synth_n < 2) {
+                            push_info_rec(&synth_info[synth_n++], kInfoHintX, kInfoHintY,
+                                          info + nl + 1, info_len - nl - 1);
+                        }
+                    } else if (synth_n < 2) {
+                        push_info_rec(&synth_info[synth_n++], kInfoDescX, kInfoDescY, info, info_len);
+                    }
+                }
+            } else if (nl >= 0) {
                 if (nl > 0 && n < kMaxRecords) {
                     push_info_rec(&g_draw_local[n++], kInfoDescX, kInfoDescY, info, nl);
                 }
@@ -1138,7 +1860,41 @@ void draw_overlay(IDXGISwapChain *swap) {
         sd.placeholder[kSearchPlaceholderMax - 1] = 0;
     }
     ReleaseSRWLockShared(&g_search_lock);
-    if (n == 0 && !search_active) return;
+
+    if (hooks_ok) {
+        /* Synthetic info/search live at the owner layer (-100): after the last
+         * doc with depth >= -100, or before the first doc when all are deeper.
+         * With no docs recorded this frame, synthetic items are skipped. */
+        if (nd > 0 && (synth_n > 0 || search_active)) {
+            int depths[kMaxDocs];
+            unsigned int starts[kMaxDocs], ends[kMaxDocs];
+            for (i = 0; i < nd; i++) {
+                depths[i] = g_docs_local[i].depth;
+                starts[i] = g_docs_local[i].start_seq;
+                ends[i] = g_docs_local[i].end_seq;
+            }
+            if (layer_synth_seq(depths, starts, ends, nd, kOwnerDepth, &synth_seq)) {
+                if (search_active) synth_search = true;
+            } else {
+                synth_n = 0;
+            }
+        }
+        {
+            int any = (synth_n > 0) || synth_search;
+            if (!any) {
+                for (i = 0; i < n; i++) {
+                    /* Do not call clamp_clip here: g_ov_w/g_ov_h are only
+                     * refreshed later in ensure_targets(). CLIP_EMPTY can be
+                     * rejected without geometry. */
+                    if (g_draw_local[i].clip.kind != CLIP_EMPTY &&
+                        g_draw_local[i].color[3] > 0.004f) { any = 1; break; }
+                }
+            }
+            if (!any) return;
+        }
+    } else {
+        if (n == 0 && !search_active) return;
+    }
 
     if (!g_d2d_ready && !init_overlay(swap)) {
         InterlockedExchange(&g_overlay_failed, 1);
@@ -1167,7 +1923,7 @@ void draw_overlay(IDXGISwapChain *swap) {
         return;
     }
 
-    /* 1) Rasterise all queued runs into the transparent BGRA DIB. */
+    /* 1) Rasterise queued runs / ordered events into the transparent BGRA DIB. */
     memset(g_dib_bits, 0, (size_t)g_ov_w * (size_t)g_ov_h * 4u);
     rc.left = 0;
     rc.top = 0;
@@ -1180,11 +1936,104 @@ void draw_overlay(IDXGISwapChain *swap) {
     g_dc_rt->SetDpi(96.0f, 96.0f);
     g_dc_rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     g_dc_rt->BeginDraw();
-    for (i = 0; i < n; i++) draw_record(g_dc_rt, &g_draw_local[i]);
-    if (search_active) draw_search_box(g_dc_rt, &sd);
+    if (!hooks_ok) {
+        for (i = 0; i < n; i++) draw_record(g_dc_rt, &g_draw_local[i]);
+        if (search_active) draw_search_box(g_dc_rt, &sd);
+    } else {
+        double rec_keys[kMaxRecords];
+        double quad_keys[kMaxQuads];
+        StreamItem items[kMaxRecords + kMaxQuads + 2];
+        int synth_total = synth_n + (synth_search ? 1 : 0);
+        int total, si;
+        for (i = 0; i < n; i++) rec_keys[i] = (double)g_draw_local[i].seq;
+        for (i = 0; i < nq; i++) quad_keys[i] = (double)g_quads_local[i].seq;
+        total = stream_merge(rec_keys, n, quad_keys, nq, synth_total, synth_seq,
+                             items, kMaxRecords + kMaxQuads + 2);
+        for (si = 0; si < total; si++) {
+            int kind = items[si].kind;
+            int idx = items[si].idx;
+            if (kind == 0) {
+                const DrawRec *rec = &g_draw_local[idx];
+                if (rec->color[3] > 0.004f) {
+                    int cr[4];
+                    int mode = clamp_clip(&rec->clip, cr);
+                    if (mode == 0) {
+                        clip_culled++;
+                    } else {
+                        if (mode == 1) clip_drawn++;
+                        draw_record(g_dc_rt, rec);
+                        dirty_expand_text(dirty, rec);
+                    }
+                }
+            } else if (kind == 1) {
+                const QuadEvent *q = &g_quads_local[idx];
+                float qrect[4];
+                int qr[4];
+                int qmode;
+                qrect[0] = q->l; qrect[1] = q->t; qrect[2] = q->r; qrect[3] = q->b;
+                qmode = clamp_clip(&q->clip, qr);
+                if (qmode == 0) {
+                    clip_qskip++;
+                    continue;
+                }
+                if (qmode == 1) {
+                    if (qrect[0] < (float)qr[0]) qrect[0] = (float)qr[0];
+                    if (qrect[1] < (float)qr[1]) qrect[1] = (float)qr[1];
+                    if (qrect[2] > (float)qr[2]) qrect[2] = (float)qr[2];
+                    if (qrect[3] > (float)qr[3]) qrect[3] = (float)qr[3];
+                    if (!(qrect[2] > qrect[0] && qrect[3] > qrect[1])) {
+                        clip_qskip++;
+                        continue;
+                    }
+                }
+                quad_int_rect(qrect, g_ov_w, g_ov_h, qr);
+                if (qr[2] <= qr[0] || qr[3] <= qr[1]) {
+                    clip_qskip++;
+                    continue;
+                }
+                if (dirty[2] > dirty[0] && dirty[3] > dirty[1] &&
+                    qr[0] < dirty[2] && qr[2] > dirty[0] &&
+                    qr[1] < dirty[3] && qr[3] > dirty[1]) {
+                    end_hr = g_dc_rt->EndDraw();
+                    if (FAILED(end_hr) && InterlockedExchange(&g_blend_error_logged, 4) == 0) {
+                        sr4_log(SR4_LOG_INFO, "unicode: DCRenderTarget EndDraw failed (hr=%08x)",
+                                (unsigned)end_hr);
+                    }
+                    apply_quad_dib((unsigned int *)g_dib_bits, g_ov_w, g_ov_h,
+                                   qr[0], qr[1], qr[2], qr[3], q->rgba);
+                    erased++;
+                    g_dc_rt->BeginDraw();
+                }
+            } else {
+                if (idx < synth_n) {
+                    const DrawRec *rec = &synth_info[idx];
+                    draw_record(g_dc_rt, rec);
+                    dirty_expand_text(dirty, rec);
+                } else {
+                    draw_search_box(g_dc_rt, &sd);
+                    dirty_expand_search(dirty, &sd);
+                }
+            }
+        }
+    }
     end_hr = g_dc_rt->EndDraw();
     if (FAILED(end_hr) && InterlockedExchange(&g_blend_error_logged, 4) == 0) {
         sr4_log(SR4_LOG_INFO, "unicode: DCRenderTarget EndDraw failed (hr=%08x)", (unsigned)end_hr);
+    }
+    if (hooks_ok && (n > 0 || nq > 0 || nd > 0) &&
+        InterlockedIncrement(&g_frame_events_logged) <= 4) {
+        sr4_log(SR4_LOG_DEBUG,
+                "unicode: frame events recs=%d quads=%d docs=%d synth_seq=%d erased=%d",
+                n, nq, nd, (int)floor(synth_seq), erased);
+    }
+    if ((clip_recs > 0 || clip_quads > 0) && sr4_log_verbose()) {
+        LONG cfn = InterlockedIncrement(&g_clip_frame_logged);
+        if (cfn <= kClipFrameLogMax) {
+            sr4_log(SR4_LOG_DEBUG,
+                    "unicode: clipframe#%d recs=%d clipped_recs=%d drawn_clipped=%d culled_recs=%d quads=%d clipped_quads=%d skipped_quads=%d docs=%d",
+                    (int)cfn, n, clip_recs, clip_drawn, clip_culled, nq, clip_quads,
+                    clip_qskip, nd);
+        }
     }
 
     /* 2) Alpha-blend the DIB rows that can contain text onto the back buffer. */
@@ -1194,16 +2043,37 @@ void draw_overlay(IDXGISwapChain *swap) {
         const DrawRec *r = &g_draw_local[i];
         float dy = g_dy_body;
         int top, bottom;
+        int cr[4];
+        int mode;
+        if (hooks_ok && !(r->color[3] > 0.004f)) continue;
+        mode = clamp_clip(&r->clip, cr); /* g_ov_w/g_ov_h valid here */
+        if (mode == 0) continue;
         if (r->cls == 1) dy = g_dy_header;
         else if (r->cls == 2) dy = g_dy_other;
         top = (int)(r->y + dy) - 6;
         bottom = (int)(r->y + dy + r->px * 2.0f) + 8;
+        if (mode == 1) {
+            if (top < cr[1]) top = cr[1];
+            if (bottom > cr[3]) bottom = cr[3];
+            if (top >= bottom) continue;
+        }
         if (top < 0) top = 0;
         if (bottom > g_ov_h) bottom = g_ov_h;
         if (top < y0) y0 = top;
         if (bottom > y1) y1 = bottom;
     }
-    if (search_active) {
+    if (hooks_ok) {
+        for (i = 0; i < synth_n; i++) {
+            const DrawRec *r = &synth_info[i];
+            int top = (int)(r->y + g_dy_body) - 6;
+            int bottom = (int)(r->y + g_dy_body + r->px * 2.0f) + 8;
+            if (top < 0) top = 0;
+            if (bottom > g_ov_h) bottom = g_ov_h;
+            if (top < y0) y0 = top;
+            if (bottom > y1) y1 = bottom;
+        }
+    }
+    if (hooks_ok ? synth_search : search_active) {
         float sx = (float)g_ov_w / 1280.0f;
         float sy = (float)g_ov_h / 720.0f;
         int top = (int)(sd.y * sy) - 6;
@@ -1404,6 +2274,9 @@ static void search_handle_raw_key(unsigned vk, unsigned make, unsigned flags, un
             ReleaseSRWLockExclusive(&g_search_lock);
             return;
         }
+        /* A visible dialog (doc depth <= -450) owns the keyboard: printable
+         * keys must not type into the hidden/covered search box. */
+        if (InterlockedCompareExchange(&g_dialog_visible_this_frame, 0, 0) != 0) return;
         {
             unsigned char ks[256];
             wchar_t buf[8];
@@ -1674,14 +2547,35 @@ void __fastcall text_cb_hook(int style, const wchar_t *text, int start, int coun
                 float x = pos ? pos[0] : 0.0f;
                 float y = pos ? pos[1] : 0.0f;
                 float px = kBodyPx;
+                void *doc = t_current_doc;
+                ClipInfo clip = { 0, 0, 0, 0, CLIP_NONE };
                 __try {
+                    unsigned int seq = (unsigned int)InterlockedIncrement(&g_event_seq);
                     px = font_px_for_style(style, &cls);
                     read_render_color(color);
-                    queued = queue_push(x, y, px, cls, color, buf, n) ? 1 : 0;
+                    clip = get_active_clip(doc);
+                    queued = queue_push(x, y, px, cls, color, buf, n, seq, flag, &clip) ? 1 : 0;
                 } __except (EXCEPTION_EXECUTE_HANDLER) {
                     queued = 0;
+                    clip.l = clip.t = clip.r = clip.b = 0;
+                    clip.kind = CLIP_NONE;
                 }
                 if (queued) {
+                    if (sr4_log_verbose()) {
+                        int clip_count = 0, clip_idx = 0;
+                        read_clip_diag(doc, &clip_count, &clip_idx);
+                        log_clip_doc_once(doc, t_doc_depth, clip_count, clip_idx, &clip, x, y, style);
+                        if (clip.kind != CLIP_NONE) {
+                            LONG cn = InterlockedIncrement(&g_clip_text_logged);
+                            if (cn <= kClipTextLogMax) {
+                                sr4_log(SR4_LOG_DEBUG,
+                                        "unicode: cliptext#%d doc=%p depth=%d count=%d idx=%d kind=%d rect=%d,%d..%d,%d at=%d,%d style=%d len=%d",
+                                        (int)cn, doc, t_doc_depth, clip_count, clip_idx,
+                                        (int)clip.kind, clip.l, clip.t, clip.r, clip.b,
+                                        (int)x, (int)y, style, n);
+                            }
+                        }
+                    }
                     if (InterlockedCompareExchange(&g_first_draw_logged, 2, 0) == 0) {
                         sr4_log(SR4_LOG_INFO,
                                 "unicode: overlay text hooked (style=%d cls=%d px=%d x=%d y=%d len=%d)",
@@ -1926,6 +2820,10 @@ extern "C" int sr4_unicode_install(void) {
         sr4_log(SR4_LOG_INFO, "unicode: width hook disabled (DirectWrite factory unavailable)");
     }
 
+    /* Ordered layer capture (doc render + quad draw); failure keeps the flat
+     * post-frame overlay behaviour and never fails the overlay itself. */
+    install_layer_hooks(base);
+
     /* Present hook is installed now (script-load time, outside DllMain). */
     ensure_present_hook();
     if (InterlockedCompareExchange(&g_overlay_failed, 0, 0) == 0) {
@@ -1984,5 +2882,70 @@ extern "C" int sr4_unicode_test_search_query(unsigned short *out, int cap) {
     for (i = 0; i < n; i++) out[i] = (unsigned short)g_search.query[i];
     ReleaseSRWLockShared(&g_search_lock);
     return n;
+}
+
+extern "C" void sr4_unicode_test_quad_aabb(const float q6[6], const float pos[2],
+                                           const int cell[2], float out[4]) {
+    if (!q6 || !pos || !cell || !out) return;
+    quad_aabb(q6, pos, cell, out);
+}
+
+extern "C" void sr4_unicode_test_apply_quad(unsigned int *pixels, int w, int h,
+                                            int l, int t, int r, int b,
+                                            const float rgba[4]) {
+    apply_quad_dib(pixels, w, h, l, t, r, b, rgba);
+}
+
+extern "C" int sr4_unicode_test_layer_seq(const int *depths, const unsigned *starts,
+                                          const unsigned *ends, int ndocs, int owner_depth,
+                                          double *out_seq) {
+    return layer_synth_seq(depths, starts, ends, ndocs, owner_depth, out_seq);
+}
+
+extern "C" int sr4_unicode_test_stream_order(const unsigned *rec_seqs, int nrec,
+                                             const unsigned *quad_seqs, int nquad,
+                                             double synth_seq, int has_synth,
+                                             double *out_keys, int *out_kinds, int cap) {
+    double rk[kMaxRecords];
+    double qk[kMaxQuads];
+    StreamItem items[kMaxRecords + kMaxQuads + 2];
+    int i, n, total;
+    if (nrec < 0) nrec = 0;
+    if (nquad < 0) nquad = 0;
+    if (nrec > kMaxRecords) nrec = kMaxRecords;
+    if (nquad > kMaxQuads) nquad = kMaxQuads;
+    for (i = 0; i < nrec; i++) rk[i] = rec_seqs ? (double)rec_seqs[i] : 0.0;
+    for (i = 0; i < nquad; i++) qk[i] = quad_seqs ? (double)quad_seqs[i] : 0.0;
+    n = stream_merge(rk, nrec, qk, nquad, has_synth ? 1 : 0, synth_seq, items,
+                     kMaxRecords + kMaxQuads + 2);
+    if (!out_keys || !out_kinds || cap <= 0) return 0;
+    total = n < cap ? n : cap;
+    for (i = 0; i < total; i++) {
+        out_keys[i] = items[i].key;
+        out_kinds[i] = items[i].kind;
+    }
+    return total;
+}
+
+extern "C" int sr4_unicode_test_clip_from_doc(const void *doc, int *out_l, int *out_t,
+                                              int *out_r, int *out_b) {
+    ClipInfo c = clip_from_doc_buffer(doc);
+    if (out_l) *out_l = c.l;
+    if (out_t) *out_t = c.t;
+    if (out_r) *out_r = c.r;
+    if (out_b) *out_b = c.b;
+    return (int)c.kind;
+}
+
+extern "C" int sr4_unicode_test_clamp_clip(int kind, int l, int t, int r, int b,
+                                           int w, int h, int *out) {
+    ClipInfo c;
+    int tmp[4];
+    c.l = l;
+    c.t = t;
+    c.r = r;
+    c.b = b;
+    c.kind = (unsigned char)kind;
+    return clamp_clip_to(&c, w, h, out ? out : tmp);
 }
 #endif
