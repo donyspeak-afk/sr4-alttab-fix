@@ -49,6 +49,7 @@ UA_TEXT: dict[str, str] = {
     'Default subtitles: English in cutscenes, any language.': 'Англійські субтитри в роликах за будь-якої мови.',
     'Skip startup loading: no logos; menu sooner. Next launch.': 'Пропуск логотипів; меню швидше. Наступний запуск.',
     'UKRAINIAN': 'УКРАЇНСЬКА',
+    'RUSSIAN': 'РУССКИЙ',
     'Choose the interface language.': 'Виберіть мову інтерфейсу.',
     'STEAM ONLINE': 'STEAM ОНЛАЙН',
     'EPIC ONLINE': 'EPIC ОНЛАЙН',
@@ -155,6 +156,10 @@ UI_I18N: dict[str, dict[str, str]] = {
     'UKRAINIAN': {
         'fr': 'UKRAINIEN', 'de': 'UKRAINISCH', 'it': 'UCRAINO', 'es': 'UCRANIANO',
         'pl': 'UKRAIŃSKI', 'ru': 'УКРАИНСКИЙ', 'jp': 'ウクライナ語',
+    },
+    'RUSSIAN': {
+        'fr': 'RUSSE', 'de': 'RUSSISCH', 'it': 'RUSSO', 'es': 'RUSO',
+        'pl': 'ROSYJSKI', 'ru': 'РУССКИЙ', 'jp': 'ロシア語',
     },
     'Choose the interface language.': {
         'fr': "Choisissez la langue de l'interface.", 'de': 'Wähle die Sprache der Benutzeroberfläche.',

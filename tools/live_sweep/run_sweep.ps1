@@ -121,6 +121,8 @@ function Write-RunSummary {
     }
     $hints = New-Object System.Collections.Generic.List[string]
     if ($ErrorText) { $hints.Add("error: $ErrorText") }
+    $exitInfo = Get-SweepGameExitInfo
+    if ($exitInfo) { $hints.Add("game process: $exitInfo") }
     if ($fail -gt 0) { $hints.Add("$fail assertion(s) FAILED") }
     if ($script:SweepBlankShots -gt 0) { $hints.Add("$($script:SweepBlankShots) blank frame(s) captured (check foreground/overlay)") }
     if ($script:SweepFallbackShots -gt 0) { $hints.Add("$($script:SweepFallbackShots) frame(s) captured via desktop BitBlt fallback") }

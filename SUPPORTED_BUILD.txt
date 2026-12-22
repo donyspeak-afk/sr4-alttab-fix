@@ -8,7 +8,7 @@ Saved  : 2026-12-21 (display fix 1.0.x test notes 2026-12-20; online shim + Lua 
          follow-up 1.1.1 2026-12-21; full-Unicode overlay + width hook + search +
          SR4 FIX settings + languages/subtitles/skip_boot 1.2.0 2026-12-21;
          live native language switching + full official-language UI + overlay
-         clip fix + live UI sweep suite 1.3.0 2026-12-22; r133 follow-up 1.3.0: full Ukrainian table of all PC-loadable game strings + captions, native LANGUAGE button + in-screen chooser, deferred relayout epoch, unified bottom descriptions, scaled/wrapped overlay, native subtitle policy 2026-12-22)
+         clip fix + live UI sweep suite 1.3.0 2026-12-22; r133 follow-up 1.3.0: full Ukrainian table of all PC-loadable game strings + captions, native LANGUAGE button + in-screen chooser, deferred relayout epoch, unified bottom descriptions, scaled/wrapped overlay, native subtitle policy 2026-12-22; r133 follow-up 2026-12-23: JP-mode encoded font-id crash fix + localized chooser Russian/Ukrainian labels)
 
 IMPORTANT
 ---------
@@ -64,8 +64,8 @@ Original display.ini used during tests (3,541 bytes)
 Loader release 1.3.0
 --------------------
 DLL            : dinput8.dll (x64 proxy + loader + online shim + Lua UI/Unicode layer)
-  Size         : 4,375,040 bytes
-  SHA-256      : FCEA1CE349F0693DCDAD8B6061CAE4E3B45D2D92DFE9AA57A045736CCD7A09AC
+  Size         : 4,376,064 bytes
+  SHA-256      : 348338034C2486EED948945753B9AC0671201C2DDE3BD797436147B1621EF31B
   Install path : <game folder>\dinput8.dll
   Config       : <game folder>\sr4fix.ini — auto-created on first launch with a
                  1,108-byte commented default template (never overwritten at
@@ -233,11 +233,20 @@ Online / UI runtime offsets (memory-only; on-disk files are never modified):
   Localization table (r133)           : sr4_loc_data.c — sorted 8-byte {hash, offset}
                                         index (28,466 active entries) + 449-chunk
                                         static const wchar_t blob (899,318 UTF-16 units,
-                                        20,439 unique strings) + 51 raw UI texts;
+                                        20,439 unique strings) + 52 raw UI texts;
                                         canonical source tools/loc/uk_strings.tsv
                                         (28,476 PC-loadable hashes = 28,459 translated +
                                         7 resolved conflicts + 10 intentionally empty),
                                         all 17,573 caption hashes included
+  UI localization (r133)              : sr4_ui_i18n_data.c — 52 UI_I18N entries x 7
+                                        languages (fr/de/it/es/pl/ru/jp; 364 non-empty
+                                        values); chooser Russian/Ukrainian row names
+                                        via Sr4_L (UK self-names, US English names,
+                                        official languages localized; JP ロシア語 /
+                                        ウクライナ語); encoded style font ids validated
+                                        via font_lookup before every glyph lookup
+                                        (JP-mode crash fix: 0xBF8540 -> 0xBE7BE0 no
+                                        longer receives an unloaded slot)
   Localization hooks (1.2.0)          : loc_get prologue RVA 0x4B5570 (detour + near
                                         trampoline; Ukrainian tags + English subtitles),
                                         subtitles flag setter RVA 0x3D1E60 (7-byte
@@ -299,10 +308,10 @@ Tested 2026-12-20 (display fix 1.0.2, unchanged in 1.1.x-1.3.0):
     UNSUPPORTED and no patches;
   - installed display.ini remained byte-identical to the original after tests.
 
-Verified offline 2026-12-22 (release 1.3.0 r133; no live two-account co-op test was possible
+Verified offline 2026-12-23 (release 1.3.0 r133; no live two-account co-op test was possible
 in this environment):
   - all 23 src\*.c/.cpp compile with MSVC x64 /W4 (build.ps1 -> dist\dinput8.dll
-    4,375,040 B SHA-256 FCEA1CE349F0693DCDAD8B6061CAE4E3B45D2D92DFE9AA57A045736CCD7A09AC;
+    4,376,064 B SHA-256 348338034C2486EED948945753B9AC0671201C2DDE3BD797436147B1621EF31B;
     the ZIP size/SHA-256 depend on this file and README.txt and are printed by build.ps1
     and listed in README.md / the release notes);
   - tools\verify_build.py on the installed sr_hv.exe: PASS for SHA-256/size/PE fields and
@@ -331,43 +340,53 @@ in this environment):
     layer replay + VINT clip replay/culling/blending, UI refresh epoch, native subtitle
     policy self-test (uk default ON, native Gameplay toggle respected, subtitles_en=1
     forces ON, off restores remembered value, post-load origins, rollback);
-  - tools\lua_ui\test_ui_mock.py (lupa Lua 5.1): ALL OK 56/56 scenarios, 2359 checks -
+  - tools\lua_ui\test_ui_mock.py (lupa Lua 5.1): ALL OK 56/56 scenarios, 2374 checks -
     all earlier co-op/UI scenarios plus the native LANGUAGE TYPE_BUTTON + in-screen
     Vdo_mega_list chooser page (no arrows, A/click apply, B/Esc cancel, 10 entries
     in a native 7-row scrolling window with scrollbar, cache), deferred next-tick relayout epoch scenarios (SR4 FIX, main-menu top, pause
     co-op, invite/lobby lists), description placement (logged_in_text, no text_crumb),
     7-language sr4fix_trl bridge, ticker rebuild, live-switch success/failure/rollback
-    dialogs, repeated switches;
+    dialogs, repeated switches, localized Russian/Ukrainian chooser labels;
   - tools\loc\build_loc.py --check: CHECK OK - canonical uk_strings.tsv covers all 28,476
     PC-loadable hashes (28,459 translated + 7 resolved conflicts + 10 intentionally
-    empty), 51 raw texts, UI_I18N 51 x 7, 44 Lua UI pairs; generated sr4_loc_data.c
+    empty), 52 raw texts, UI_I18N 52 x 7, 46 Lua UI pairs; generated sr4_loc_data.c
     (28,466 index entries, 449 chunks) matches the generator;
   - tools\loc\test_uk_table.py: RESULT ALL OK - corpus/TSV/generated-C/blob parity,
     NFC/charset checks, 17,573 caption hashes all PC-loadable and translated (0 missing);
   - tools\loc\check_r130.py: RESULT PASS (157/157 PC-loadable r130 required tags, 2
-    console-only platform_nx64 tags excluded; 51 UI_I18N x 7, 0 problems; 0 Unicode
-    problems; 44 Lua pairs, 0 warnings);
-  - Live on a hardlink clone of the installed Steam copy (2026-12-22, real game folder
-    untouched; UI sweep suite tools\live_sweep):
-    - r133 part 1 (pre-fix build, 2026-12-22 14:23:54-14:25:21, windowed 1280x720
-      clone, UK profile; SC19 31 PASS / 0 FAIL, 20 shots; evidence
-      D:\sr4-re\reports\r133_shots\SC19_r133_chooser_uk-r133a): boot log markers
-      28,466 Ukrainian tags / 17,573 English subtitle entries / 10 embedded Lua
-      scripts / 34 bridge functions; SR4 FIX UK page and row 2/3 tooltips; Enter
-      on LANGUAGE opens the in-screen chooser; chooser open, tour, wrap and Esc
-      cancel wrote zero config lines and left sr4fix.ini identical; live uk->fr
-      (engine 32 ms, Enter->set 240 ms), fr->uk (31 ms, 250 ms), uk->jp (47 ms,
-      275 ms); exactly one "config: set language=X" and one "config: apply
-      language=X saved=1 live_switch=1 code=... index=..." per pick; INI updated.
-      The run ended NO_GAME because the user closed the game when the foreground
-      moved to opencode-desktop (clean log, no crash/dump/WER). It exposed a
-      chooser overflow at 720p (max_buttons=10 drew rows 8-10 over the tooltip
-      and hint bar), fixed in the current build (max_buttons=7, native 7-row list
-      clip with scrollbar and scroll tween).
-    - Re-verification of the fixed 7-row-chooser build (SC19 scrolling chooser
-      shots, SC20 subtitles, SC21 full-UA pages, SC22 resolutions): PENDING
-      (UNVERIFIED - needs live experiment/test); the foreground stayed
-      opencode-desktop (user away), so no launch/input was allowed.
+    console-only platform_nx64 tags excluded; 52 UI_I18N x 7, 0 problems; 0 Unicode
+    problems; 46 Lua pairs, 0 warnings);
+  - Live on a hardlink clone of the installed Steam copy (2026-12-23, real game folder
+    untouched; UI sweep suite tools\live_sweep; final build DLL 34833803...F31B, windowed
+    1280x720 clone, UK profile; evidence under D:\sr4-re\reports\r133_shots):
+    - EXP05c (JP-mode crash fix + chooser labels): 12/12 PASS, 11 shots, 14.8 s, 0 blank.
+      JP SR4 FIX page opens, Enter opens the 7-row chooser, game stays alive, Esc cancels,
+      jp->uk returns to the UK main menu; JP labels ロシア語 / ウクライナ語 readable;
+      zero unloaded-font/FAILED lines;
+    - SC19 (chooser + full language matrix): 105/105 PASS, 49 shots, 174.7 s, 0 blank.
+      Boot markers 28,466/17,573/10 scripts/34 functions; SR4 FIX UK page; chooser
+      open/tour/wrap/Esc cancel with zero config writes and INI identical; live matrix
+      uk<->fr/jp/de/es/it/pl: Enter->set 240-267 ms, engine 16-63 ms, exactly one config
+      set + one apply live_switch=1 per pick, localized pages and chooser labels in every
+      mode (FR RUSSE/UKRAINIEN, JP ロシア語/ウクライナ語, DE RUSSISCH/UKRAINISCH,
+      ES RUSO/UCRANIANO, IT RUSSO/UCRAINO, PL ROSYJSKI/UKRAIŃSKI, UK self-names), INI
+      restored byte-identical;
+    - SC20 (subtitles toggle): 9/9 PASS, 7 shots, 51.9 s, 0 blank. Right wrote exactly one
+      "config: set subtitles_en=1 changed=1 saved=1", only subtitles_en changed; Left
+      wrote one subtitles_en=0; INI identical after OFF->ON->OFF; no language writes;
+    - SC21 (full-UA pages): 3/3 PASS, 44 shots, 96.8 s, 0 blank. Ukrainian main menu,
+      Options root, Controls (6 rows), Gameplay (6), Display (14), Audio (6), SR4 FIX;
+      zero language writes; INI identical;
+    - SC22 (1280x720 / chooser layout): 4/4 PASS, 25 shots, 67.2 s, 0 blank. Client
+      1280x720; chooser rows 10/9/8 (УКРАЇНСЬКА / 日本語 / РУССКИЙ) inside the 7-row
+      window above the tooltip; Display (13 rows); zero language writes; INI identical.
+    - r133 part 1 (pre-fix build 86F5425B..., 2026-12-22 14:23:54-14:25:21, SC19 31 PASS /
+      0 FAIL, 20 shots; SC19_r133_chooser_uk-r133a): boot markers and chooser open/tour/
+      cancel; live uk->fr (engine 32 ms, Enter->set 240 ms), fr->uk (31 ms, 250 ms),
+      uk->jp (47 ms, 275 ms). Ended NO_GAME when the user closed the game as the
+      foreground moved to opencode-desktop (clean log, no crash/dump/WER); exposed the
+      720p chooser overflow (max_buttons=10 drew rows 8-10 over tooltip/hint bar), fixed
+      by max_buttons=7 (native 7-row list clip with scrollbar and scroll tween).
     - r131 build A29DE7DBC83D1B0C5628BFACB7E2C0513B8B54089608E90F1F56F3342562ED68
       (shared native-reload/overlay code):
     - Ukrainian DISPLAY overlay clip fix (SC12: 3 asserts/18 shots; cliptext/clipframe
@@ -398,15 +417,14 @@ in this environment):
     restored the original value; invite overlays (Steam/Epic) verified in 1.1.1;
     mixed Unicode friend lists, search/filters/hints/colours and invite-list spacing
     verified in the 1.1.3 iteration.
-  - NOT YET DONE: installation into the user's real game folder and signed-in
-    real-dir checks (6-row main menu with Continue, Co-op Options capture/F1 probe),
-    live two-account testing of Steam<->Steam, Epic<->Epic, Steam mode=eos <->
-    Epic crossplay, actual invite delivery/accept and join, live cutscene English
-    subtitle display, a second account's live friend list with Cyrillic/CJK
-    nicknames, the pending fixed-build r133 clone re-verification (7-row scrolling
-    chooser at 720p, subtitle toggle/flag in game, full-Ukrainian native pages),
-    overlay scaling checks at 1080p/1440p/ultrawide, and the live-only edges listed
-    in CHANGELOG.md (switching during active gameplay/loading, de/es/it/pl live
-    switches, rollback after a real load failure, subtitle-flag edge cases, co-op
-    screen deferred relayout which needs a signed-in profile). uk->fr, fr->uk and
-    uk->jp live switches were verified in the clone (r133 part 1).
+  - NOT YET DONE: installation into the user's real game folder and signed-in real-dir
+    checks (6-row main menu with Continue, Co-op Options capture/F1 probe), live
+    two-account testing of Steam<->Steam, Epic<->Epic, Steam mode=eos <-> Epic crossplay,
+    actual invite delivery/accept and join, visible live cutscene/Gameplay subtitle
+    rendering and native Gameplay Subtitles toggle, a second account's live friend list
+    with Cyrillic/CJK nicknames, overlay scaling checks at 1080p/1440p/ultrawide,
+    switching during active gameplay/loading, rollback after a real load failure, auto
+    after an explicit boot, co-op screen deferred relayout and other signed-in screens,
+    and full-Ukrainian HUD/missions beyond the options pages. uk<->fr/jp/de/es/it/pl live
+    switches, chooser open/tour/cancel, subtitles INI toggle and the full-UA options pages
+    were verified on the final build in the clone (SC19-SC22).

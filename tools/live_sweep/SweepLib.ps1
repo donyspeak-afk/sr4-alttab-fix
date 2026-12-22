@@ -269,6 +269,18 @@ function Get-SweepGame {
     }
 }
 
+function Get-SweepGameExitInfo {
+    # When the process launched by Start-SweepGame in this run has exited, returns a
+    # short string with its exit code (diagnostic for NO_GAME failures); '' otherwise.
+    $p = $script:SweepGameProcess
+    if ($null -eq $p) { return '' }
+    try {
+        if (-not $p.HasExited) { return '' }
+        $code = $p.ExitCode
+        return ("exited, exit code {0} (0x{1:X8})" -f $code, ([uint32]$code))
+    } catch { return ("exit info unavailable: " + $_.Exception.Message) }
+}
+
 function Show-SweepGame {
     $g = Get-SweepGame
     if (-not $g) { return 'NO_GAME' }
@@ -1086,6 +1098,7 @@ function Start-SweepGame {
     $p = Start-Process -FilePath $exe -WorkingDirectory $script:SweepGameDir -PassThru
     $script:SweepPid = $p.Id
     $script:SweepOwnedPid = $p.Id
+    $script:SweepGameProcess = $p
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $hwnd = [IntPtr]::Zero
     while ($sw.Elapsed.TotalSeconds -lt $TimeoutSec) {

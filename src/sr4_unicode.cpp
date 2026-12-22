@@ -654,11 +654,28 @@ int engine_lang_index(void) {
     return *(volatile int *)(g_base + kRvaLangIndex);
 }
 
-/* True when the loaded VF3 font can draw this unit natively. */
+/* True when the engine font lookup resolves this style font id. Style table
+ * ids are encoded: negative values (0x80000000 | n) remap through the current
+ * language's style-font table to a physical VF3 font slot, so the raw id must
+ * be handed to the engine lookup (masking it to its low bits or sign-testing
+ * picks an unrelated slot that may not be loaded in this language). The
+ * engine's glyph lookup (0xBF8540 -> 0xBE7BE0) dereferences the resolved font
+ * object without a NULL check, so every caller must validate here first. */
+static bool font_index_valid(int font_idx) {
+    if (!g_font_lookup || font_idx == -1) return false;
+    return g_font_lookup(font_idx) != nullptr;
+}
+
+/* True when the loaded VF3 font can draw this unit natively. Encoded style
+ * font ids (negative) are always handled by the overlay: official-language
+ * tables feed VF3 glyph codes through them, while mod/dynamic text can carry
+ * real Unicode in the same styles, and the overlay's decode_glyph() maps
+ * both to true Unicode for DirectWrite; a raw glyph lookup would treat a
+ * Cyrillic code point as a JP glyph index. */
 bool char_is_native(unsigned int c, wchar_t next, int font_idx) {
     int adv = 0, cursor = 0;
     if (c < 0x80u) return true;
-    if (font_idx < 0 || !g_glyph_lookup) return false;
+    if (font_idx < 0 || !g_glyph_lookup || !font_index_valid(font_idx)) return false;
     return g_glyph_lookup((wchar_t)c, next, &adv, &cursor, font_idx) >= 0;
 }
 
@@ -1005,7 +1022,7 @@ static float font_px_for_font(int font_idx, int *out_cls) {
     short cell = 0;
     char name[24];
     *out_cls = 0;
-    if (!g_base || !g_font_lookup || font_idx < 0 || font_idx >= 4096) return 0.0f;
+    if (!g_base || !g_font_lookup || font_idx == -1) return 0.0f;
     font = (const unsigned char *)g_font_lookup(font_idx);
     if (!font) return 0.0f;
     memcpy(&cell, font + 0x16, 2);
@@ -1187,6 +1204,7 @@ struct WidthCalEntry {
 WidthCalEntry g_width_cal[kWidthCalSize];
 int g_width_cal_count = 0;
 volatile LONG g_width_cal_logged = 0;
+volatile LONG g_invalid_font_logged = 0;
 
 static bool wc_is_zero_width(wchar_t c) {
     unsigned int u = (unsigned int)c;
@@ -1225,13 +1243,16 @@ static bool wc_is_zero_width(wchar_t c) {
     return false;
 }
 
-/* 62-bit cache key: primary font (12 bits) | pxq (16) | cls (2) |
- * cur (16) | next/context (16). Context (the following UTF-16 unit, including
- * the low half of a surrogate pair) is part of the key so kerning/shaping
- * results are never reused for a different pair. 0 is reserved as empty. */
+/* 62-bit cache key: font id folded to 12 bits | pxq (16) | cls (2) |
+ * cur (16) | next/context (16). Style font ids may be encoded (0x8000000n)
+ * and are passed raw, so fold all 32 bits into the 12-bit field instead of
+ * masking. Context (the following UTF-16 unit, including the low half of a
+ * surrogate pair) is part of the key so kerning/shaping results are never
+ * reused for a different pair. 0 is reserved as empty. */
 static uint64_t width_key(unsigned int font_idx, int cls, int pxq,
                           wchar_t cur, wchar_t next) {
-    uint64_t k = ((uint64_t)(font_idx & 0xFFFu) << 50) |
+    unsigned int fk = (font_idx ^ (font_idx >> 12) ^ (font_idx >> 24)) & 0xFFFu;
+    uint64_t k = ((uint64_t)fk << 50) |
                  ((uint64_t)(pxq & 0xFFFF) << 34) |
                  ((uint64_t)(cls & 0x3) << 32) |
                  ((uint64_t)(unsigned short)cur << 16) |
@@ -1293,6 +1314,11 @@ static float sample_engine_units(unsigned int font_idx, const wchar_t *sample, i
                                  wchar_t *used, int cap, int *out_used) {
     int i, ulen = 0;
     float units = 0.0f;
+    if (!g_glyph_lookup || !font_index_valid((int)font_idx)) {
+        if (used && cap > 0) used[0] = 0;
+        if (out_used) *out_used = 0;
+        return 0.0f;
+    }
     for (i = 0; i < n; i++) {
         int adv = 0, cursor = 0;
         wchar_t next = (i + 1 < n) ? sample[i + 1] : 0;
@@ -1345,10 +1371,10 @@ static float width_calibration(unsigned int font_idx, float px, int cls) {
     ReleaseSRWLockShared(&g_width_lock);
     if (found) return k;
 
-    if (!g_glyph_lookup) {
+    if (!g_glyph_lookup || !font_index_valid((int)font_idx)) {
         if (InterlockedIncrement(&g_width_cal_logged) <= 12) {
             sr4_log(SR4_LOG_INFO,
-                    "unicode: width calibration FAILED (no glyph lookup) font=%u cls=%d pxq=%d",
+                    "unicode: width calibration FAILED (font %u not loaded) cls=%d pxq=%d",
                     font_idx, cls, pxq);
         }
         return 0.0f;
@@ -1405,9 +1431,9 @@ static int unicode_advance_units(int style, unsigned int font_idx, wchar_t cur_i
     wchar_t buf[3], single[1], key_next = 0;
     wchar_t cur = cur_in, next = next_in;
     int n = 1, has_ctx = 0;
-    unsigned int fq = font_idx & 0xFFFu;
 
     (void)style;
+    if (!font_index_valid((int)font_idx)) return -1;
     if (engine_lang_index() != 0) {
         cur = decode_glyph(cur);
         next = decode_glyph(next);
@@ -1433,12 +1459,12 @@ static int unicode_advance_units(int style, unsigned int font_idx, wchar_t cur_i
             key_next = next;
         }
     }
-    px = font_px_for_font((int)fq, &cls);
+    px = font_px_for_font((int)font_idx, &cls);
     if (!(px > 0.0f)) { cls = 0; px = kBodyPx; }
     pxq = (int)(px * 100.0f + 0.5f);
-    key = width_key(fq, cls, pxq, cur, key_next);
+    key = width_key(font_idx, cls, pxq, cur, key_next);
     if (width_cache_lookup(key, &units)) return units;
-    k = width_calibration(fq, px, cls);
+    k = width_calibration(font_idx, px, cls);
     if (!(k > 0.0f)) return -1;
     if (n == 2) {
         w = dw_advance_px(buf, 2, px, cls);
@@ -1471,6 +1497,19 @@ static bool __fastcall measure_pair_hook(int *out, wchar_t cur, wchar_t next, in
         int font_idx = g_style_to_font(style);
         if (font_idx != -1) {
             int u;
+            if (!font_index_valid(font_idx)) {
+                /* The style's font slot is not loaded in this language state.
+                 * Calling the engine's glyph lookup (or its original
+                 * measure_pair with this style) would dereference a NULL VF3
+                 * font; missing glyphs measure as zero width instead. */
+                if (InterlockedIncrement(&g_invalid_font_logged) <= 8) {
+                    sr4_log(SR4_LOG_INFO,
+                            "unicode: measure_pair font %d (style %d) not loaded; width 0 (cur=%04x)",
+                            font_idx, style, (unsigned)cur);
+                }
+                *out = 0;
+                return true;
+            }
             if (engine_lang_index() != 0 && char_is_native((unsigned int)cur, next, font_idx))
                 return g_orig_measure_pair(out, cur, next, style);
             u = unicode_advance_units(style, (unsigned int)font_idx, cur, next);
@@ -1505,6 +1544,7 @@ static bool __fastcall measure_string_hook(int *out, int style, const wchar_t *s
     font_idx = g_style_to_font(style);
     *out = 0;
     if (font_idx == -1) return true;
+    if (!font_index_valid(font_idx)) return true; /* font slot not loaded: zero width, no engine glyph lookup */
     if (engine_lang_index() == 0) {
         /* US / custom-uk: the overlay draws the entire run with DirectWrite,
          * so shape the same prepared run once at the run's font size/class.

@@ -23,7 +23,23 @@ if (-not (Get-SweepGame)) {
     "boot: sweep profile '$($script:SweepProfileName)' applied; launching game"
     $started = Start-SweepGame -WaitPattern 'patched Lua source active: main_menu_common' -TimeoutSec 90
     "boot: started pid=$($started.Pid) waitedLog=$($started.WaitedLog)"
-    Wait-Ms 1800
+    # The log marker can precede the first painted main-menu frame by several
+    # seconds on a cold boot; wait for 3 consecutive non-blank window captures
+    # before focusing and returning (sending Enter too early opens Campaign).
+    $swMenu = [System.Diagnostics.Stopwatch]::StartNew()
+    $stable = 0
+    while ($swMenu.ElapsedMilliseconds -lt 40000) {
+        if (-not (Get-SweepGame)) { throw 'NO_GAME while waiting for main menu' }
+        $cap = Get-WindowBitmap
+        $blank = $cap.Blank; $mean = $cap.MeanLuma
+        $cap.Bitmap.Dispose()
+        if (-not $blank) { $stable++ } else { $stable = 0 }
+        if ($stable -ge 3) { break }
+        Start-Sleep -Milliseconds 350
+    }
+    if ($stable -lt 3) { throw 'main menu did not become visible within 40 s' }
+    "boot: main menu visible after $($swMenu.ElapsedMilliseconds) ms (3 non-blank samples)"
+    Wait-Ms 800
     Focus-Game
 } else {
     $g = Get-SweepGame

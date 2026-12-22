@@ -2896,7 +2896,8 @@ function TESTS.options_fix_language_dialog()
 	ENV.eq(d[1].label, "AUTO (GAME)", "chooser row 1 auto label")
 	ENV.eq(d[2].label, "ENGLISH", "chooser row 2 English endonym")
 	ENV.eq(d[3].label, "FRANÇAIS", "chooser row 3 French endonym")
-	ENV.eq(d[10].label, "УКРАЇНСЬКА", "chooser row 10 Ukrainian endonym")
+	ENV.eq(d[8].label, "RUSSIAN", "chooser row 8 Russian name via Sr4_L (no bridge -> EN)")
+	ENV.eq(d[10].label, "UKRAINIAN", "chooser row 10 Ukrainian name via Sr4_L (no bridge -> EN)")
 	ENV.eq(d[3].tool_tip_text, "Choose the interface language.", "chooser row tooltip")
 	ENV.eq(ENV.HEADER.text, "LANGUAGE", "chooser header is localized LANGUAGE")
 	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], "Choose the interface language.", "chooser tooltip displayed")
@@ -3018,6 +3019,8 @@ function TESTS.options_fix_language_dialog()
 		["OFF"] = { fr = "NON" },
 		["ON"] = { fr = "OUI" },
 		["AUTO (GAME)"] = { fr = "AUTO (JEU)" },
+		["UKRAINIAN"] = { fr = "UKRAINIEN" },
+		["RUSSIAN"] = { fr = "RUSSE" },
 		[LANG_TIP_EN] = { fr = "Langue : change immédiatement les menus et textes natifs du jeu." },
 		[WARN_LANG_EN] = { fr = "Langue : si les menus natifs ne changent pas, redémarrez le jeu." },
 		[SUBS_TIP_EN] = { fr = "Sous-titres : force l'anglais." },
@@ -3065,7 +3068,8 @@ function TESTS.options_fix_language_dialog()
 	ENV.eq(ENV.HEADER.text, "LANGUE", "bridge localizes chooser header")
 	ENV.eq(frpg[1].label, "AUTO (JEU)", "bridge localizes chooser auto label")
 	ENV.eq(frpg[2].label, "ENGLISH", "bridge keeps English endonym")
-	ENV.eq(frpg[10].label, "УКРАЇНСЬКА", "bridge keeps Ukrainian endonym")
+	ENV.eq(frpg[8].label, "RUSSE", "bridge localizes Russian chooser name")
+	ENV.eq(frpg[10].label, "UKRAINIEN", "bridge localizes Ukrainian chooser name")
 	ENV.eq(frpg[3].tool_tip_text, "Choisissez la langue de l'interface.", "bridge localizes chooser row tooltip")
 	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], "Choisissez la langue de l'interface.", "bridge displays chooser tooltip")
 	ENV.eq(ENV.LIST:get_selection(), 3, "localized chooser selects fr")
@@ -3194,7 +3198,8 @@ function TESTS.options_fix_language_dialog()
 	ENV.eq(ENV.HEADER.text, blob_lang, "chooser header is compact-wide blob")
 	ENV.eq(ENV.LIST.drawn[1].label, ENV.make_label_blob("AUTO (GAME)"), "page auto label blob")
 	ENV.eq(ENV.LIST.drawn[2].label, ENV.make_label_blob("ENGLISH"), "page English label blob")
-	ENV.eq(ENV.LIST.drawn[10].label, ENV.make_label_blob("УКРАЇНСЬКА"), "page Ukrainian label blob")
+	ENV.eq(ENV.LIST.drawn[8].label, ENV.make_label_blob("RUSSIAN"), "page Russian label blob")
+	ENV.eq(ENV.LIST.drawn[10].label, ENV.make_label_blob("UKRAINIAN"), "page Ukrainian label blob")
 	ENV.eq(ENV.LIST.drawn[1].tool_tip_text, blob_page_tip, "page row tooltip blob")
 	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], blob_page_tip, "page displayed tooltip blob")
 	ENV.call("options_difficulty_button_b")
@@ -3291,6 +3296,7 @@ function TESTS.options_fix_tooltips()
 	ENV.eq(#pg, 10, "UK chooser page 10 rows")
 	ENV.eq(pg[1].label, "АВТО (ГРА)", "UK chooser auto label")
 	ENV.eq(pg[2].label, "ENGLISH", "UK chooser keeps English endonym")
+	ENV.eq(pg[8].label, "РУССКИЙ", "UK chooser Russian endonym")
 	ENV.eq(pg[10].label, "УКРАЇНСЬКА", "UK chooser Ukrainian endonym")
 	ENV.eq(pg[1].tool_tip_text, "Виберіть мову інтерфейсу.", "UK chooser row tooltip")
 	ENV.eq(ENV.HEADER.text, "МОВА", "UK chooser header")
@@ -3373,6 +3379,8 @@ function TESTS.localization_trl_bridge()
 		["DEFAULT SUBTITLES"] = { fr = "SOUS-TITRES" },
 		["SKIP STARTUP LOADING"] = { fr = "CHARGEMENT" },
 		["AUTO (GAME)"] = { fr = "AUTO (JEU)" },
+		["UKRAINIAN"] = { fr = "UKRAINIEN" },
+		["RUSSIAN"] = { fr = "RUSSE" },
 		["OFF"] = { fr = "NON" },
 		["ON"] = { fr = "OUI" },
 		[LANG_TIP_EN] = { fr = "Langue : change immédiatement les menus et textes natifs du jeu." },
@@ -3399,7 +3407,8 @@ function TESTS.localization_trl_bridge()
 	ENV.eq(pg[1].label, "AUTO (JEU)", "bridge localizes chooser auto label")
 	ENV.eq(pg[2].label, "ENGLISH", "bridge keeps English endonym")
 	ENV.eq(pg[3].label, "FRANÇAIS", "bridge keeps French endonym")
-	ENV.eq(pg[10].label, "УКРАЇНСЬКА", "bridge keeps Ukrainian endonym")
+	ENV.eq(pg[8].label, "RUSSE", "bridge localizes Russian chooser name")
+	ENV.eq(pg[10].label, "UKRAINIEN", "bridge localizes Ukrainian chooser name")
 	ENV.eq(pg[3].tool_tip_text, "Choisissez la langue de l'interface.", "bridge localizes chooser row tooltip")
 	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], "Choisissez la langue de l'interface.", "bridge localizes displayed chooser tooltip")
 	ENV.eq(ENV.LIST:get_selection(), 3, "bridge chooser selects configured fr")
@@ -3485,7 +3494,8 @@ function TESTS.options_fix_issue10_repeated_switches()
 		ENV.eq(#ENV.LIST.drawn, 10, "chooser shows 10 rows for switch " .. i)
 		ENV.eq(ENV.LIST.drawn[1].type, TYPE_BUTTON, "chooser rows are buttons for switch " .. i)
 		ENV.eq(ENV.LIST.drawn[1].label, uk_ui and "АВТО (ГРА)" or "AUTO (GAME)", "chooser auto label for switch " .. i)
-		ENV.eq(ENV.LIST.drawn[10].label, "УКРАЇНСЬКА", "chooser uk endonym for switch " .. i)
+		ENV.eq(ENV.LIST.drawn[8].label, uk_ui and "РУССКИЙ" or "RUSSIAN", "chooser ru name for switch " .. i)
+		ENV.eq(ENV.LIST.drawn[10].label, uk_ui and "УКРАЇНСЬКА" or "UKRAINIAN", "chooser uk name for switch " .. i)
 		ENV.eq(ENV.HEADER.text, uk_ui and "МОВА" or "LANGUAGE", "chooser header for switch " .. i)
 		ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], uk_ui and "Виберіть мову інтерфейсу." or "Choose the interface language.", "chooser tooltip for switch " .. i)
 		ENV.eq(#ENV.HINTBAR.hints, 1, "chooser hints B only for switch " .. i)

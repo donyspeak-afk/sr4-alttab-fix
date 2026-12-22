@@ -3718,6 +3718,12 @@ local function Sr4_fix_lang_entries()
 				name = tostring(name)
 				if code == "auto" then
 					name = Sr4_L("AUTO (GAME)", "АВТО (ГРА)")
+				elseif code == "ru" then
+					-- Cyrillic endonyms collide with JP font glyph codes
+					-- (offset table 0x400.. collides with real Unicode Cyrillic)
+					name = Sr4_L("RUSSIAN", "РУССКИЙ")
+				elseif code == "uk" then
+					name = Sr4_L("UKRAINIAN", "УКРАЇНСЬКА")
 				end
 				codes[#codes + 1] = code
 				names[#names + 1] = Sr4_make_label(name, "")
@@ -3726,7 +3732,7 @@ local function Sr4_fix_lang_entries()
 	end
 	if #codes == 0 then
 		codes = { "auto", "uk" }
-		names = { Sr4_make_label(Sr4_L("AUTO (GAME)", "АВТО (ГРА)"), ""), Sr4_make_label("УКРАЇНСЬКА", "") }
+		names = { Sr4_make_label(Sr4_L("AUTO (GAME)", "АВТО (ГРА)"), ""), Sr4_make_label(Sr4_L("UKRAINIAN", "УКРАЇНСЬКА"), "") }
 	end
 	Sr4_fix_lang_cache = { lang = key, codes = codes, names = names }
 	return codes, names

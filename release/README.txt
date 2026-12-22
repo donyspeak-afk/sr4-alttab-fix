@@ -98,7 +98,7 @@ Text, settings, language and startup (1.2.0; live switching, overlay clip fix an
     Every change is saved to sr4fix.ini immediately.
 16. Live language switching (1.3.0): selecting a language in Options -> SR4 FIX
     changes the game's native menus, headings, dialogs and text immediately
-    (typically 15-63 ms) - no restart. The engine's own localization tables are
+    (typically 16-63 ms) - no restart. The engine's own localization tables are
     reloaded in memory: the 19 base-name table keys are unregistered, the
     main_sr4_game resource context is opened, load_language_code runs, the boot
     font setup is repeated, the 7 DLC tables are reloaded, CONTROL_OKAY/YES/NO is
@@ -120,14 +120,14 @@ Text, settings, language and startup (1.2.0; live switching, overlay clip fix an
     rows.
 19. SR4 FIX and co-op screens in every official language (1.3.0): the settings
     screen, tooltips, co-op config rows and dialog texts are translated into
-    French, German, Italian, Spanish, Polish, Russian and Japanese (51 entries x 7
+    French, German, Italian, Spanish, Polish, Russian and Japanese (52 entries x 7
     languages) in addition to English and Ukrainian. The language tooltip reads
     "Language: switches the game's native menus and text immediately." and the
     subtitle tooltip "Subtitles: ON = force English; OFF = native subtitles. Live."
 20. Full Ukrainian localization (r133): a single runtime table holds all PC-loadable
     game strings (28,466 active entries: 28,459 translated + 7 resolved multi-table
     conflicts; 20,439 unique strings; sorted hash index + chunked UTF-16 blob) plus
-    51 raw mod UI strings; it includes all 17,573 caption/subtitle hashes, so
+    52 raw mod UI strings; it includes all 17,573 caption/subtitle hashes, so
     Ukrainian cutscene captions and radio/HUD text come from the same table.
 21. The old LANGUAGE row was removed from the co-op options; the six SR4 ... config
     rows stay there.
@@ -148,6 +148,21 @@ Text, settings, language and startup (1.2.0; live switching, overlay clip fix an
     on the next tick via sr4fix_loc_epoch instead of inside the input callback, and
     the old appended-dialog hack (dialog.lua / dialog_box_open_many) is retired
     (10 embedded patched Lua scripts, 34 sr4fix_* bridge functions).
+25. JP-mode crash fix and localized chooser labels (r133 follow-up, 2026-12-23):
+    the engine resolves encoded style font ids (0x80000000 | n) per language; the
+    overlay used to mask them to 12 bits and could hit an unloaded font slot in JP,
+    tripping the engine glyph lookup's unchecked NULL dereference when the JP
+    SR4 FIX page was drawn. Encoded ids are now passed raw through the engine
+    lookup, every glyph/calibration/measure path validates font_lookup first, and
+    unloaded slots measure as width 0 with bounded logs. The chooser's Russian and
+    Ukrainian rows are localized (UK keeps РУССКИЙ / УКРАЇНСЬКА; US shows RUSSIAN /
+    UKRAINIAN; FR RUSSE / UKRAINIEN; DE RUSSISCH / UKRAINISCH; IT RUSSO / UCRAINO;
+    ES RUSO / UCRANIANO; PL ROSYJSKI / UKRAIŃSKI; RU РУССКИЙ / УКРАИНСКИЙ;
+    JP ロシア語 / ウクライナ語), avoiding Cyrillic code points that collide with JP
+    VF3 glyph slots. UI_I18N is 52 entries x 7 languages. Verified live in the
+    windowed clone on the final build (EXP05c 12/12; SC19 105/105): JP page and
+    chooser stay alive, JP ロシア語 / ウクライナ語 labels render readably, and every
+    language mode's chooser labels are localized.
 
 CONFIGURATION (sr4fix.ini, auto-created)
 ----------------------------------------
@@ -225,8 +240,8 @@ INSTALLATION
    contains sr_hv.exe). In Steam: Library -> right-click Saints Row IV ->
    Manage -> Browse local files.
    The folder should contain:
-     dinput8.dll        (fix 1.3.0, 4,375,040 bytes, SHA-256
-                         FCEA1CE349F0693DCDAD8B6061CAE4E3B45D2D92DFE9AA57A045736CCD7A09AC)
+     dinput8.dll        (fix 1.3.0, 4,376,064 bytes, SHA-256
+                         348338034C2486EED948945753B9AC0671201C2DDE3BD797436147B1621EF31B)
      sr4fix.ini         (auto-created on first launch; see above)
      sr4_display_fix.log / sr4_fix.log  (created/appended when the game starts)
 3. Start the game through Steam (or through Epic on an Epic install). Open
@@ -263,9 +278,9 @@ VERIFICATION STATUS / NOTES / LIMITATIONS
 - 1.3.0 (r133) is verified offline: clean /W4 build of 23 sources, 23/23 patch
   sites + hook/data targets verified by tools/verify_build.py (loader 1.3.0),
   unit tests (test_core ALL OK, test_shim 190/190, test_ui 405/405), Lua 5.1 mock
-  UI suite (56/56 scenarios, 2359 checks), build_loc.py --check (28,459 translated
+  UI suite (56/56 scenarios, 2374 checks), build_loc.py --check (28,459 translated
   + 7 resolved conflicts + 10 intentionally empty of 28,476 PC-loadable hashes;
-  51 raw texts; UI_I18N 51 x 7; 0 errors), test_uk_table.py ALL OK (corpus/TSV/
+  52 raw texts; UI_I18N 52 x 7; 0 errors), test_uk_table.py ALL OK (corpus/TSV/
   generated-C/blob parity, 17,573/17,573 captions covered), check_r130.py PASS
   (157/157 PC-loadable required tags, 2 console-only excluded).
 - Live on a hardlink clone of the installed Steam copy (real game folder
@@ -275,23 +290,32 @@ VERIFICATION STATUS / NOTES / LIMITATIONS
   ticker, INI restored identical), French live sub-pages, and the full EN/UK UI
   walk-through suites (options pages, controls/remap, display, audio,
   extras/credits, language dialogs, quick tours). r133 was then driven live in
-  the clone (SC19, 2026-12-22 14:23:54-14:25:21, pre-fix build, 31 PASS / 0 FAIL,
-  20 screenshots): boot markers 28,466 Ukrainian tags / 17,573 English subtitle
-  entries / 10 embedded Lua scripts / 34 bridge functions; SR4 FIX page and the
-  native LANGUAGE button opening the in-screen chooser; chooser open, tour and
-  Esc cancel wrote no config; live uk->fr (engine 32 ms, Enter->set 240 ms),
-  fr->uk (31 ms, 250 ms) and uk->jp (47 ms, 275 ms), one config set + one
-  live_switch=1 apply line per pick, INI updated. That run ended NO_GAME when the
-  user closed the game (foreground switched to opencode-desktop; clean log, no
-  crash) and showed a chooser overflow at 720p: with max_buttons=10 the rows 8-10
-  drew over the tooltip and hint bar. Fixed: the chooser now uses max_buttons=7
-  (the native 7-row list clip with native scrollbar and scroll tween).
-  Re-verification of that fixed build is PENDING (UNVERIFIED - needs live
-  experiment/test): the desktop stayed in opencode-desktop foreground, so the
-  7-row scrolling chooser, the remaining switches de/es/it/pl, subtitle policy
-  ON/OFF/native toggle in game, the full-Ukrainian native pages and overlay
-  scaling/wrapping at 1080p/1440p/ultrawide still need a live pass (see
-  D:\sr4-re\reports\r133\IMPLEMENTATION.md).
+  the clone on the final build (2026-12-23, windowed 1280x720, DLL
+  34833803...F31B; evidence under D:\sr4-re\reports\r133_shots):
+    EXP05c 12/12 checks, 11 shots (JP SR4 FIX page, Enter opens the 7-row chooser,
+    game alive, Esc cancel, jp->uk return, readable JP labels ロシア語 / ウクライナ語;
+    zero unloaded-font lines);
+    SC19 105/105, 49 shots (boot markers 28,466/17,573/10 scripts/34 functions;
+    chooser open/7-row tour/wrap/Esc cancel with zero config writes and INI
+    identical; full matrix uk<->fr/jp/de/es/it/pl with Enter->set 240-267 ms,
+    engine 16-63 ms, one config set + one live_switch=1 apply line per pick,
+    localized pages and chooser labels in every mode, INI restored identical);
+    SC20 9/9, 7 shots (subtitles toggle OFF->ON->OFF, one config write per toggle,
+    only subtitles_en changed, INI identical);
+    SC21 3/3, 44 shots (full-Ukrainian main menu, Options root, Controls, Gameplay,
+    Display, Audio, SR4 FIX);
+    SC22 4/4, 25 shots (1280x720 client, chooser rows 8-10, Display, zero writes).
+  All 136 screenshots were non-blank; logs had no crash/unloaded-font/FAILED
+  lines and no dumps were written. The first r133 clone run (2026-12-22, pre-fix
+  build) found the 720p chooser overflow (fixed by max_buttons=7), and an earlier
+  diagnostic run found the JP-page Enter crash (fixed by validating encoded style
+  font ids). Still UNVERIFIED - needs live experiment/test: overlay scaling/
+  wrapping at 1080p/1440p/ultrawide, signed-in/co-op screens and their deferred
+  relayout, visible subtitle captions and the native Gameplay toggle in gameplay,
+  full-Ukrainian HUD/missions beyond the menus, switching during active gameplay/
+  loading, rollback after a real load failure, auto after an explicit boot,
+  real-folder installation/signed-in checks and two-account online/co-op testing
+  (see D:\sr4-re\reports\r133\IMPLEMENTATION.md).
 - Local single-account checks from 1.2.0 remain valid: fresh launch auto-creates
   the commented default template (now 1108 bytes: mode=auto, language=auto,
   subtitles_en=0, skip_boot=0); skip_boot=1 opens the main menu in ~9 s;
@@ -303,19 +327,21 @@ VERIFICATION STATUS / NOTES / LIMITATIONS
   two-account co-op testing (Steam<->Steam, Epic<->Epic, Steam mode=eos <->
   Epic crossplay, overlays Shift+Tab / Shift+F3, invites/joins, Cyrillic names,
   mission loading and disconnect behaviour, real cutscene subtitles) is still
-  required with two accounts. If something misbehaves, set verbose=1 (in sr4fix.ini
-  or in-game via SR4 VERBOSE LOG) and attach sr4_fix.log to the issue.
+  required with two accounts; the real game folder still contains the previous DLL
+  and r133 has not been installed there. If something misbehaves, set verbose=1 (in
+  sr4fix.ini or in-game via SR4 VERBOSE LOG) and attach sr4_fix.log to the issue.
 - The online mode is chosen once at DLL load and takes effect after a restart; it
   can be changed in-game via the SR4 MODE row or in sr4fix.ini. The Network menu
   shows separate Steam and Epic entries; crossplay requires the Steam player to
   select mode=eos.
 - A language change applies live to the game's native menus and text (all
-  official languages and Ukrainian). Verified live in the clone so far: uk->fr,
-  fr->uk, uk->jp (r133 part 1, engine switch 31-47 ms). Not yet covered live:
-  the remaining languages de/es/it/pl, switching during active gameplay/loading,
-  the rollback path after a real load failure and subtitle-flag edge cases (plus
-  the pending fixed-build re-verification above). The custom SR4 FIX / co-op
-  screens are localized in all official languages and Ukrainian.
+  official languages and Ukrainian). Verified live in the clone: uk->fr/fr->uk,
+  uk->jp/jp->uk, uk->de/de->uk, uk->es/es->uk, uk->it/it->uk and uk->pl/pl->uk
+  (final build, engine switch 16-63 ms, Enter->set 240-267 ms; SC19 105/105).
+  Not yet covered live: switching during active gameplay/loading, the rollback
+  path after a real load failure, visible subtitle-flag edge cases in gameplay,
+  and signed-in/co-op screens. The custom SR4 FIX / co-op screens are localized
+  in all official languages and Ukrainian.
 - DLC is untouched; DLC missions require the DLC content on the hosting player's
   install.
 - In Fullscreen mode the resolution in display.ini must match the monitor resolution
