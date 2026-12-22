@@ -64,8 +64,8 @@ Original display.ini used during tests (3,541 bytes)
 Loader release 1.3.0
 --------------------
 DLL            : dinput8.dll (x64 proxy + loader + online shim + Lua UI/Unicode layer)
-  Size         : 4,374,528 bytes
-  SHA-256      : 86F5425BEDF50852C93993A9DBCD43D9016AF6827DD95091B94A183A6B6136F7
+  Size         : 4,375,040 bytes
+  SHA-256      : FCEA1CE349F0693DCDAD8B6061CAE4E3B45D2D92DFE9AA57A045736CCD7A09AC
   Install path : <game folder>\dinput8.dll
   Config       : <game folder>\sr4fix.ini — auto-created on first launch with a
                  1,108-byte commented default template (never overwritten at
@@ -302,7 +302,7 @@ Tested 2026-12-20 (display fix 1.0.2, unchanged in 1.1.x-1.3.0):
 Verified offline 2026-12-22 (release 1.3.0 r133; no live two-account co-op test was possible
 in this environment):
   - all 23 src\*.c/.cpp compile with MSVC x64 /W4 (build.ps1 -> dist\dinput8.dll
-    4,374,528 B SHA-256 86F5425BEDF50852C93993A9DBCD43D9016AF6827DD95091B94A183A6B6136F7;
+    4,375,040 B SHA-256 FCEA1CE349F0693DCDAD8B6061CAE4E3B45D2D92DFE9AA57A045736CCD7A09AC;
     the ZIP size/SHA-256 depend on this file and README.txt and are printed by build.ps1
     and listed in README.md / the release notes);
   - tools\verify_build.py on the installed sr_hv.exe: PASS for SHA-256/size/PE fields and
@@ -333,8 +333,8 @@ in this environment):
     forces ON, off restores remembered value, post-load origins, rollback);
   - tools\lua_ui\test_ui_mock.py (lupa Lua 5.1): ALL OK 56/56 scenarios, 2359 checks -
     all earlier co-op/UI scenarios plus the native LANGUAGE TYPE_BUTTON + in-screen
-    Vdo_mega_list chooser page (no arrows, A/click apply, B/Esc cancel, 10 entries,
-    cache), deferred next-tick relayout epoch scenarios (SR4 FIX, main-menu top, pause
+    Vdo_mega_list chooser page (no arrows, A/click apply, B/Esc cancel, 10 entries
+    in a native 7-row scrolling window with scrollbar, cache), deferred next-tick relayout epoch scenarios (SR4 FIX, main-menu top, pause
     co-op, invite/lobby lists), description placement (logged_in_text, no text_crumb),
     7-language sr4fix_trl bridge, ticker rebuild, live-switch success/failure/rollback
     dialogs, repeated switches;
@@ -348,11 +348,28 @@ in this environment):
     console-only platform_nx64 tags excluded; 51 UI_I18N x 7, 0 problems; 0 Unicode
     problems; 44 Lua pairs, 0 warnings);
   - Live on a hardlink clone of the installed Steam copy (2026-12-22, real game folder
-    and running user session untouched; UI sweep suite tools\live_sweep) with the
-    r131 build A29DE7DBC83D1B0C5628BFACB7E2C0513B8B54089608E90F1F56F3342562ED68
-    (r131 live evidence still applies to the shared native-reload/overlay code;
-    the r133 build was NOT driven live in a clone or in the real folder — see NOT
-    YET DONE below and D:\sr4-re\reports\r133\IMPLEMENTATION.md):
+    untouched; UI sweep suite tools\live_sweep):
+    - r133 part 1 (pre-fix build, 2026-12-22 14:23:54-14:25:21, windowed 1280x720
+      clone, UK profile; SC19 31 PASS / 0 FAIL, 20 shots; evidence
+      D:\sr4-re\reports\r133_shots\SC19_r133_chooser_uk-r133a): boot log markers
+      28,466 Ukrainian tags / 17,573 English subtitle entries / 10 embedded Lua
+      scripts / 34 bridge functions; SR4 FIX UK page and row 2/3 tooltips; Enter
+      on LANGUAGE opens the in-screen chooser; chooser open, tour, wrap and Esc
+      cancel wrote zero config lines and left sr4fix.ini identical; live uk->fr
+      (engine 32 ms, Enter->set 240 ms), fr->uk (31 ms, 250 ms), uk->jp (47 ms,
+      275 ms); exactly one "config: set language=X" and one "config: apply
+      language=X saved=1 live_switch=1 code=... index=..." per pick; INI updated.
+      The run ended NO_GAME because the user closed the game when the foreground
+      moved to opencode-desktop (clean log, no crash/dump/WER). It exposed a
+      chooser overflow at 720p (max_buttons=10 drew rows 8-10 over the tooltip
+      and hint bar), fixed in the current build (max_buttons=7, native 7-row list
+      clip with scrollbar and scroll tween).
+    - Re-verification of the fixed 7-row-chooser build (SC19 scrolling chooser
+      shots, SC20 subtitles, SC21 full-UA pages, SC22 resolutions): PENDING
+      (UNVERIFIED - needs live experiment/test); the foreground stayed
+      opencode-desktop (user away), so no launch/input was allowed.
+    - r131 build A29DE7DBC83D1B0C5628BFACB7E2C0513B8B54089608E90F1F56F3342562ED68
+      (shared native-reload/overlay code):
     - Ukrainian DISPLAY overlay clip fix (SC12: 3 asserts/18 shots; cliptext/clipframe
       evidence, rows below the list no longer draw over tooltip/hint bar);
     - uk->fr->uk live reload (SC10b: 7/7 asserts/17 shots; native French Display page,
@@ -386,6 +403,10 @@ in this environment):
     live two-account testing of Steam<->Steam, Epic<->Epic, Steam mode=eos <->
     Epic crossplay, actual invite delivery/accept and join, live cutscene English
     subtitle display, a second account's live friend list with Cyrillic/CJK
-    nicknames, and the live-only 1.3.0 edges listed in CHANGELOG.md (switching
-    during active gameplay/loading, it/es/pl/jp live switches, rollback after a
-    real load failure, subtitle-flag edge cases).
+    nicknames, the pending fixed-build r133 clone re-verification (7-row scrolling
+    chooser at 720p, subtitle toggle/flag in game, full-Ukrainian native pages),
+    overlay scaling checks at 1080p/1440p/ultrawide, and the live-only edges listed
+    in CHANGELOG.md (switching during active gameplay/loading, de/es/it/pl live
+    switches, rollback after a real load failure, subtitle-flag edge cases, co-op
+    screen deferred relayout which needs a signed-in profile). uk->fr, fr->uk and
+    uk->jp live switches were verified in the clone (r133 part 1).

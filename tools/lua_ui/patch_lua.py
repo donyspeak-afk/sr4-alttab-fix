@@ -3683,6 +3683,13 @@ local SR4_FIX_ID_SKIPBOOT = 103
 
 local Sr4_fix_lang_cache = nil
 
+-- Visible-row window for the in-screen LANGUAGE chooser.  The SR4 FIX screen
+-- reuses the native 7-row PC Gameplay doc/list (clip = 7 * row pitch = 262
+-- design px, ending above the tooltip and hint bar), so the 10-language
+-- chooser must scroll inside a 7-row window (native scrollbar + scroll tween)
+-- instead of clipping a taller 10-row region over the description and hints.
+local Sr4_fix_lang_visible_rows = 7
+
 local function Sr4_fix_lang_cache_key()
 	local lang = "auto"
 	if sr4fix_cfg_get ~= nil then
@@ -3881,7 +3888,7 @@ function Sr4_fix_open_lang_dialog()
 			sel = i
 		end
 	end
-	List:draw_items(Data, sel, Screen_width, 10, nil, nil, false)
+	List:draw_items(Data, sel, Screen_width, Sr4_fix_lang_visible_rows, nil, nil, false)
 	if Header_obj ~= nil then
 		Header_obj:set_text(Sr4_trl("LANGUAGE", "МОВА"), Screen_width)
 	end
@@ -3998,7 +4005,7 @@ function Sr4_fix_loc_refresh()
 		if sel < 1 then
 			sel = 1
 		end
-		List:draw_items(Data, sel, Screen_width, 10, nil, nil, false)
+		List:draw_items(Data, sel, Screen_width, Sr4_fix_lang_visible_rows, nil, nil, false)
 		Header_obj:set_text(Sr4_trl("LANGUAGE", "МОВА"), Screen_width)
 		pause_options_difficulty_set_tool_tip(page_tip)
 		Sr4_fix_refresh_hints()

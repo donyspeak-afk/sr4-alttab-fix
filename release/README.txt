@@ -90,7 +90,8 @@ Text, settings, language and startup (1.2.0; live switching, overlay clip fix an
 15. Options -> SR4 FIX (regular pause/title Options, 5th row): LANGUAGE (native
     TYPE_BUTTON row - no < > arrows; Enter/A opens the in-screen native
     Vdo_mega_list chooser page listing all 10 languages: auto, the 8 official
-    languages us/fr/de/it/es/pl/ru/jp, and uk, current one preselected; A/click
+    languages us/fr/de/it/es/pl/ru/jp, and uk, current one preselected in a
+    native 7-row scrolling window with scrollbar; A/click
     applies, B/Esc returns without writing), DEFAULT SUBTITLES (ON = force
     English; OFF = native subtitles, live), SKIP STARTUP LOADING (skip the logo
     videos and boot waits, ~9 s to the menu, next launch). F1 restores defaults.
@@ -224,8 +225,8 @@ INSTALLATION
    contains sr_hv.exe). In Steam: Library -> right-click Saints Row IV ->
    Manage -> Browse local files.
    The folder should contain:
-     dinput8.dll        (fix 1.3.0, 4,374,528 bytes, SHA-256
-                         86F5425BEDF50852C93993A9DBCD43D9016AF6827DD95091B94A183A6B6136F7)
+     dinput8.dll        (fix 1.3.0, 4,375,040 bytes, SHA-256
+                         FCEA1CE349F0693DCDAD8B6061CAE4E3B45D2D92DFE9AA57A045736CCD7A09AC)
      sr4fix.ini         (auto-created on first launch; see above)
      sr4_display_fix.log / sr4_fix.log  (created/appended when the game starts)
 3. Start the game through Steam (or through Epic on an Epic install). Open
@@ -273,12 +274,24 @@ VERIFICATION STATUS / NOTES / LIMITATIONS
   de -> us (native French/Russian/German menus and Display pages, re-anchored
   ticker, INI restored identical), French live sub-pages, and the full EN/UK UI
   walk-through suites (options pages, controls/remap, display, audio,
-  extras/credits, language dialogs, quick tours). r133 live verification is
-  PENDING (UNVERIFIED - needs live experiment/test): the r133 build passed all
-  offline checks but was not driven in a live session (the desktop was in use),
-  so the native LANGUAGE button + chooser page, lag-free switching, bottom
-  description placement, scaled/wrapped overlay and subtitle policy still need
-  a live pass (see D:\sr4-re\reports\r133\IMPLEMENTATION.md).
+  extras/credits, language dialogs, quick tours). r133 was then driven live in
+  the clone (SC19, 2026-12-22 14:23:54-14:25:21, pre-fix build, 31 PASS / 0 FAIL,
+  20 screenshots): boot markers 28,466 Ukrainian tags / 17,573 English subtitle
+  entries / 10 embedded Lua scripts / 34 bridge functions; SR4 FIX page and the
+  native LANGUAGE button opening the in-screen chooser; chooser open, tour and
+  Esc cancel wrote no config; live uk->fr (engine 32 ms, Enter->set 240 ms),
+  fr->uk (31 ms, 250 ms) and uk->jp (47 ms, 275 ms), one config set + one
+  live_switch=1 apply line per pick, INI updated. That run ended NO_GAME when the
+  user closed the game (foreground switched to opencode-desktop; clean log, no
+  crash) and showed a chooser overflow at 720p: with max_buttons=10 the rows 8-10
+  drew over the tooltip and hint bar. Fixed: the chooser now uses max_buttons=7
+  (the native 7-row list clip with native scrollbar and scroll tween).
+  Re-verification of that fixed build is PENDING (UNVERIFIED - needs live
+  experiment/test): the desktop stayed in opencode-desktop foreground, so the
+  7-row scrolling chooser, the remaining switches de/es/it/pl, subtitle policy
+  ON/OFF/native toggle in game, the full-Ukrainian native pages and overlay
+  scaling/wrapping at 1080p/1440p/ultrawide still need a live pass (see
+  D:\sr4-re\reports\r133\IMPLEMENTATION.md).
 - Local single-account checks from 1.2.0 remain valid: fresh launch auto-creates
   the commented default template (now 1108 bytes: mode=auto, language=auto,
   subtitles_en=0, skip_boot=0); skip_boot=1 opens the main menu in ~9 s;
@@ -297,9 +310,11 @@ VERIFICATION STATUS / NOTES / LIMITATIONS
   shows separate Steam and Epic entries; crossplay requires the Steam player to
   select mode=eos.
 - A language change applies live to the game's native menus and text (all
-  official languages and Ukrainian). Not yet covered live: switching during active
-  gameplay/loading, the remaining languages it/es/pl/jp switches, the rollback path
-  after a real load failure and subtitle-flag edge cases. The custom SR4 FIX / co-op
+  official languages and Ukrainian). Verified live in the clone so far: uk->fr,
+  fr->uk, uk->jp (r133 part 1, engine switch 31-47 ms). Not yet covered live:
+  the remaining languages de/es/it/pl, switching during active gameplay/loading,
+  the rollback path after a real load failure and subtitle-flag edge cases (plus
+  the pending fixed-build re-verification above). The custom SR4 FIX / co-op
   screens are localized in all official languages and Ukrainian.
 - DLC is untouched; DLC missions require the DLC content on the hosting player's
   install.
