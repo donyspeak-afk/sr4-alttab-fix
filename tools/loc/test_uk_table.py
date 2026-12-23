@@ -187,6 +187,58 @@ def parse_generated(c_text: str, h_text: str) -> dict:
         "const wchar_t *sr4_loc_blob_ptr(unsigned int offset);",
     ))
 
+    # r135 reverse caption map
+    m = re.search(r"const Sr4LocRevEntry g_sr4_loc_rev\[\] = \{\n(.*?)\n\};", c_text, re.S)
+    rev: list[tuple[int, int, int]] = []
+    if m:
+        pat = re.compile(r"^    \{ 0x([0-9A-F]{8})u, (\d+)u, (\d+)u \},$")
+        for line in m.group(1).split("\n"):
+            mm = pat.match(line)
+            if not mm:
+                raise ValueError("unparsed rev row: " + line[:80])
+            rev.append((int(mm.group(1), 16), int(mm.group(2)), int(mm.group(3))))
+    g["rev"] = rev if m else None
+    g["rev_has_count_def"] = "const int g_sr4_loc_rev_count = (int)(sizeof(g_sr4_loc_rev) / sizeof(g_sr4_loc_rev[0]));" in c_text
+    m = re.search(r"const unsigned int g_sr4_loc_rev_max_wchars = (\d+)u;", c_text)
+    g["rev_max_wchars"] = int(m.group(1)) if m else None
+    m = re.search(r"#define SR4_LOC_REV_EN_CHUNK_COUNT (\d+)", h_text)
+    g["rev_macro_chunks"] = int(m.group(1)) if m else None
+    rchunks: dict[int, list[int]] = {}
+    for mm in re.finditer(r"^static const wchar_t g_sr4_loc_rev_en_(\d{3})\[\] = L\"(.*)\";$", c_text, re.M):
+        rchunks[int(mm.group(1))] = decode_wide_units(mm.group(2))
+    g["rev_chunks"] = rchunks
+    m = re.search(r"const wchar_t \*const g_sr4_loc_rev_en_chunks\[SR4_LOC_REV_EN_CHUNK_COUNT\] = \{\n(.*?)\n\};", c_text, re.S)
+    rptrs: list[int] = []
+    if m:
+        for line in m.group(1).split("\n"):
+            mm = re.match(r"^    g_sr4_loc_rev_en_(\d{3}),$", line)
+            if not mm:
+                raise ValueError("unparsed rev chunk pointer row: " + line[:80])
+            rptrs.append(int(mm.group(1)))
+    g["rev_chunk_ptrs"] = rptrs if m else None
+    m = re.search(r"const unsigned int g_sr4_loc_rev_en_chunk_base\[SR4_LOC_REV_EN_CHUNK_COUNT\] = \{\n(.*?)\n\};", c_text, re.S)
+    rbases: list[int] = []
+    if m:
+        for line in m.group(1).split("\n"):
+            mm = re.match(r"^    (\d+)u,$", line)
+            if not mm:
+                raise ValueError("unparsed rev chunk base row: " + line[:80])
+            rbases.append(int(mm.group(1)))
+    g["rev_chunk_bases"] = rbases if m else None
+    m = re.search(r"const unsigned int g_sr4_loc_rev_en_units = (\d+)u;", c_text)
+    g["rev_total_units"] = int(m.group(1)) if m else None
+    g["has_rev_ptr"] = "const wchar_t *sr4_loc_rev_en_ptr(unsigned int offset) {" in c_text
+    g["has_h_rev_decls"] = ("typedef struct Sr4LocRevEntry { unsigned int hash; unsigned int en_offset; unsigned int uk_offset; } Sr4LocRevEntry;" in h_text and
+        all(s in h_text for s in (
+            "extern const Sr4LocRevEntry g_sr4_loc_rev[];",
+            "extern const int g_sr4_loc_rev_count;",
+            "extern const unsigned int g_sr4_loc_rev_max_wchars;",
+            "extern const wchar_t *const g_sr4_loc_rev_en_chunks[SR4_LOC_REV_EN_CHUNK_COUNT];",
+            "extern const unsigned int g_sr4_loc_rev_en_chunk_base[SR4_LOC_REV_EN_CHUNK_COUNT];",
+            "extern const unsigned int g_sr4_loc_rev_en_units;",
+            "const wchar_t *sr4_loc_rev_en_ptr(unsigned int offset);",
+        )))
+
     m = re.search(r"const Sr4LocTextEntry g_sr4_loc_text\[\] = \{\n(.*?)\n\};", c_text, re.S)
     texts: list[tuple[str, str]] = []
     if m:
@@ -232,6 +284,10 @@ def main() -> int:
                          f"(odd: {odd_chars[:8]!r})")
     non_nfc = [r for r in active if unicodedata.normalize("NFC", r["uk_text"]) != r["uk_text"]]
     check(not non_nfc, "active Ukrainian texts are NFC-normalized (precomposed Cyrillic)")
+    shond = [r for r in rows if "шонд" in r["uk_text"].lower()]
+    shaun = [r for r in active if "шаунд" in r["uk_text"].lower()]
+    check(not shond, "Shaundi rename: no 'Шондай' variants left anywhere in uk_strings.tsv")
+    check(len(shaun) == 400, f"Shaundi rename: 400 rows now use 'Шаунді' ({len(shaun)})")
 
     # ---- 2. generated C parity --------------------------------------------
     c_path = ROOT / "src" / "sr4_loc_data.c"
@@ -355,6 +411,127 @@ def main() -> int:
           "first index entry (0001e50a) starts at blob offset 0")
     check(chunk_strings and chunk_strings[0] and chunk_strings[0][0].startswith("\u0411\u0423\u0412 "),
           "first blob string is the Ukrainian dlc2 row (БУВ ...)")
+
+    # ---- 2b. reverse caption map (r135) -----------------------------------
+    rchunks = g["rev_chunks"]
+    rptrs = g["rev_chunk_ptrs"]
+    rbases = g["rev_chunk_bases"]
+    rev = g["rev"]
+    check(g["has_h_rev_decls"] and g["rev_has_count_def"] and g["has_rev_ptr"],
+          "sr4_loc_data.h/.c declare the reverse caption map API")
+    check(g["rev_macro_chunks"] is not None and rev is not None and
+          g["rev_macro_chunks"] == len(rchunks) == len(rptrs or []) == len(rbases or []),
+          f"reverse map chunk count macro/arrays agree ({g['rev_macro_chunks']} chunks)")
+    check(rptrs == list(range(len(rchunks))),
+          "g_sr4_loc_rev_en_chunks[] lists chunks in order 0..N-1")
+    rmax = max((len(rchunks[i]) for i in rchunks), default=0)
+    check(0 < rmax <= B.UK_REV_EN_CHUNK_UNITS,
+          f"every reverse EN chunk <= {B.UK_REV_EN_CHUNK_UNITS} units incl. NUL: max {rmax}")
+    check(all(rchunks[i] and rchunks[i][-1] == 0 for i in rchunks),
+          "every reverse EN chunk is NUL-terminated")
+    rtotal = sum(len(rchunks[i]) for i in range(len(rchunks)))
+    check(g["rev_total_units"] == rtotal,
+          f"g_sr4_loc_rev_en_units == sum of reverse EN chunk units ({rtotal})")
+    check(rbases is not None and len(rbases) == len(rchunks) and
+          rbases == [sum(len(rchunks[j]) for j in range(i)) for i in range(len(rchunks))],
+          "reverse EN chunk bases are cumulative UTF-16 unit offsets")
+
+    def resolve_units(chunks_, bases_, total_, off):
+        if not bases_ or off >= total_:
+            return None
+        ci = bisect.bisect_right(bases_, off) - 1
+        if ci < 0 or ci not in chunks_:
+            return None
+        rel = off - bases_[ci]
+        u = chunks_[ci]
+        if rel >= len(u):
+            return None
+        end = rel
+        while end < len(u) and u[end] != 0:
+            end += 1
+        if end >= len(u):
+            return None
+        return u[rel:end]
+
+    cap_bases = ("voice", "subtitle", "voice_script")
+    groups: dict[str, list[dict]] = {}
+    for r in active:
+        if r["base"] in cap_bases:
+            groups.setdefault(r["us_text"], []).append(r)
+    exp_cap: dict[str, str] = {}
+    multi_en = tie_en = 0
+    for en, rs in sorted(groups.items()):
+        variants: dict[str, list[dict]] = {}
+        for r in rs:
+            variants.setdefault(r["uk_text"], []).append(r)
+        if len(variants) > 1:
+            multi_en += 1
+        best = min(variants.items(), key=lambda item: (
+            -len(item[1]),
+            0 if any(x["base"] == "voice" for x in item[1]) else 1,
+            item[0]))
+        if len(variants) > 1 and sum(1 for _t, vv in variants.items()
+                                     if len(vv) == len(best[1])) > 1:
+            tie_en += 1
+        if best[0] == en:
+            continue
+        exp_cap[en] = best[0]
+    check(len(exp_cap) == 10980 and multi_en == 81 and tie_en == 30,
+          f"reverse caption corpus: 10,980 unique EN keys, 81 multi-variant EN, 30 ties "
+          f"({len(exp_cap)}, {multi_en}, {tie_en})")
+    check(g["rev_max_wchars"] == max(len(x) for x in exp_cap) == 543,
+          "reverse caption max EN key length matches TSV (543 units)")
+    exp_en_units = sum(len(x) + 1 for x in exp_cap)
+    check(g["rev_total_units"] == exp_en_units,
+          f"reverse EN blob units == sum of EN key lengths+NUL ({exp_en_units})")
+
+    rev_ok = True
+    rev_hash_ok = True
+    rev_sorted_ok = True
+    rev_pairs: dict[str, str] = {}
+    seen_en: set[str] = set()
+    prev_key = None
+    for hsh, en_off, uk_off in (rev or []):
+        key = (hsh, en_off)
+        if prev_key is not None and key <= prev_key:
+            rev_sorted_ok = False
+        prev_key = key
+        en_units = resolve_units(rchunks, rbases, g["rev_total_units"] or 0, en_off)
+        uk_units = resolve_units(chunks, bases, total, uk_off)
+        if not en_units or not uk_units:
+            rev_ok = False
+            continue
+        try:
+            en_s = units_to_str(en_units)
+        except Exception:
+            rev_ok = False
+            continue
+        if B.uk_fnv1a_utf16(en_s) != hsh:
+            rev_hash_ok = False
+        if en_s in seen_en:
+            rev_ok = False
+        seen_en.add(en_s)
+        exp_uk = exp_cap.get(en_s)
+        if exp_uk is None:
+            rev_ok = False
+            continue
+        dec_uk = B.uk_decode_units(uk_units)
+        exp_dec = B.uk_decode_units(B.uk_encode_units_strict(exp_uk))
+        if dec_uk != exp_dec:
+            rev_ok = False
+        rev_pairs[en_s] = dec_uk
+    check(rev_sorted_ok, "g_sr4_loc_rev[] strictly sorted by (hash, en_offset)")
+    check(rev_hash_ok, "every reverse map hash == FNV-1a 32-bit of its UTF-16 EN key")
+    check(rev_ok, "every reverse entry resolves EN/UK strings through the chunked blobs; "
+                  "UK == strict-encoded chosen TSV translation; no duplicate EN keys")
+    check(seen_en == set(exp_cap) and len(seen_en) == 10980 and len(rev or []) == 10980,
+          "reverse map covers every expected caption EN key exactly once")
+    ship_en = "All right, Shaundi, we're hitting one of these deals you mentioned first."
+    ship_uk = rev_pairs.get(ship_en, "")
+    ship_exp = B.uk_decode_units(B.uk_encode_units_strict(exp_cap.get(ship_en, "")))
+    check(ship_uk == ship_exp and "Шаунд" in ship_uk and "Шонд" not in ship_uk and
+          "Гаразд" in ship_uk,
+          "reverse caption map: ship line -> 'Гаразд, Шаундi, ...' (renamed, glyph-decoded; і draws as Latin i)")
 
     # ---- 3. raw UI texts ---------------------------------------------------
     exp_texts = sorted(B.UA_TEXT.items())

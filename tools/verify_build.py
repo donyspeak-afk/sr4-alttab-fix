@@ -293,6 +293,8 @@ def main():
     hook_checks = [
         ("loc_get prologue", 0x4B5570, "40 57 48 83 ec 20"),
         ("subtitles flag setter", 0x3D1E60, "88 0d de 18 40 01 c3"),
+        # r135 HUD subtitle funnel detour target (src/sr4_loc.c caption hook)
+        ("hud_subtitle_funnel", 0x3D18F0, "4c 8b dc 55 56"),
         ("glyph->unicode helper", 0x4B69E0, "66 83 f9 7f 72 2a"),
         # r131 live engine language switch (src/sr4_loc.c, report r131 Q6.3)
         ("init_language", 0x4B68A0, "48 89 5c 24 10 56 48 83 ec 20 8b 1d b8 fa 36 01"),

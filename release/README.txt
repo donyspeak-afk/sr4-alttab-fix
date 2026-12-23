@@ -108,11 +108,14 @@ Text, settings, language and startup (1.2.0; live switching, overlay clip fix an
     reload ever fails, the old tables are restored, the value is still saved and
     a warning asks to restart. The news ticker is rebuilt in the new language.
 17. Subtitles: subtitles_en=0 (default) uses the game's native subtitle policy -
-    with language=uk Ukrainian captions are on by default and the native Gameplay
-    Subtitles toggle is respected and remembered. subtitles_en=1 returns baked
+    captions follow the native Gameplay Subtitles toggle and are remembered in the
+    profile; a live switch to language=uk defaults them ON, and the mod never
+    overrides a native Subtitles OFF. subtitles_en=1 returns baked
     English subtitle/caption strings (17,573 entries) and forces the engine
     subtitle flag on, whatever language is selected; toggling off restores the
-    game's own value live. Ukrainian captions come from the same built-in table.
+    game's own value live. Ukrainian captions come from the same built-in table;
+    raw English audio captions (ship/romance/persona lines that bypass loc_get)
+    are translated in uk mode at the HUD subtitle funnel (r135, below).
 18. Overlay clipping (1.3.0): the Unicode overlay replays the engine's active VINT
     clip rectangle for text and quads, so scrolled lists (e.g. the Ukrainian
     DISPLAY rows below the visible list) no longer draw over the tooltip or hint
@@ -127,7 +130,7 @@ Text, settings, language and startup (1.2.0; live switching, overlay clip fix an
 20. Full Ukrainian localization (r133): a single runtime table holds all PC-loadable
     game strings (28,466 active entries: 28,459 translated + 7 resolved multi-table
     conflicts; 20,439 unique strings; sorted hash index + 449-chunk glyph-coded blob,
-    899,324 units) plus
+    899,315 units; reverse EN->UK caption map 10,980 keys, 542,751 units) plus
     52 raw mod UI strings; it includes all 17,573 caption/subtitle hashes, so
     Ukrainian cutscene captions and radio/HUD text come from the same table.
 21. The old LANGUAGE row was removed from the co-op options; the six SR4 ... config
@@ -177,6 +180,17 @@ Text, settings, language and startup (1.2.0; live switching, overlay clip fix an
     info line, search box). Verified live in the clone (SC23 32/32, 35 shots;
     regressions SC19 105/105, SC20 9/9, SC21 3/3, SC22 4/4; 160 shots, 0 blank,
     0 raw UK text routed to overlay).
+27. HUD audio captions in Ukrainian (r135): English ship/romance/persona audio
+    captions that bypass loc_get are translated at the engine's single HUD subtitle
+    funnel (RVA 0x3D18F0, 5-byte rel32 detour, fail-closed) using an exact reverse
+    lookup of the 10,980 unique English caption lines from the voice/subtitle/
+    voice_script corpus (10,980 EN keys, 542,751 UTF-16 units, max 543 wchars;
+    majority variant wins; UK values reuse the glyph-coded blob so they render in
+    the native VF3 fonts). Active only when language=uk and subtitles_en=0; unknown,
+    already-Ukrainian or overlong text passes through unchanged; non-UK modes and
+    subtitles_en=1 are pure pass-through. The log records install info and hit/miss
+    counts (hash/length only, never caption text). The Ukrainian name Shaundi is
+    consistently "Шаунді" across the table.
 
 CONFIGURATION (sr4fix.ini, auto-created)
 ----------------------------------------
@@ -254,8 +268,8 @@ INSTALLATION
    contains sr_hv.exe). In Steam: Library -> right-click Saints Row IV ->
    Manage -> Browse local files.
    The folder should contain:
-     dinput8.dll        (fix 1.3.0, 4,446,208 bytes, SHA-256
-                         549E0AF3200817959E04D24343910A3EC4501FB85DE0F6002E771F45974B5146)
+     dinput8.dll        (fix 1.3.0, 5,671,936 bytes, SHA-256
+                         C2EB1669DB6DAF05603E7164EF64BC171F283B209020D1B002158DABB8A5F885)
      sr4fix.ini         (auto-created on first launch; see above)
      sr4_display_fix.log / sr4_fix.log  (created/appended when the game starts)
 3. Start the game through Steam (or through Epic on an Epic install). Open
@@ -269,6 +283,7 @@ INSTALLATION
      ===== SR4 Alt+Tab + Online Fix loader 1.3.0 (pid ...) =====
      patches[stability]: enabled live 4/4
      loc: loc_get hook active at rva 0x4b5570 ... 28466 Ukrainian tags, 17573 English subtitle entries
+     caption: HUD subtitle funnel hooked at rva 0x3d18f0 ... 10980 reverse EN->UK entries, 542751 EN units, max 543 wchars
      online: backend=steam-shim (...)     (Steam launch, mode=auto/steam)
        or  online: backend=eos-passthrough (...)   (Epic launch or mode=eos)
      ui: luaL_loadbuffer detour active at rva 0xd04110 ..., 10 embedded Lua scripts
@@ -292,18 +307,32 @@ Nothing else is changed.
 
 VERIFICATION STATUS / NOTES / LIMITATIONS
 -----------------------------------------
-- 1.3.0 (r134) is verified offline: clean /W4 build of 26 sources (25 C + 1 C++),
+- 1.3.0 (r135) is verified offline: clean /W4 build of 26 sources (25 C + 1 C++),
   23/23 patch sites + hook/data targets verified by tools/verify_build.py (loader
-  1.3.0, including native-font hook/data checks), unit tests (test_core ALL OK,
-  test_shim 190/190, test_ui 552/552), Lua 5.1 mock UI suite (56/56 scenarios,
-  2374 checks), build_loc.py --check (28,459 translated + 7 resolved conflicts +
-  10 intentionally empty of 28,476 PC-loadable hashes; 52 raw texts; UI_I18N
-  52 x 7; 0 errors), test_uk_table.py ALL OK (glyph-coded blob parity,
+  1.3.0, including native-font and hud_subtitle_funnel hook/data checks), unit
+  tests (test_core ALL OK, test_shim 190/190, test_ui 552/552), Lua 5.1 mock UI
+  suite (56/56 scenarios, 2374 checks), build_loc.py --check (28,466 hashes;
+  899,315 units / 449 chunks; reverse map 10,980 EN keys / 542,751 units / max
+  543 wchars; 52 raw texts; UI_I18N 52 x 7; 0 errors), test_uk_table.py ALL OK
+  (glyph-coded blob parity, reverse-map invariants, Shaundi naming = Шаунді,
   17,573/17,573 captions covered), check_r130.py PASS (157/157 PC-loadable
   required tags, 2 console-only excluded).
 - Live on a hardlink clone of the installed Steam copy (real game folder
-  untouched; evidence under D:\sr4-re\reports\r134_shots): r134 native-font
-  build (2026-12-23, windowed 1280x720, DLL 549E0AF3...B5146) passed:
+  untouched): r135 final build (2026-12-23, windowed 1280x720, DLL
+  C2EB1669...F885, evidence under D:\sr4-re\reports\r135_shots) passed:
+    SC20 10/10, 7 shots, 30.7 s (caption hook install line with 10,980 reverse
+    EN->UK entries / 542,751 EN units / max 543 wchars; INI unchanged);
+    SC23 32/32, 35 shots, 85.9 s; SC19 105/105, 49 shots, 89.5 s; SC21 3/3,
+    44 shots, 85.1 s; SC22 4/4, 25 shots, 57.2 s; zero failures, only the known
+    dummy-swapchain info line.
+  Test-only gameplay render proof (clone/offline has no profile, so a test-only
+  build outside this repo forces the subtitle flag byte to 1): SC25 4/4 PASS,
+  17 shots, 82 s on test-only DLL 6D12C596...; log shows 'caption: translated UK
+  subtitle #15 en_fnv=0xb4ca0f3a (reverse entries=10980)' and shot 014 shows the
+  single native-VF3 HUD caption 'Гаразд, Шаунді, спершу ми вдаримо по одній із
+  тих угод, про які ти казала.' above the Ukrainian cutscene subtitle with zero
+  overlay. The release build never forces the subtitle flag. r134 historical
+  pass (DLL 549E0AF3...B5146, evidence D:\sr4-re\reports\r134_shots) passed:
     SC23 32/32 checks, 35 shots (US cold boot leaves VF3 fonts unpatched and
     draws no overlay; same-index us->uk patches body 8 / header 6 slots via
     registry scan; cross-index uk->fr clears patch state and reloads unpatched,
@@ -336,7 +365,7 @@ VERIFICATION STATUS / NOTES / LIMITATIONS
   two-account co-op testing (Steam<->Steam, Epic<->Epic, Steam mode=eos <->
   Epic crossplay, overlays Shift+Tab / Shift+F3, invites/joins, Cyrillic names,
   mission loading and disconnect behaviour, real cutscene subtitles) is still
-  required with two accounts; the real game folder has r133 installed and r134 has
+  required with two accounts; the real game folder has r134 installed and r135 has
   not been installed there yet. If something misbehaves, set verbose=1 (in
   sr4fix.ini or in-game via SR4 VERBOSE LOG) and attach sr4_fix.log to the issue.
 - The online mode is chosen once at DLL load and takes effect after a restart; it

@@ -13,6 +13,8 @@ $iniStart = Get-IniSnapshot
 Note ("start ini: subtitles_en=$($iniStart.Values['subtitles_en']) language=$($iniStart.Values['language'])")
 $hookLines = Get-LogLinesInRange -Pattern 'loc: subtitles flag setter hooked' -Start 0
 Try-Assert -Condition ($hookLines.Count -ge 1) -Message ("boot log: subtitles flag setter hook active (lines={0})" -f $hookLines.Count)
+$capHook = (Get-LogLinesInRange -Pattern 'caption: HUD subtitle funnel hooked at rva 0x3d18f0 \(stub [0-9A-F]+, tramp [0-9A-F]+; 10980 reverse EN->UK entries, 542751 EN units, max 543 wchars\)' -Start 0).Count
+Try-Assert -Condition ($capHook -eq 1) -Message ("boot log: r135 caption HUD subtitle funnel hook active (lines={0})" -f $capHook)
 
 Enter-OptionsFromMain
 Open-OptionsPage -FromRow 1 -ToRow $script:FlowOptionsRows.Sr4Fix -WaitMs 1600

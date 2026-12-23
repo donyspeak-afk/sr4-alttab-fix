@@ -24,6 +24,12 @@ int sr4_loc_install(void);
 int sr4_loc_hook_active(void);
 /* 1 once the engine subtitles flag setter detour is installed. */
 int sr4_loc_sub_hook_active(void);
+/* 1 once the HUD subtitle funnel (0x3D18F0) caption detour is installed. */
+int sr4_loc_caption_hook_active(void);
+/* Built-in Ukrainian glyph-coded caption for an exact raw English caption
+ * text (reverse map of the audio caption corpus), or NULL. Exact match only;
+ * already-UK glyph-coded text and unknown English strings return NULL. */
+const wchar_t *sr4_loc_lookup_caption_uk(const wchar_t *en);
 /* Re-applies the engine subtitles flag for the current [ui] subtitles_en
  * (called live from sr4_config_set). Returns 1 when applied, 0 if the setter
  * hook is not installed (test builds). */

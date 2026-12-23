@@ -79,6 +79,7 @@
 #define SR4_LOC_RVA_LANG_INDEX 0x1826368u  /* int g_lang_index */
 #define SR4_LOC_RVA_SUB_SET    0x3D1E60u   /* void set_subtitles_flag(cl) */
 #define SR4_LOC_RVA_SUB_FLAG   0x17D3744u  /* byte engine subtitles flag */
+#define SR4_LOC_RVA_HUD_SUBTITLE 0x3D18F0u /* HUD subtitle funnel (rcx=text, xmm1, xmm2=dur, r9d) */
 
 /* r131 live switch API RVAs and data globals (sr_hv.exe 10919019). */
 #define SR4_LOC_RVA_LOAD_CODE         0x4B6590u
@@ -116,6 +117,16 @@ static const unsigned char g_loc_prologue[6] = { 0x40, 0x57, 0x48, 0x83, 0xEC, 0
 typedef const wchar_t *(__fastcall *Sr4LocGetFn)(unsigned int hash);
 static Sr4LocGetFn g_loc_tramp = NULL;
 static int g_loc_active = 0;
+
+/* First 5 bytes of HUD subtitle funnel 0x3D18F0: mov r11,rsp; push rbp;
+ * push rsi (exactly one 5-byte rel32 detour; no relocations inside). */
+static const unsigned char g_cap_prologue[5] = { 0x4C, 0x8B, 0xDC, 0x55, 0x56 };
+typedef void (__fastcall *Sr4HudSubtitleFn)(const wchar_t *text, float a2, float a3, int a4);
+static Sr4HudSubtitleFn g_cap_tramp = NULL;
+static int g_cap_active = 0;
+static volatile LONG g_cap_hits = 0;
+static volatile LONG g_cap_miss_ascii = 0;
+static volatile LONG g_cap_uk_pass = 0;
 
 typedef void (__fastcall *Sr4SubSetFn)(unsigned char cl);
 static Sr4SubSetFn g_sub_tramp = NULL;
@@ -278,6 +289,95 @@ const char *sr4_loc_lookup_uk_text(const char *en) {
         if (strcmp(g_sr4_loc_text[i].en, en) == 0) return g_sr4_loc_text[i].uk;
     }
     return NULL;
+}
+
+/* ---- r135 reverse caption map (HUD subtitle funnel 0x3D18F0) ------------ */
+
+int sr4_loc_caption_hook_active(void) {
+    return g_cap_active;
+}
+
+/* FNV-1a 32-bit over UTF-16 code units; returns 0 when en is NULL, the table
+ * is empty or the key is longer than the longest generated EN key. */
+static int loc_caption_hash(const wchar_t *en, unsigned int *out_hash) {
+    unsigned int h = 2166136261u;
+    unsigned int i;
+    if (!en || g_sr4_loc_rev_count <= 0 || g_sr4_loc_rev_max_wchars == 0u) return 0;
+    for (i = 0; ; i++) {
+        unsigned int c = (unsigned int)(unsigned short)en[i];
+        if (!c) {
+            if (out_hash) *out_hash = h;
+            return 1;
+        }
+        if (i >= g_sr4_loc_rev_max_wchars) return 0;
+        h ^= c;
+        h *= 16777619u;
+    }
+}
+
+const wchar_t *sr4_loc_lookup_caption_uk(const wchar_t *en) {
+    unsigned int h, lo, hi;
+    if (!en || g_sr4_loc_rev_count <= 0) return NULL;
+    if (!loc_caption_hash(en, &h)) return NULL;
+    lo = 0;
+    hi = (unsigned int)g_sr4_loc_rev_count;
+    while (lo < hi) {
+        unsigned int mid = (lo + hi) >> 1;
+        if (g_sr4_loc_rev[mid].hash < h) lo = mid + 1;
+        else hi = mid;
+    }
+    for (; lo < (unsigned int)g_sr4_loc_rev_count && g_sr4_loc_rev[lo].hash == h; lo++) {
+        const wchar_t *key = sr4_loc_rev_en_ptr(g_sr4_loc_rev[lo].en_offset);
+        if (wcscmp(key, en) == 0) return sr4_loc_blob_ptr(g_sr4_loc_rev[lo].uk_offset);
+    }
+    return NULL;
+}
+
+static int loc_caption_is_ascii(const wchar_t *s) {
+    for (; *s; s++) {
+        if ((unsigned int)(unsigned short)*s >= 0x80u) return 0;
+    }
+    return 1;
+}
+
+/* Detour for the HUD subtitle funnel 0x3D18F0. In uk mode it translates raw
+ * English caption text (from the Wwise/audio 14-language blob, which never
+ * passes through loc_get) by exact reverse-map lookup to the UK glyph-coded
+ * string; unknown and already-glyph-coded text passes through untouched.
+ * Non-UK modes are a pure pass-through. */
+static void __fastcall sr4_caption_hook(const wchar_t *text, float a2, float a3, int a4) {
+    const wchar_t *use = text;
+    if (g_cap_active && g_cap_tramp) {
+        /* [ui] subtitles_en=1 forces English subtitles: keep audio captions
+         * English too, matching the loc_get hook policy. */
+        if (text && g_sr4_cfg.ui_language == SR4_LANG_UK && !g_sr4_cfg.subtitles_en) {
+            const wchar_t *uk = sr4_loc_lookup_caption_uk(text);
+            if (uk) {
+                unsigned long hit = (unsigned long)InterlockedIncrement(&g_cap_hits);
+                if (hit <= 16ul || hit == 32ul || hit == 64ul || (hit % 256ul) == 0ul) {
+                    unsigned int h = 0;
+                    (void)loc_caption_hash(text, &h);
+                    sr4_log(SR4_LOG_INFO,
+                            "caption: translated UK subtitle #%lu en_fnv=0x%08x (reverse entries=%d)",
+                            hit, h, g_sr4_loc_rev_count);
+                }
+                use = uk;
+                sr4_native_font_present();
+            } else if (loc_caption_is_ascii(text)) {
+                unsigned long miss = (unsigned long)InterlockedIncrement(&g_cap_miss_ascii);
+                if (miss <= 8ul) {
+                    unsigned int h = 0;
+                    int ok = loc_caption_hash(text, &h);
+                    sr4_log(SR4_LOG_INFO,
+                            "caption: untranslated ASCII caption #%lu len_ok=%d en_fnv=0x%08x (passed through)",
+                            miss, ok, ok ? h : 0u);
+                }
+            } else {
+                (void)InterlockedIncrement(&g_cap_uk_pass);
+            }
+        }
+        g_cap_tramp(use, a2, a3, a4);
+    }
 }
 
 /* ---- live engine language switch: mapping + validation (r131) ------------ */
@@ -1325,6 +1425,64 @@ static int loc_install_sub_hook(unsigned char *base) {
     return 1;
 }
 
+/* Hooks the HUD subtitle funnel (0x3D18F0) with a 5-byte rel32 detour.
+ * Fail closed on any prologue mismatch/allocation/rel32 failure. */
+static int loc_install_caption_hook(unsigned char *base) {
+    unsigned char *target = base + SR4_LOC_RVA_HUD_SUBTITLE;
+    unsigned char *mem, *stub, *tramp;
+    DWORD old_prot = 0, tmp_prot = 0;
+    intptr_t delta;
+    int32_t rel;
+    const size_t n = sizeof(g_cap_prologue);
+
+    if (memcmp(target, g_cap_prologue, n) != 0) {
+        sr4_log(SR4_LOG_INFO, "caption: prologue mismatch at rva 0x%x; caption translation disabled",
+                SR4_LOC_RVA_HUD_SUBTITLE);
+        return 0;
+    }
+    mem = loc_alloc_near(target, 4096);
+    if (!mem) {
+        sr4_log(SR4_LOG_INFO, "caption: no memory within rel32 range of rva 0x%x; caption translation disabled",
+                SR4_LOC_RVA_HUD_SUBTITLE);
+        return 0;
+    }
+    stub = mem;        /* 32 bytes */
+    tramp = mem + 64;  /* 32 bytes: original 5 prologue bytes + abs jmp target+5 */
+    loc_emit_abs_jmp(stub, (const void *)&sr4_caption_hook);
+
+    memcpy(tramp, g_cap_prologue, n);
+    loc_emit_abs_jmp(tramp + n, (const void *)(target + n));
+
+    delta = (intptr_t)stub - (intptr_t)(target + 5);
+    if (delta > 0x7FFFFFFFLL || delta < -0x80000000LL) {
+        sr4_log(SR4_LOG_INFO, "caption: stub out of rel32 range; caption translation disabled");
+        VirtualFree(mem, 0, MEM_RELEASE);
+        return 0;
+    }
+    rel = (int32_t)delta;
+    g_cap_tramp = (Sr4HudSubtitleFn)(void *)tramp;
+    FlushInstructionCache(GetCurrentProcess(), mem, 128);
+
+    if (!VirtualProtect(target, n, PAGE_EXECUTE_READWRITE, &old_prot)) {
+        sr4_log(SR4_LOG_INFO, "caption: VirtualProtect(subtitle funnel) failed (err %lu); caption translation disabled",
+                (unsigned long)GetLastError());
+        g_cap_tramp = NULL;
+        VirtualFree(mem, 0, MEM_RELEASE);
+        return 0;
+    }
+    target[0] = 0xE9;
+    memcpy(target + 1, &rel, sizeof(rel));
+    VirtualProtect(target, n, old_prot, &tmp_prot);
+    FlushInstructionCache(GetCurrentProcess(), target, n);
+
+    g_cap_active = 1;
+    sr4_log(SR4_LOG_INFO,
+            "caption: HUD subtitle funnel hooked at rva 0x%x (stub %p, tramp %p; %d reverse EN->UK entries, %u EN units, max %u wchars)",
+            SR4_LOC_RVA_HUD_SUBTITLE, (void *)stub, (void *)tramp,
+            g_sr4_loc_rev_count, g_sr4_loc_rev_en_units, g_sr4_loc_rev_max_wchars);
+    return 1;
+}
+
 int sr4_loc_install(void) {
     unsigned char *base;
     unsigned char *target;
@@ -1392,6 +1550,9 @@ int sr4_loc_install(void) {
             "loc: loc_get hook active at rva 0x%x (stub %p, tramp %p; %d Ukrainian tags, %d English subtitle entries)",
             SR4_LOC_RVA_GET, (void *)stub, (void *)tramp, g_sr4_loc_hash_count, g_sr4_sub_hash_count);
     loc_install_sub_hook(base);
+    /* r135: translate raw English audio captions in uk mode at the single HUD
+     * subtitle funnel; fail closed. */
+    (void)loc_install_caption_hook(base);
     /* In-memory VF3 font patch + atlas upload for [ui] language=uk (fail
      * closed; hooks only the build-locked loader before engine boot). */
     (void)sr4_native_font_install();

@@ -39,6 +39,9 @@ if (-not (Get-SweepGame)) {
     }
     if ($stable -lt 3) { throw 'main menu did not become visible within 40 s' }
     "boot: main menu visible after $($swMenu.ElapsedMilliseconds) ms (3 non-blank samples)"
+    # Let the main-menu fade/intro settle: inputs sent during the fade-in can be
+    # dropped (e.g. the first Up of Up x3), which navigates to the wrong page.
+    Wait-Ms 2500
     Wait-Ms 800
     Focus-Game
 } else {

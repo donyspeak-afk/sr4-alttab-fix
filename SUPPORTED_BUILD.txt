@@ -7,7 +7,7 @@ Saved  : 2026-12-21 (display fix 1.0.x test notes 2026-12-20; online shim + Lua 
          extra patch groups 1.1.0 2026-12-21; invite/overlay/Unicode/config
          follow-up 1.1.1 2026-12-21; full-Unicode overlay + width hook + search +
          SR4 FIX settings + languages/subtitles/skip_boot 1.2.0 2026-12-21;
-         live native language switching + full official-language UI + overlay
+         live native language switching + full official-language UI + overlay r134 follow-up 1.3.0: native Ukrainian VF3 engine fonts + D3D11 atlas clone/SRV swap (verified 2026-12-23); r135 follow-up 1.3.0: HUD audio-caption translation at 0x3D18F0 + 10,980-key reverse EN->UK caption map + Шаунді naming)
          clip fix + live UI sweep suite 1.3.0 2026-12-22; r133 follow-up 1.3.0: full Ukrainian table of all PC-loadable game strings + captions, native LANGUAGE button + in-screen chooser, deferred relayout epoch, unified bottom descriptions, scaled/wrapped overlay, native subtitle policy 2026-12-22; r133 follow-up 2026-12-23: JP-mode encoded font-id crash fix + localized chooser Russian/Ukrainian labels; r134 follow-up 2026-12-23: native Ukrainian VF3 bitmap fonts (glyph-code encoding + in-memory VF3/atlas patch), overlay only for non-native text/mod UI)
 
 IMPORTANT
@@ -64,8 +64,8 @@ Original display.ini used during tests (3,541 bytes)
 Loader release 1.3.0
 --------------------
 DLL            : dinput8.dll (x64 proxy + loader + online shim + Lua UI/Unicode layer)
-  Size         : 4,446,208 bytes
-  SHA-256      : 549E0AF3200817959E04D24343910A3EC4501FB85DE0F6002E771F45974B5146
+  Size         : 5,671,936 bytes
+  SHA-256      : C2EB1669DB6DAF05603E7164EF64BC171F283B209020D1B002158DABB8A5F885
   Install path : <game folder>\dinput8.dll
   Config       : <game folder>\sr4fix.ini — auto-created on first launch with a
                  1,108-byte commented default template (never overwritten at
@@ -90,7 +90,7 @@ DLL            : dinput8.dll (x64 proxy + loader + online shim + Lua UI/Unicode 
                  sr4_unicode.cpp, sr4_ui_lua_data.c (generated embedded patched Lua),
                  sr4_ui_i18n.c, sr4_ui_i18n_data.c (generated UI translations), sr4_loc_data.c
                  (generated full Ukrainian table, 28,466 index entries + 449-chunk
-                 glyph-coded blob, 899,324 UTF-16 units), sr4_native_font_data.c
+                 glyph-coded blob, 899,315 UTF-16 units + 271-chunk reverse EN caption blob), sr4_native_font_data.c
                  (generated VF3 glyph/atlas patch data: body 8 slots + 7,056 B,
                  header 6 slots + 44,800 B), sr4_sub_data.c (generated English
                  subtitle/caption table, 17,573 entries))
@@ -242,13 +242,25 @@ Online / UI runtime offsets (memory-only; on-disk files are never modified):
                                         in-screen Vdo_mega_list TYPE_BUTTON chooser page)
   Localization table (r133)           : sr4_loc_data.c — sorted 8-byte {hash, offset}
                                         index (28,466 active entries) + 449-chunk
-                                        static const wchar_t blob (899,324 UTF-16 units,
+                                        static const wchar_t blob (899,315 UTF-16 units,
                                         20,439 unique strings, UK VF3 glyph codes) +
                                         52 raw UI texts;
                                         canonical source tools/loc/uk_strings.tsv
                                         (28,476 PC-loadable hashes = 28,459 translated +
                                         7 resolved conflicts + 10 intentionally empty),
-                                        all 17,573 caption hashes included
+                                        all 17,573 caption hashes included; Shaundi
+                                        renamed to Шаунді everywhere (r135: 400 rows /
+                                        422 occurrences)
+  Reverse caption map (r135)          : sr4_loc_data.c — g_sr4_loc_rev[] sorted
+                                        {hash, en_off, en_len, uk_off} (10,980 unique
+                                        non-identity EN keys from voice/subtitle/
+                                        voice_script; 542,751 EN UTF-16 units; max EN key
+                                        543 wchars; 81 multi-variant keys, 30 ties;
+                                        majority wins, ties prefer voice then
+                                        lexicographic; UK values offset into the
+                                        glyph-coded g_sr4_loc_blob) + 271-chunk EN blob
+                                        (2,048 max units/chunk, sr4_loc_rev_en_ptr);
+                                        FNV-1a 32-bit over UTF-16 lookup
   UI localization (r133)              : sr4_ui_i18n_data.c — 52 UI_I18N entries x 7
                                         languages (fr/de/it/es/pl/ru/jp; 364 non-empty
                                         values); chooser Russian/Ukrainian row names
@@ -266,6 +278,15 @@ Online / UI runtime offsets (memory-only; on-disk files are never modified):
                                         engine language index global RVA 0x1826368
                                         (pre-seeded: us/uk=0 es=1 it=2 jp=3 de=4 fr=5
                                         pl=10 ru=12; auto leaves -1)
+  HUD caption hook (r135)             : RVA 0x3D18F0 (HUD subtitle funnel; prologue
+                                        4C 8B DC 55 56, 5-byte rel32 detour + near
+                                        trampoline replaying 5 bytes then abs-jmp +5;
+                                        signature (const wchar_t *text, float, float,
+                                        int) = rcx/xmm1/xmm2/r9d; translates exact EN
+                                        audio captions in uk mode when subtitles_en=0;
+                                        fail-closed). All 7 callers share 0x3D18F0; the
+                                        audio callback 0xAE30AA calls it directly with
+                                        audio-blob text (bypasses loc_get).
   Live language reload (1.3.0)         : unregister_name RVA 0x4B6B20, load_language_code
                                         RVA 0x4B6590, load_table_by_name RVA 0x4B5E20,
                                         resource ctx open/close RVA 0xCBBB10/0xCBBd90
@@ -355,20 +376,21 @@ Tested 2026-12-20 (display fix 1.0.2, unchanged in 1.1.x-1.3.0):
     UNSUPPORTED and no patches;
   - installed display.ini remained byte-identical to the original after tests.
 
-Verified offline 2026-12-23 (release 1.3.0 r134; no live two-account co-op test was possible
+Verified offline 2026-12-23 (release 1.3.0 r135; no live two-account co-op test was possible
 in this environment):
   - all 26 sources (25 src\*.c + 1 src\*.cpp) compile with MSVC x64 /W4 (build.ps1 ->
-    dist\dinput8.dll 4,446,208 B SHA-256
-    549E0AF3200817959E04D24343910A3EC4501FB85DE0F6002E771F45974B5146; the ZIP
+    dist\dinput8.dll 5,671,936 B SHA-256
+    C2EB1669DB6DAF05603E7164EF64BC171F283B209020D1B002158DABB8A5F885; the ZIP
     size/SHA-256 depend on this file and README.txt and are printed by build.ps1 and
     listed in README.md / the release notes);
   - tools\verify_build.py on the installed sr_hv.exe: PASS for SHA-256/size/PE fields and
     all 23 patch sites (9 display + 4 stability + 3 loading + 3 loading_async +
     4 boot_skip), no range overlaps, no overlap with the EOS IAT
     (0x1400110..0x14003E8); hook target checks pass (loc_get prologue, subtitles
-    flag setter, glyph->Unicode helper, engine language index initial -1, native-font
-    loader target 0xBF8870, VF3 setup 0xBF8AF0, texture resolver 0xB7AC30, texture
-    record helper 0xE2C9E0) plus the r131/r133 hook/data checks (load_language_code,
+    flag setter, hud_subtitle_funnel 0x3D18F0, glyph->Unicode helper, engine language
+    index initial -1, native-font loader target 0xBF8870, VF3 setup 0xBF8AF0,
+    texture resolver 0xB7AC30, texture record helper 0xE2C9E0) plus the r131/r133
+    hook/data checks (load_language_code,
     unregister_name, load_table_by_name, loc_get_or_default, engine lang index/code,
     text_refresh_all, platform_detect, steam_lang_index, resource ctx open/close,
     main_sr4_game, font setup 0x233A00, whitelist, code table, 11 table names, DLC
@@ -403,20 +425,38 @@ in this environment):
   - tools\loc\build_loc.py --check: CHECK OK - canonical uk_strings.tsv covers all 28,476
     PC-loadable hashes (28,459 translated + 7 resolved conflicts + 10 intentionally
     empty), 52 raw texts, UI_I18N 52 x 7, 46 Lua UI pairs; generated sr4_loc_data.c
-    (28,466 index entries, 449 chunks, 899,324 units, glyph-coded via sr4_uk_text.c)
+    (28,466 index entries, 449 chunks, 899,315 units, glyph-coded via sr4_uk_text.c)
     matches the generator; tools\loc\gen_native_font_data.py regenerates
     sr4_native_font_data.c/.h byte-identically;
   - tools\loc\test_uk_table.py: RESULT ALL OK - corpus/TSV/generated-C/blob parity
     (including C1 octal escapes and adjacent-literal splits in the generated C),
     glyph-code validity, strict encode/decode round-trip, NFC/charset checks,
-    17,573 caption hashes all PC-loadable and translated (0 missing);
+    17,573 caption hashes all PC-loadable and translated (0 missing), r135 reverse
+    caption-map invariants (10,980 keys, chunked EN blob, majority/tie rules, no
+    identity entries) and Шаунді naming (0 rows with the old spelling);
   - tools\loc\check_r130.py: RESULT PASS (157/157 PC-loadable r130 required tags, 2
     console-only platform_nx64 tags excluded; 52 UI_I18N x 7, 0 problems; 0 Unicode
     problems; 46 Lua pairs, 0 warnings);
   - Live on a hardlink clone of the installed Steam copy (2026-12-23, real game folder
     untouched; UI sweep suite tools\live_sweep, SR4_SWEEP_GAME_DIR=D:\sr4-test\r131;
-    r134 final build DLL 549E0AF3...B5146, windowed 1280x720 clone, UK profile; evidence
-    under D:\sr4-re\reports\r134_shots):
+    r135 final build DLL C2EB1669...F885, windowed 1280x720 clone, UK profile; evidence
+    under D:\sr4-re\reports\r135_shots):
+    - r135 final-build pass: SC20 10/10 PASS, 7 shots, 30.7 s (caption hook install line
+      with 10,980 reverse EN->UK entries / 542,751 EN units / max 543 wchars; INI
+      unchanged); SC23 32/32 PASS, 35 shots, 85.9 s; SC19 105/105 PASS, 49 shots,
+      89.5 s; SC21 3/3 PASS, 44 shots, 85.1 s; SC22 4/4 PASS, 25 shots, 57.2 s; zero failures, only
+      the known dummy-swapchain info line. Test-only gameplay render proof (clone/
+      offline has no profile, so a test-only build in D:\sr4-re\work\r135_caption_test
+      forces the subtitle flag byte to 1): SC25_r135_caption_hud-proof3 4/4 PASS,
+      17 shots, 82 s on test-only DLL 6D12C596...; log 'caption: translated UK subtitle
+      #15 en_fnv=0xb4ca0f3a (reverse entries=10980)'; shot 014_14_wait_30s.png shows
+      the single native-VF3 HUD caption 'Гаразд, Шаунді, спершу ми вдаримо по одній із
+      тих угод, про які ти казала.' above the Ukrainian cutscene subtitle, zero overlay.
+      Cold-boot experiment detouring 0x4B69B0 was reverted (engine options apply
+      0x4C1DB0 sets the default bit 0 ~1.85 s after boot; forcing it would override a
+      user's native Subtitles OFF). Real userdata snapshot unchanged.
+    - r134 final-build pass (DLL 549E0AF3...B5146, evidence under
+      D:\sr4-re\reports\r134_shots):
     - SC23 (r134 native fonts): 32/32 PASS, 35 shots, 91.2 s, 0 blank. US cold boot:
       loader hook install + data valid; zero VF3 patches, zero atlas uploads, zero
       overlay frames. Same-index us->uk live switch: body/header VF3 patched via registry
@@ -478,8 +518,8 @@ in this environment):
     restored the original value; invite overlays (Steam/Epic) verified in 1.1.1;
     mixed Unicode friend lists, search/filters/hints/colours and invite-list spacing
     verified in the 1.1.3 iteration.
-  - NOT YET DONE: real-dir installation of r134 (real folder has r133 installed;
-    r134 awaits user approval) and signed-in real-dir checks (6-row main menu with
+  - NOT YET DONE: real-dir installation of r135 (real folder has r134 installed;
+    r135 awaits user approval) and signed-in real-dir checks (6-row main menu with
     Continue, Co-op Options capture/F1 probe), live
     two-account testing of Steam<->Steam, Epic<->Epic, Steam mode=eos <-> Epic crossplay,
     actual invite delivery/accept and join, visible live cutscene/Gameplay subtitle

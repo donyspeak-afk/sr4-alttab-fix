@@ -269,6 +269,10 @@ int main(void) {
         int raw_ok = 1;
         unsigned int prev = 0;
         const wchar_t *uk;
+        const wchar_t *cap;
+        wchar_t overlong[600];
+        int rev_ok = 1;
+        unsigned int prev_rh = 0, prev_re = 0;
         for (i = 0; i < g_sr4_loc_hash_count; i++) {
             const Sr4LocHashEntry *e = &g_sr4_loc_hash[i];
             const wchar_t *txt;
@@ -346,6 +350,50 @@ int main(void) {
               "raw text lookup AUTO -> АВТО (UTF-8)");
         CHECK(sr4_loc_lookup_uk_text("no such string") == NULL, "unknown raw text -> NULL");
         CHECK(sr4_loc_lookup_uk_text(NULL) == NULL, "NULL raw text -> NULL");
+
+        /* r135 reverse caption map: HUD subtitle funnel exact EN -> UK map. */
+        for (i = 0; i < g_sr4_loc_rev_count; i++) {
+            const Sr4LocRevEntry *re = &g_sr4_loc_rev[i];
+            const wchar_t *en = sr4_loc_rev_en_ptr(re->en_offset);
+            const wchar_t *ukv = sr4_loc_blob_ptr(re->uk_offset);
+            if (!en || en[0] == 0 || !ukv || ukv[0] == 0) rev_ok = 0;
+            if (i > 0 && (re->hash < prev_rh ||
+                          (re->hash == prev_rh && re->en_offset <= prev_re))) rev_ok = 0;
+            prev_rh = re->hash;
+            prev_re = re->en_offset;
+        }
+        CHECK(g_sr4_loc_rev_count == 10980, "10980 reverse caption EN keys generated");
+        CHECK(g_sr4_loc_rev_max_wchars == 543u, "reverse caption max EN key length 543 units");
+        CHECK(g_sr4_loc_rev_en_units > 500000u && g_sr4_loc_rev_en_units < 600000u,
+              "reverse caption EN blob populated (UTF-16 units)");
+        CHECK(rev_ok, "reverse caption entries sorted by (hash, en_offset), non-empty EN/UK");
+        CHECK(wcscmp(sr4_loc_rev_en_ptr(g_sr4_loc_rev_en_units), L"") == 0 &&
+              wcscmp(sr4_loc_rev_en_ptr(0xFFFFFFFFu), L"") == 0,
+              "sr4_loc_rev_en_ptr out-of-range offset -> empty string");
+        cap = sr4_loc_lookup_caption_uk(L"All right, Shaundi, we're hitting one of these deals you mentioned first.");
+        CHECK(cap != NULL && uk_text_matches(cap,
+              L"\u0413\u0430\u0440\u0430\u0437\u0434, \u0428\u0430\u0443\u043D\u0434\u0456, \u0441\u043F\u0435\u0440\u0448\u0443 \u043C\u0438 \u0432\u0434\u0430\u0440\u0438\u043C\u043E \u043F\u043E \u043E\u0434\u043D\u0456\u0439 \u0456\u0437 \u0442\u0438\u0445 \u0443\u0433\u043E\u0434, \u043F\u0440\u043E \u044F\u043A\u0456 \u0442\u0438 \u043A\u0430\u0437\u0430\u043B\u0430."),
+              "ship line caption EN -> UK glyph text with renamed Шаунді");
+        cap = sr4_loc_lookup_caption_uk(L"Shaundi, those are bombs.");
+        CHECK(cap != NULL && uk_text_matches(cap,
+              L"\u0428\u0430\u0443\u043D\u0434\u0456, \u0446\u0435 \u0436 \u0431\u043E\u043C\u0431\u0438."),
+              "caption 'Shaundi, those are bombs.' -> 'Шаунді, це ж бомби.'");
+        cap = sr4_loc_lookup_caption_uk(L"Nevermind.");
+        CHECK(cap != NULL && cap == sr4_loc_lookup_uk(0x4bb1494au),
+              "multi-variant EN ('Nevermind.') selects majority UK variant");
+        CHECK(sr4_loc_lookup_caption_uk(L"DELETE") == NULL,
+              "identity mapping (voice DELETE) skipped -> NULL");
+        CHECK(sr4_loc_lookup_caption_uk(L"") == NULL, "empty caption text -> NULL");
+        CHECK(sr4_loc_lookup_caption_uk(NULL) == NULL, "NULL caption text -> NULL");
+        cap = sr4_loc_lookup_uk(0xf008ac27u);
+        CHECK(cap != NULL && sr4_loc_lookup_caption_uk(cap) == NULL,
+              "already glyph-coded UK caption passes through (lookup NULL)");
+        for (i = 0; i < 599; i++) overlong[i] = L'a';
+        overlong[599] = 0;
+        CHECK(sr4_loc_lookup_caption_uk(overlong) == NULL,
+              "overlong caption key (599 > 543 units) -> NULL");
+        CHECK(sr4_loc_caption_hook_active() == 0,
+              "caption funnel detour not active in offline test build");
 
         g_sr4_cfg.ui_language = SR4_LANG_AUTO;
         CHECK(sr4_config_set("language", "uk") == 1 && g_sr4_cfg.ui_language == SR4_LANG_UK,
