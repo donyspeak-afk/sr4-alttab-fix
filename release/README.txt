@@ -365,8 +365,9 @@ VERIFICATION STATUS / NOTES / LIMITATIONS
   two-account co-op testing (Steam<->Steam, Epic<->Epic, Steam mode=eos <->
   Epic crossplay, overlays Shift+Tab / Shift+F3, invites/joins, Cyrillic names,
   mission loading and disconnect behaviour, real cutscene subtitles) is still
-  required with two accounts; the real game folder has r134 installed and r135 has
-  not been installed there yet. If something misbehaves, set verbose=1 (in
+  required with two accounts; r135 was installed into the real game folder on
+  2026-12-23 (previous r134 kept as dinput8.dll.r134.bak), and real-folder
+  gameplay verification of the installed build is still on the user side. If something misbehaves, set verbose=1 (in
   sr4fix.ini or in-game via SR4 VERBOSE LOG) and attach sr4_fix.log to the issue.
 - The online mode is chosen once at DLL load and takes effect after a restart; it
   can be changed in-game via the SR4 MODE row or in sr4fix.ini. The Network menu
