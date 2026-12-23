@@ -3,13 +3,14 @@
 
 The game ships a cross-build (Epic UI baked into the Steam exe), so the
 Steam-native online shim needs a small, mode-aware UI layer:
-  * main_menu_coop_top.lua: separate "STEAM ONLINE" / "EPIC ONLINE" rows next
-    to the untouched System Link row, mode-aware notices/tooltips;
-  * main_menu_coop.lua: header matches the chosen online channel;
-  * pause_invite_friends.lua: merged Epic + Steam friend lists (invite/join),
-    channel-aware actions, fast PC online-join refresh;
-  * game_lobby.lua: merged invite sub-view;
-  * pause_co_op_menu.lua: force COOP_INVITE_LIST before opening invite screen;
+  * main_menu_coop_top.lua: one native "ONLINE GAME" row (combined Steam +
+    Epic friends), combined tooltip/notice, untouched System Link row;
+  * pause_invite_friends.lua: merged Epic + Steam friend lists (combined
+    invite + join lists) with F1/F2/F3 filters, channel-aware actions, fast PC
+    online-join refresh;
+  * game_lobby.lua: merged invite sub-view with F1/F2/F3 filters;
+  * pause_co_op_menu.lua: one native Invite row opening the merged invite list
+    plus live sr4fix.ini settings rows (no restart required);
   * pause_options_menu.lua / pause_options_difficulty.lua: "SR4 FIX" submenu
     (LANGUAGE is a native TYPE_BUTTON row opening an in-screen Vdo_mega_list
     TYPE_BUTTON chooser page; subtitle/startup toggles, config persistence);
@@ -309,15 +310,15 @@ function Sr4_apply_colors()
 end
 
 -- Native keycap hint bar data for friend lists: Esc BACK always, plus
--- F1 ALL / F2 STEAM / F3 EPIC only on the common lists when both backends
--- are available (allow_filter == true). Third tuple element is the PC keycap
--- text drawn by Vdo_hint_button:pc_set_key_text.
+-- F1 ALL / F2 STEAM / F3 EPIC on the combined friend lists (join, invite,
+-- lobby invite) on PC (allow_filter == true). Third tuple element is the PC
+-- keycap text drawn by Vdo_hint_button:pc_set_key_text.
 function Sr4_invite_hint_data(allow_filter)
 	Sr4_apply_colors()
 	local hint_data = {
 		{CTRL_MENU_BUTTON_B, "MENU_BACK"},
 	}
-	if allow_filter == true and Sr4_filter_has_both() then
+	if allow_filter == true then
 		hint_data[#hint_data + 1] = {CTRL_BUTTON_X, Sr4_trl("ALL", "УСІ"), "F1"}
 		hint_data[#hint_data + 1] = {CTRL_BUTTON_Y, Sr4_trl("STEAM", "STEAM"), "F2"}
 		hint_data[#hint_data + 1] = {CTRL_BUTTON_LB, Sr4_trl("EPIC", "EPIC"), "F3"}
@@ -352,9 +353,11 @@ function Sr4_eos_available()
 	return Sr4_epic_available()
 end
 
--- Friend list filter for the merged lists (Join list + lobby invite sub-view):
--- "all" = Steam + Epic, "steam" = Steam only, "epic" = Epic only.
--- Separate Steam/Epic invite screens ignore the filter (never cross-list).
+-- Combined friend lists (invite, join, lobby invite) show Steam and Epic rows
+-- in one mixed list; F1/F2/F3 narrow it. "all" = Steam + Epic, "steam" = Steam
+-- only, "epic" = Epic only; the filter works even when only one backend is
+-- active in this process (the other channel then lists as empty). Kept as an
+-- informational helper: the filters themselves are never gated on it.
 function Sr4_filter_has_both()
 	local steam_ok = Sr4_is_steam_mode() or Sr4_steam_available()
 	local epic_ok = (not Sr4_is_steam_mode()) and (Sr4_epic_available() or game_is_pc_epicstore() == true)
@@ -373,19 +376,12 @@ function Sr4_filter_set(f)
 	if f ~= "steam" and f ~= "epic" then
 		f = "all"
 	end
-	if not Sr4_filter_has_both() then
-		f = "all"
-	end
 	Sr4_state.list_filter = f
 	return f
 end
 
 function Sr4_filter_cycle()
 	local f = Sr4_filter_state()
-	if not Sr4_filter_has_both() then
-		Sr4_state.list_filter = "all"
-		return "all"
-	end
 	if f == "all" then
 		f = "steam"
 	elseif f == "steam" then
@@ -424,9 +420,9 @@ function Sr4_update_filter_crumb(allow)
 	end
 end
 
--- Channel of an open invite list ("steam" or "epic"). Explicitly chosen by
--- the Steam/Epic invite rows in pause_co_op_menu; falls back to mode/coop
--- channel when the screen was pushed from elsewhere.
+-- Primary online channel for the combined lists ("steam" or "epic"): used
+-- only to pick which native friends overlay opens. EOS passthrough mode uses
+-- the Epic overlay, Steam-native (shim) mode uses the Steam overlay.
 function Sr4_invite_channel()
 	local ch = Sr4_state.invite_channel
 	if ch == "steam" then
@@ -449,8 +445,7 @@ function Sr4_invite_channel()
 	return "epic"
 end
 
--- Channel used for the lobby invite sub-view overlay: follows the online
--- entry row chosen in the main menu (Steam/Epic), mode fallback = Epic.
+-- Overlay channel for the lobby invite sub-view (same primary rule).
 function Sr4_lobby_invite_channel()
 	if Sr4_is_steam_mode() then
 		return "steam"
@@ -474,14 +469,16 @@ function Sr4_open_overlay_for_channel(ch)
 	return false
 end
 
-function Sr4_notice_steam_unavailable()
-	return Sr4_trl("Steam is not available. Start Steam and launch the game through Steam, or set mode=eos in sr4fix.ini to play through Epic Online Services.",
-		"Steam недоступний. Запустіть Steam і гру через Steam або встановіть mode=eos у sr4fix.ini, щоб грати через Epic Online Services.")
+function Sr4_online_available()
+	if Sr4_is_steam_mode() then
+		return Sr4_steam_available()
+	end
+	return Sr4_steam_available() or Sr4_epic_available() or game_is_pc_epicstore() == true
 end
 
-function Sr4_notice_epic_unavailable()
-	return Sr4_trl("Epic Online Services is disabled while sr4fix.ini uses mode=steam. To play with Epic Games friends or cross-play, set mode=eos in sr4fix.ini and restart the game.",
-		"Epic Online Services вимкнено, поки sr4fix.ini діє mode=steam. Щоб грати з друзями з Epic чи в крос-плеї, встановіть mode=eos у sr4fix.ini і перезапустіть гру.")
+function Sr4_notice_online_unavailable()
+	return Sr4_trl("No online service is available. Start Steam or Epic Games and launch the game, or change Online Mode in CO-OP Options.",
+		"Онлайн-сервіс недоступний. Запустіть Steam чи Epic Games і гру або змініть мережевий режим у налаштуваннях кооперативу.")
 end
 
 local function Sr4_steam_friend_rank(row, list_kind)
@@ -580,7 +577,7 @@ function Sr4_append_steam_friend_rows(data, count, list_kind, merge_labels)
 		end
 	end
 	local friend_count = 0
-	if list_kind == "join" or list_kind == "merged" then
+	if list_kind == "join" or list_kind == "merged" or list_kind == "invite" then
 		if not Sr4_filter_allows("steam") then
 			return count
 		end
@@ -639,7 +636,7 @@ function Sr4_append_epic_friend_rows(data, count, list_kind)
 			count = count + 1
 		end
 	end
-	if list_kind == "join" or list_kind == "merged" then
+	if list_kind == "join" or list_kind == "merged" or list_kind == "invite" then
 		if not Sr4_filter_allows("epic") then
 			return count
 		end
@@ -725,163 +722,69 @@ end
 '''
 
 TOP_PATCHES = [
-    # 1. Add ID_EPIC_ONLINE + Epic button; relabel the ID 1 row Steam.
+    # 1. Tooltip install on PC regardless of mode (init).
     (
-        '''local ID_EOS_LINK           = 5 -- DSFL p.wuttke: added Epic link/unlink button
-
-local Xbox_live_button = {
-\ttype = TYPE_BUTTON,
-\tlabel = "MAINMENU_ONLINE_GAME",
-\tid = ID_XBOX_LIVE,
-}
-''',
-        '''local ID_EOS_LINK           = 5 -- DSFL p.wuttke: added Epic link/unlink button
-local ID_EPIC_ONLINE        = 6 -- SR4 Fix: Epic Online Services entry
-
-local Xbox_live_button = {
-\ttype = TYPE_BUTTON,
-\tlabel = "STEAM ONLINE",
-\tid = ID_XBOX_LIVE,
-}
-
-local Epic_online_button = {
-\ttype = TYPE_BUTTON,
-\tlabel = "EPIC ONLINE",
-\tid = ID_EPIC_ONLINE,
-}
-''',
-    ),
-    # 2. Tooltip install on PC regardless of mode (init).
-    (
-        '''    -- BEGIN DSFL p.wuttke: Added hints to "online" and "link account" options.
-\tif game_is_pc_epicstore() and game_epic_get_version() ~= "EPIC" then
-\t\tList.on_move_cursor = main_menu_coop_top_update_tooltip
-\t\tmain_menu_coop_top_update_tooltip()
-\tend
+        r'''    -- BEGIN DSFL p.wuttke: Added hints to "online" and "link account" options.
+	if game_is_pc_epicstore() and game_epic_get_version() ~= "EPIC" then
+		List.on_move_cursor = main_menu_coop_top_update_tooltip
+		main_menu_coop_top_update_tooltip()
+	end
     -- END DSFL
 ''',
-        '''    -- BEGIN DSFL p.wuttke: Added hints to "online" and "link account" options.
-\tif game_get_platform() == "PC" then
-\t\tList.on_move_cursor = main_menu_coop_top_update_tooltip
-\t\tmain_menu_coop_top_update_tooltip()
-\tend
+        r'''    -- BEGIN DSFL p.wuttke: Added hints to "online" and "link account" options.
+	if game_get_platform() == "PC" then
+		List.on_move_cursor = main_menu_coop_top_update_tooltip
+		main_menu_coop_top_update_tooltip()
+	end
     -- END DSFL
 ''',
     ),
-    # 3. Tooltip cleanup on PC regardless of mode.
+    # 2. Tooltip cleanup on PC regardless of mode.
     (
-        '''    -- BEGIN DSFL p.wuttke: Added hints to "online" and "link account" options.
-\tif game_is_pc_epicstore() and game_epic_get_version() ~= "EPIC" then
-\t\tList.on_move_cursor = nil
+        r'''    -- BEGIN DSFL p.wuttke: Added hints to "online" and "link account" options.
+	if game_is_pc_epicstore() and game_epic_get_version() ~= "EPIC" then
+		List.on_move_cursor = nil
 
-\t\tlocal logged_in_text_h = vint_object_find("logged_in_text", 0, Main_menu_common_doc_h)
-\t\tvint_set_property(logged_in_text_h, "visible", false)
-\tend
+		local logged_in_text_h = vint_object_find("logged_in_text", 0, Main_menu_common_doc_h)
+		vint_set_property(logged_in_text_h, "visible", false)
+	end
     -- END DSFL
 ''',
-        '''    -- BEGIN DSFL p.wuttke: Added hints to "online" and "link account" options.
-\tif game_get_platform() == "PC" then
-\t\tList.on_move_cursor = nil
+        r'''    -- BEGIN DSFL p.wuttke: Added hints to "online" and "link account" options.
+	if game_get_platform() == "PC" then
+		List.on_move_cursor = nil
 
-\t\tlocal logged_in_text_h = vint_object_find("logged_in_text", 0, Main_menu_common_doc_h)
-\t\tvint_set_property(logged_in_text_h, "visible", false)
-\tend
+		local logged_in_text_h = vint_object_find("logged_in_text", 0, Main_menu_common_doc_h)
+		vint_set_property(logged_in_text_h, "visible", false)
+	end
     -- END DSFL
 ''',
     ),
-    # 4. Mode-aware tooltip text.
+    # 3. Combined online tooltip (single native Online Game row, mixed list).
     (
-        '''function main_menu_coop_top_update_tooltip()
-\tlocal HINT_TEXT_WIDTH = 830
-\tlocal current_id = List:get_id()
-\tlocal logged_in_text_h = vint_object_find("logged_in_text", 0, Main_menu_common_doc_h)
-\t
-\tvint_set_property(logged_in_text_h, "word_wrap", true)
-\tvint_set_property(logged_in_text_h, "wrap_width", HINT_TEXT_WIDTH)
-
-\tif current_id == ID_XBOX_LIVE then
-\t\tvint_set_property(logged_in_text_h, "visible", true)
-\t
-\t\tif game_epic_get_version() == "STEAM" then
-\t\t\tvint_set_property(logged_in_text_h, "text_tag", "MAIN_MENU_COOP_EPIC_ONLINE_HINT_STEAM")
-\t\telse
-\t\t\tvint_set_property(logged_in_text_h, "text_tag", "MAIN_MENU_COOP_EPIC_ONLINE_HINT_GOG")
-\t\tend
-\telseif current_id == ID_EOS_LINK then
-\t\tvint_set_property(logged_in_text_h, "visible", true)
-\t
-\t\tif game_epic_get_version() == "STEAM" then
-\t\t\tvint_set_property(logged_in_text_h, "text_tag", "MAIN_MENU_COOP_EPIC_LINK_HINT_STEAM")
-\t\telse
-\t\t\tvint_set_property(logged_in_text_h, "text_tag", "MAIN_MENU_COOP_EPIC_LINK_HINT_GOG")
-\t\tend
-\telse
-\t\tvint_set_property(logged_in_text_h, "visible", false)
-\tend
-end''',
-        '''function main_menu_coop_top_update_tooltip()
-\tlocal HINT_TEXT_WIDTH = 830
-\tlocal current_id = List:get_id()
-\tlocal logged_in_text_h = vint_object_find("logged_in_text", 0, Main_menu_common_doc_h)
-\t
-\tvint_set_property(logged_in_text_h, "word_wrap", true)
-\tvint_set_property(logged_in_text_h, "wrap_width", HINT_TEXT_WIDTH)
-
-\tif current_id == ID_XBOX_LIVE then
-\t\tvint_set_property(logged_in_text_h, "visible", true)
-\t\tif Sr4_is_steam_mode() then
-\t\t\tvint_set_property(logged_in_text_h, "text_tag", Sr4_trl("Steam friends list (Steam native mode).", "Список друзів Steam (рідний режим Steam)."))
-\t\telseif Sr4_steam_available() then
-\t\t\tvint_set_property(logged_in_text_h, "text_tag", Sr4_trl("Steam friends list (cross-play with Epic friends is available).", "Список друзів Steam (доступний крос-плей із друзями Epic)."))
-\t\telse
-\t\t\tvint_set_property(logged_in_text_h, "text_tag", Sr4_notice_steam_unavailable())
-\t\tend
-\telseif current_id == ID_EPIC_ONLINE then
-\t\tvint_set_property(logged_in_text_h, "visible", true)
-\t\tif Sr4_is_steam_mode() then
-\t\t\tvint_set_property(logged_in_text_h, "text_tag", Sr4_notice_epic_unavailable())
-\t\telse
-\t\t\tvint_set_property(logged_in_text_h, "text_tag", Sr4_trl("Epic friends list (Epic Online Services, cross-play with Steam friends is available).", "Список друзів Epic (Epic Online Services, доступний крос-плей із друзями Steam)."))
-\t\tend
-\telseif current_id == ID_EOS_LINK then
-\t\tvint_set_property(logged_in_text_h, "visible", true)
-\t
-\t\tif game_epic_get_version() == "STEAM" then
-\t\t\tvint_set_property(logged_in_text_h, "text_tag", "MAIN_MENU_COOP_EPIC_LINK_HINT_STEAM")
-\t\telse
-\t\t\tvint_set_property(logged_in_text_h, "text_tag", "MAIN_MENU_COOP_EPIC_LINK_HINT_GOG")
-\t\tend
-\telse
-\t\tvint_set_property(logged_in_text_h, "visible", false)
-\tend
-end''',
+        r'''	if current_id == ID_XBOX_LIVE then
+		vint_set_property(logged_in_text_h, "visible", true)
+	
+		if game_epic_get_version() == "STEAM" then
+			vint_set_property(logged_in_text_h, "text_tag", "MAIN_MENU_COOP_EPIC_ONLINE_HINT_STEAM")
+		else
+			vint_set_property(logged_in_text_h, "text_tag", "MAIN_MENU_COOP_EPIC_ONLINE_HINT_GOG")
+		end
+	elseif current_id == ID_EOS_LINK then''',
+        r'''	if current_id == ID_XBOX_LIVE then
+		vint_set_property(logged_in_text_h, "visible", true)
+		if game_get_platform() == "PC" and not Sr4_online_available() then
+			vint_set_property(logged_in_text_h, "text_tag", Sr4_notice_online_unavailable())
+		else
+			vint_set_property(logged_in_text_h, "text_tag", Sr4_trl("Online co-op: Steam and Epic friends in one list (F1 all, F2 Steam, F3 Epic).", "Мережевий кооператив: друзі Steam і Epic в одному списку (F1 — усі, F2 — Steam, F3 — Epic)."))
+		end
+	elseif current_id == ID_EOS_LINK then''',
     ),
-    # 5. Add separate Steam/Epic rows on PC; keep other platforms untouched.
+    # 4. Never show Epic link/unlink row in Steam mode.
     (
-        '''\tData[#Data + 1] = Xbox_live_button\t\t\t--HVS_JRP[PRINCE] 4/28/2014 Changed from XBOX_LIVE_INDEX to "#Data + 1".
-\tif game_get_platform() ~= "XBOX3" then\t\t--HVS_JRP[PRINCE] 4/28/2014 Remove System Link on XB1.
-\t\tData[#Data + 1] = System_link_button\t--HVS_JRP[PRINCE] 4/28/2014 Changed from SYSTEM_LINK_INDEX to "#Data + 1".
-\tend
+        r'''	elseif game_is_pc_epicstore() and game_epic_get_version() ~= "EPIC" then -- shown in EOS version, but only on Steam/GOG
 ''',
-        '''\tif game_get_platform() == "PC" then
-\t\t-- SR4 Fix: separate Steam and Epic online entries; LAN stays on System Link below.
-\t\tXbox_live_button.label = Sr4_trl("STEAM ONLINE", "STEAM ОНЛАЙН")
-\t\tEpic_online_button.label = Sr4_trl("EPIC ONLINE", "EPIC ОНЛАЙН")
-\t\tData[#Data + 1] = Xbox_live_button\t\t\t-- Steam friends list (ID_XBOX_LIVE = 1)
-\t\tData[#Data + 1] = Epic_online_button\t\t-- Epic friends list (ID_EPIC_ONLINE = 6)
-\telse
-\t\tData[#Data + 1] = Xbox_live_button\t\t\t--HVS_JRP[PRINCE] 4/28/2014 Changed from XBOX_LIVE_INDEX to "#Data + 1".
-\tend
-\tif game_get_platform() ~= "XBOX3" then\t\t--HVS_JRP[PRINCE] 4/28/2014 Remove System Link on XB1.
-\t\tData[#Data + 1] = System_link_button\t--HVS_JRP[PRINCE] 4/28/2014 Changed from SYSTEM_LINK_INDEX to "#Data + 1".
-\tend
-''',
-    ),
-    # 6. Never show Epic link/unlink row in Steam mode.
-    (
-        '''\telseif game_is_pc_epicstore() and game_epic_get_version() ~= "EPIC" then -- shown in EOS version, but only on Steam/GOG
-''',
-        '''\telseif (not Sr4_is_steam_mode()) and game_is_pc_epicstore() and game_epic_get_version() ~= "EPIC" then -- shown in EOS version, but only on Steam/GOG
+        r'''	elseif (not Sr4_is_steam_mode()) and game_is_pc_epicstore() and game_epic_get_version() ~= "EPIC" then -- shown in EOS version, but only on Steam/GOG
 ''',
     ),
 ]
@@ -893,8 +796,8 @@ TOP_BUTTON_A_NEW = r'''function main_menu_coop_top_button_a(event, acceleration)
 		local current_id = List:get_id()
 		Input_tracker:subscribe(false)
 		if current_id == ID_XBOX_LIVE then
-			if game_get_platform() == "PC" and (not Sr4_is_steam_mode()) and (not Sr4_steam_available()) then
-				dialog_box_message("MENU_TITLE_NOTICE", Sr4_notice_steam_unavailable())
+			if game_get_platform() == "PC" and not Sr4_online_available() then
+				dialog_box_message("MENU_TITLE_NOTICE", Sr4_notice_online_unavailable())
 				Input_tracker:subscribe(true)
 				return
 			end
@@ -905,16 +808,7 @@ TOP_BUTTON_A_NEW = r'''function main_menu_coop_top_button_a(event, acceleration)
 					return
 				end
 			end	
-			Sr4_state.coop_channel = "steam"
-			Online_check_thread = thread_new("mm_coop_top_check_live")
-			return
-		elseif current_id == ID_EPIC_ONLINE then
-			if Sr4_is_steam_mode() then
-				dialog_box_message("MENU_TITLE_NOTICE", Sr4_notice_epic_unavailable())
-				Input_tracker:subscribe(true)
-				return
-			end
-			Sr4_state.coop_channel = "epic"
+			Sr4_state.coop_channel = "online"
 			Online_check_thread = thread_new("mm_coop_top_check_live")
 			return
 		elseif current_id == ID_SYSTEM_LINK then
@@ -959,6 +853,7 @@ TOP_BUTTON_A_NEW = r'''function main_menu_coop_top_button_a(event, acceleration)
 	end
 end'''
 
+
 TOP_LOC_REFRESH_NEW = r'''-- Deferred next-tick relayout for the co-op top menu (the screen behind the
 -- pause menu on the frontend) after a live language switch. Only acts while
 -- that screen is the active screen in the stack; re-runs its native menu
@@ -998,37 +893,13 @@ end'''
 
 COOP_PATCHES = [
     (
-        '''\t--Get menu specific data... 
-\tif Main_menu_coop_is_xbox_live then
-\t\t-- Xbox live
-\t\tData[JOIN_FRIEND_INDEX] = Live_join_button
-\telse
+        r'''		if game_is_pc_epicstore() == true then
+			Data[MATCHMAKING_INDEX].label = "MULTI_MATCHMAKING_EPIC"
+		end
 ''',
-        '''\t--Get menu specific data... 
-\tif Main_menu_coop_is_xbox_live then
-\t\t-- SR4 Fix: header reflects the chosen online entry row.
-\t\tif Sr4_state.coop_channel == "epic" then
-\t\t\theader_str = "EPIC ONLINE"
-\t\telseif Sr4_state.coop_channel == "steam" then
-\t\t\theader_str = "STEAM ONLINE"
-\t\telseif Sr4_is_steam_mode() then
-\t\t\theader_str = "STEAM ONLINE"
-\t\telse
-\t\t\theader_str = "EPIC ONLINE"
-\t\tend
-\t\t-- Xbox live
-\t\tData[JOIN_FRIEND_INDEX] = Live_join_button
-\telse
-''',
-    ),
-    (
-        '''\t\tif game_is_pc_epicstore() == true then
-\t\t\tData[MATCHMAKING_INDEX].label = "MULTI_MATCHMAKING_EPIC"
-\t\tend
-''',
-        '''\t\tif (not Sr4_is_steam_mode()) and game_is_pc_epicstore() == true then
-\t\t\tData[MATCHMAKING_INDEX].label = "MULTI_MATCHMAKING_EPIC"
-\t\tend
+        r'''		if (not Sr4_is_steam_mode()) and game_is_pc_epicstore() == true then
+			Data[MATCHMAKING_INDEX].label = "MULTI_MATCHMAKING_EPIC"
+		end
 ''',
     ),
 ]
@@ -1052,10 +923,10 @@ end''',
 ]
 
 INVITE_HINT_BAR_NEW = r'''local function build_hint_bar(searching)
-	-- SR4 Fix: native Vdo_hint_bar keycaps. Esc BACK always; on the common
-	-- Join list F1 ALL / F2 STEAM / F3 EPIC when both backends are available.
+	-- SR4 Fix: native Vdo_hint_bar keycaps. Esc BACK always; on the combined
+	-- Join and Invite friend lists F1 ALL / F2 STEAM / F3 EPIC (PC keycaps).
 	-- No gamercard hint here: on PC F1 also fires alt_select, so the hint is
-	-- left free for the filter (single-channel invite lists show Esc only).
+	-- left free for the filter.
 	Hint_x_index = -1
 	Hint_y_index = -1
 	Party_invite = false
@@ -1068,7 +939,7 @@ INVITE_HINT_BAR_NEW = r'''local function build_hint_bar(searching)
 		end
 	end
 
-	local allow_filter = (Coop_connect_operation == COOP_ONLINE_JOIN_LIST)
+	local allow_filter = (Coop_connect_operation == COOP_ONLINE_JOIN_LIST or Coop_connect_operation == COOP_INVITE_LIST)
 	local hint_data = Sr4_invite_hint_data(allow_filter)
 	if Party_show == true then
 		hint_data[#hint_data + 1] = { CTRL_BUTTON_Y, "MENU_XBOX_PARTY_JOIN" }
@@ -1096,11 +967,7 @@ INVITE_INIT_NEW = r'''function pause_invite_friends_init()
 	Sr4_state.invite_active = true
 	Sr4_loc_sync_epoch()
 	if Coop_connect_operation == COOP_INVITE_LIST then
-		if Sr4_invite_channel() == "epic" then
-			Header_obj:set_text(Sr4_trl("INVITE EPIC FRIENDS", "ЗАПРОСИТИ ДРУЗІВ EPIC"), List_width)
-		else
-			Header_obj:set_text(Sr4_trl("INVITE STEAM FRIENDS", "ЗАПРОСИТИ ДРУЗІВ STEAM"), List_width)
-		end
+		Header_obj:set_text("COOP_MENU_INVITE", List_width)
 	elseif Coop_connect_operation == COOP_SYSLINK_JOIN_LIST then
 		Header_obj:set_text("MULTI_FIND_GAMES", List_width)
 	else
@@ -1118,7 +985,7 @@ INVITE_INIT_NEW = r'''function pause_invite_friends_init()
 	Input_tracker:add_input("nav_down", "pause_invite_friends_nav_down", 60)
 	Input_tracker:add_input("nav_left", "pause_invite_friends_nav_left", 60)
 	Input_tracker:add_input("nav_right", "pause_invite_friends_nav_right", 60)
-	-- SR4 Fix: F1 all friends, F2 Steam only, F3 Epic only (common Join list).
+	-- SR4 Fix: F1 all friends, F2 Steam only, F3 Epic only (combined Join + Invite lists).
 	Input_tracker:add_input("scancode", "pause_invite_friends_filter_all", 60, false, 59)
 	Input_tracker:add_input("scancode", "pause_invite_friends_filter_steam", 60, false, 60)
 	Input_tracker:add_input("scancode", "pause_invite_friends_filter_epic", 60, false, 61)
@@ -1168,9 +1035,9 @@ INVITE_INIT_NEW = r'''function pause_invite_friends_init()
 		Hint_bar_input_tracker:subscribe(false)
 	end
 
-	-- SR4 Fix: friend-list filter crumb (common Join list only) + native row colours.
+	-- SR4 Fix: friend-list filter crumb (combined Join + Invite lists) + native row colours.
 	Sr4_apply_colors()
-	if Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+	if Coop_connect_operation == COOP_ONLINE_JOIN_LIST or Coop_connect_operation == COOP_INVITE_LIST then
 		Sr4_update_filter_crumb(true)
 	else
 		Sr4_update_filter_crumb(false)
@@ -1190,10 +1057,10 @@ INVITE_INIT_NEW = r'''function pause_invite_friends_init()
 		Sr4_search_end()
 	end
 
-	-- SR4 Fix: refresh the EOS cache for Epic lists, then open the matching overlay.
+	-- SR4 Fix: refresh the EOS cache for Epic rows, then open the matching overlay.
 	if Coop_connect_operation == COOP_INVITE_LIST then
 		local invite_channel = Sr4_invite_channel()
-		if invite_channel == "epic" and Sr4_epic_available() then
+		if Sr4_epic_available() then
 			Sr4_epic_refresh()
 		end
 		Sr4_open_overlay_for_channel(invite_channel)
@@ -1230,16 +1097,9 @@ INVITE_GET_LIST_NEW = r'''function pause_invite_friends_get_list()
 		Num_friends = 0
 		Data = {}
 		local use_native_list = (Coop_connect_operation == COOP_SYSLINK_JOIN_LIST)
-		local invite_channel = ""
 		local epic_direct = (not Sr4_is_steam_mode()) and Sr4_epic_available()
 		local epic_wait = false
-		if Coop_connect_operation == COOP_INVITE_LIST then
-			invite_channel = Sr4_invite_channel()
-			use_native_list = (invite_channel == "epic") and (not epic_direct) and (game_is_pc_epicstore() == true)
-			if invite_channel == "epic" and epic_direct then
-				epic_wait = (Sr4_epic_refresh() ~= 1)
-			end
-		elseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+		if Coop_connect_operation ~= COOP_SYSLINK_JOIN_LIST then
 			use_native_list = (not epic_direct) and (game_is_pc_epicstore() == true)
 			if epic_direct then
 				epic_wait = (Sr4_epic_refresh() ~= 1)
@@ -1254,11 +1114,10 @@ INVITE_GET_LIST_NEW = r'''function pause_invite_friends_get_list()
 			end
 			Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "join", true)
 		elseif Coop_connect_operation == COOP_INVITE_LIST then
-			if invite_channel == "epic" and epic_direct then
+			if epic_direct then
 				Num_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "invite")
-			elseif invite_channel == "steam" then
-				Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite", false)
 			end
+			Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite", false)
 		end
 
 		if Invite_friends_error ~= 0 then
@@ -1277,7 +1136,7 @@ INVITE_GET_LIST_NEW = r'''function pause_invite_friends_get_list()
 				Data = { [1] = SEARCHING_OPTION }
 			elseif Sr4_search_has_query() then
 				Data = { [1] = { type = TYPE_BUTTON, label = Sr4_trl("No friends match your search", "Немає друзів за запитом"), id = -1, disabled = true } }
-			elseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST and Sr4_filter_state() ~= "all" then
+			elseif (Coop_connect_operation == COOP_ONLINE_JOIN_LIST or Coop_connect_operation == COOP_INVITE_LIST) and Sr4_filter_state() ~= "all" then
 				Data = { [1] = { type = TYPE_BUTTON, label = Sr4_trl("No friends in this filter (F1: all)", "Немає друзів за фільтром (F1 — усі)"), id = -1, disabled = true } }
 			elseif Coop_connect_operation == COOP_INVITE_LIST then
 				Data = { [1] = NO_FRIENDS_FOUND_OPTION }
@@ -1332,16 +1191,9 @@ INVITE_DO_RESPONDER_NEW = r'''function pause_invite_friends_do_responder()
 	Num_friends = 0
 	Data = { }
 	local use_native_list = (Coop_connect_operation == COOP_SYSLINK_JOIN_LIST)
-	local invite_channel = ""
 	local epic_direct = (not Sr4_is_steam_mode()) and Sr4_epic_available()
 	local epic_wait = false
-	if Coop_connect_operation == COOP_INVITE_LIST then
-		invite_channel = Sr4_invite_channel()
-		use_native_list = (invite_channel == "epic") and (not epic_direct) and (game_is_pc_epicstore() == true)
-		if invite_channel == "epic" and epic_direct then
-			epic_wait = (Sr4_epic_refresh() ~= 1)
-		end
-	elseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+	if Coop_connect_operation ~= COOP_SYSLINK_JOIN_LIST then
 		use_native_list = (not epic_direct) and (game_is_pc_epicstore() == true)
 		if epic_direct then
 			epic_wait = (Sr4_epic_refresh() ~= 1)
@@ -1356,11 +1208,10 @@ INVITE_DO_RESPONDER_NEW = r'''function pause_invite_friends_do_responder()
 		end
 		Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "join", true)
 	elseif Coop_connect_operation == COOP_INVITE_LIST then
-		if invite_channel == "epic" and epic_direct then
+		if epic_direct then
 			Num_friends = Sr4_append_epic_friend_rows(Data, Num_friends, "invite")
-		elseif invite_channel == "steam" then
-			Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite", false)
 		end
+		Num_friends = Sr4_append_steam_friend_rows(Data, Num_friends, "invite", false)
 	end
 
 	if Num_friends == 0 then
@@ -1368,7 +1219,7 @@ INVITE_DO_RESPONDER_NEW = r'''function pause_invite_friends_do_responder()
 			Data = { [1] = SEARCHING_OPTION }
 		elseif Sr4_search_has_query() then
 			Data = { [1] = { type = TYPE_BUTTON, label = Sr4_trl("No friends match your search", "Немає друзів за запитом"), id = -1, disabled = true } }
-		elseif Coop_connect_operation == COOP_ONLINE_JOIN_LIST and Sr4_filter_state() ~= "all" then
+		elseif (Coop_connect_operation == COOP_ONLINE_JOIN_LIST or Coop_connect_operation == COOP_INVITE_LIST) and Sr4_filter_state() ~= "all" then
 			Data = { [1] = { type = TYPE_BUTTON, label = Sr4_trl("No friends in this filter (F1: all)", "Немає друзів за фільтром (F1 — усі)"), id = -1, disabled = true } }
 		elseif Coop_connect_operation == COOP_INVITE_LIST then
 			Data = { [1] = NO_FRIENDS_FOUND_OPTION }
@@ -1436,7 +1287,7 @@ INVITE_MOUSE_CLICK_NEW = r'''function pause_invite_friends_mouse_click(event, ta
 	if hint_index == 1 then
 		pause_invite_friends_button_b()
 	elseif hint_index ~= 0 then
-		if Coop_connect_operation == COOP_ONLINE_JOIN_LIST and Sr4_filter_has_both() then
+		if Coop_connect_operation == COOP_ONLINE_JOIN_LIST or Coop_connect_operation == COOP_INVITE_LIST then
 			if hint_index == 2 then
 				pause_invite_friends_filter_all()
 			elseif hint_index == 3 then
@@ -1459,7 +1310,7 @@ INVITE_MOUSE_CLICK_NEW = r'''function pause_invite_friends_mouse_click(event, ta
 end'''
 
 INVITE_FILTER_FUNCS = r'''function pause_invite_friends_filter_apply(f)
-	if Coop_connect_operation ~= COOP_ONLINE_JOIN_LIST then
+	if Coop_connect_operation ~= COOP_ONLINE_JOIN_LIST and Coop_connect_operation ~= COOP_INVITE_LIST then
 		return
 	end
 	if Sr4_filter_set ~= nil then
@@ -1470,27 +1321,21 @@ INVITE_FILTER_FUNCS = r'''function pause_invite_friends_filter_apply(f)
 end
 
 function pause_invite_friends_filter_all(event, acceleration)
-	if Coop_connect_operation ~= COOP_ONLINE_JOIN_LIST then
+	if Coop_connect_operation ~= COOP_ONLINE_JOIN_LIST and Coop_connect_operation ~= COOP_INVITE_LIST then
 		return
 	end
 	pause_invite_friends_filter_apply("all")
 end
 
 function pause_invite_friends_filter_steam(event, acceleration)
-	if Coop_connect_operation ~= COOP_ONLINE_JOIN_LIST then
-		return
-	end
-	if not Sr4_filter_has_both() then
+	if Coop_connect_operation ~= COOP_ONLINE_JOIN_LIST and Coop_connect_operation ~= COOP_INVITE_LIST then
 		return
 	end
 	pause_invite_friends_filter_apply("steam")
 end
 
 function pause_invite_friends_filter_epic(event, acceleration)
-	if Coop_connect_operation ~= COOP_ONLINE_JOIN_LIST then
-		return
-	end
-	if not Sr4_filter_has_both() then
+	if Coop_connect_operation ~= COOP_ONLINE_JOIN_LIST and Coop_connect_operation ~= COOP_INVITE_LIST then
 		return
 	end
 	pause_invite_friends_filter_apply("epic")
@@ -1824,18 +1669,14 @@ function Sr4_invite_loc_refresh()
 		return
 	end
 	if Coop_connect_operation == COOP_INVITE_LIST then
-		if Sr4_invite_channel() == "epic" then
-			Header_obj:set_text(Sr4_trl("INVITE EPIC FRIENDS", "ЗАПРОСИТИ ДРУЗІВ EPIC"), List_width)
-		else
-			Header_obj:set_text(Sr4_trl("INVITE STEAM FRIENDS", "ЗАПРОСИТИ ДРУЗІВ STEAM"), List_width)
-		end
+		Header_obj:set_text("COOP_MENU_INVITE", List_width)
 	elseif Coop_connect_operation == COOP_SYSLINK_JOIN_LIST then
 		Header_obj:set_text("MULTI_FIND_GAMES", List_width)
 	else
 		Header_obj:set_text("MULTI_JOIN_FRIEND", List_width)
 	end
 	build_hint_bar()
-	if Coop_connect_operation == COOP_ONLINE_JOIN_LIST then
+	if Coop_connect_operation == COOP_ONLINE_JOIN_LIST or Coop_connect_operation == COOP_INVITE_LIST then
 		Sr4_update_filter_crumb(true)
 	else
 		Sr4_update_filter_crumb(false)
@@ -1885,7 +1726,7 @@ GAME_LOBBY_HINT_BAR_NEW = r'''local function build_hint_bar(show_invite_friends)
 
 	if show_invite_friends then
 		-- SR4 Fix: native hint bar for the merged invite sub-view: Esc BACK plus
-		-- F1 ALL / F2 STEAM / F3 EPIC when both backends are available.
+		-- F1 ALL / F2 STEAM / F3 EPIC (combined Steam + Epic rows).
 		local hint_data = Sr4_invite_hint_data(true)
 		if (game_get_platform() == "XBOX360" or game_get_platform() == "XBOX3") and game_get_party_member_count() > 1 then
 			hint_data[#hint_data + 1] = { CTRL_BUTTON_Y, "MENU_XBOX_PARTY_INVITE" }
@@ -2025,17 +1866,11 @@ function game_lobby_filter_steam(event, acceleration)
 	if In_invite ~= true then
 		return
 	end
-	if not Sr4_filter_has_both() then
-		return
-	end
 	game_lobby_filter_apply("steam")
 end
 
 function game_lobby_filter_epic(event, acceleration)
 	if In_invite ~= true then
-		return
-	end
-	if not Sr4_filter_has_both() then
 		return
 	end
 	game_lobby_filter_apply("epic")
@@ -2370,8 +2205,6 @@ PAUSE_COOP_ID_PATCH = (
     '''local ID_DISABLE_XPLAY          = 7 -- DSFL p.wuttke: Option to disable cross-play for Epic build
 ''',
     '''local ID_DISABLE_XPLAY          = 7 -- DSFL p.wuttke: Option to disable cross-play for Epic build
-local ID_INVITE_STEAM           = 8 -- SR4 Fix: Steam friends invite entry
-local ID_INVITE_EPIC            = 9 -- SR4 Fix: Epic friends invite entry
 local ID_CFG_MODE               = 10 -- SR4 Fix: sr4fix.ini online mode
 local ID_CFG_STABILITY          = 11 -- SR4 Fix: sr4fix.ini stability patches
 local ID_CFG_LOADING            = 12 -- SR4 Fix: sr4fix.ini loading patches
@@ -2386,9 +2219,10 @@ PAUSE_COOP_HELPERS_PATCH = (
 ''',
     r'''local Co_op_monitor_thread_h = -1
 
--- BEGIN SR4 Fix: in-game sr4fix.ini settings + separate Steam/Epic invite rows
--- Local helpers are defined after all file locals so they close over
--- Data / List / Input_tracker / Mouse_input_tracker / Screen_width.
+-- BEGIN SR4 Fix: in-game sr4fix.ini settings (all applied live) + combined
+-- Steam/Epic invite row. Local helpers are defined after all file locals so
+-- they close over Data / List / Input_tracker / Mouse_input_tracker /
+-- Screen_width.
 local function Sr4_cfg_values(key)
 	if key == "mode" then
 		-- Only offer backends that are actually available (auto always works).
@@ -2463,16 +2297,6 @@ local function Sr4_make_cfg_row(id, label_en, label_uk, key)
 	}
 end
 
-local function Sr4_make_invite_row(id, label_en, label_uk, disabled)
-	return {
-		type = TYPE_BUTTON,
-		label = Sr4_trl(label_en, label_uk),
-		id = id,
-		disabled = disabled,
-		toggle_disabled = disabled,
-	}
-end
-
 local function Sr4_is_cfg_id(id)
 	return id == ID_CFG_MODE or id == ID_CFG_STABILITY or id == ID_CFG_LOADING
 		or id == ID_CFG_LOADING_ASYNC or id == ID_CFG_DIAGNOSTICS or id == ID_CFG_VERBOSE
@@ -2500,23 +2324,23 @@ end
 -- Kept short so the description and key hints fit on the bottom info line.
 local function Sr4_cfg_description(id)
 	if id == ID_CFG_MODE then
-		return Sr4_L("Online mode: auto, Steam or EOS. Restart required.",
-			"Мережевий режим: auto, Steam чи EOS. Перезапуск.")
+		return Sr4_L("Online mode: auto, Steam or EOS. Applies immediately.",
+			"Мережевий режим: auto, Steam чи EOS. Діє одразу.")
 	elseif id == ID_CFG_STABILITY then
-		return Sr4_L("Stability patches: crashes, disconnects, loading. Saved.",
-			"Стабільність: збої, розриви, завантаження. Збережено.")
+		return Sr4_L("Stability patches: crashes, disconnects, loading.",
+			"Стабільність: збої, розриви, завантаження.")
 	elseif id == ID_CFG_LOADING then
-		return Sr4_L("Loading patches: mods and cross-play missions. Saved.",
-			"Патчі завантаження: моди й крос-плей. Збережено.")
+		return Sr4_L("Loading patches: mods and cross-play missions.",
+			"Патчі завантаження: моди й крос-плей.")
 	elseif id == ID_CFG_LOADING_ASYNC then
-		return Sr4_L("Async loading: experimental background missions. Saved.",
-			"Асинхронне завантаження: фонові місії. Збережено.")
+		return Sr4_L("Async loading: experimental background missions.",
+			"Асинхронне завантаження: фонові місії.")
 	elseif id == ID_CFG_DIAGNOSTICS then
-		return Sr4_L("Diagnostics: extra network and loading log details. Saved.",
-			"Діагностика: деталі мережі й завантаження. Збережено.")
+		return Sr4_L("Diagnostics: extra network and loading log details.",
+			"Діагностика: деталі мережі й завантаження.")
 	elseif id == ID_CFG_VERBOSE then
-		return Sr4_L("Verbose log: detailed SR4 Fix messages in log. Saved.",
-			"Детальний журнал: повідомлення SR4 Fix. Збережено.")
+		return Sr4_L("Verbose log: detailed SR4 Fix messages in log.",
+			"Детальний журнал: повідомлення SR4 Fix.")
 	end
 	return ""
 end
@@ -2800,6 +2624,22 @@ local function Sr4_cfg_reset_defaults()
 		{ "diagnostics", "0" },
 		{ "verbose", "0" },
 	}
+	local cur_id = nil
+	if List ~= nil and List.get_id ~= nil then
+		cur_id = List:get_id()
+	end
+	if coop_is_active ~= nil and coop_is_active() and sr4fix_cfg_get ~= nil and sr4fix_cfg_get("mode") ~= "auto" then
+		-- Online mode is switched through the native online shutdown/reinit
+		-- and cannot change while a co-op session is active: keep all values.
+		pause_co_op_build_data()
+		Sr4_coop_after_data_change(cur_id)
+		Sr4_coop_info("")
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Online mode cannot be changed during a co-op session. Leave the session and try again.",
+			"Мережевий режим не можна змінити під час кооперативної сесії. Вийдіть із сесії та спробуйте ще раз."),
+			nil, nil, "Sr4_coop_dialog_closed")
+		return
+	end
 	local ok = true
 	if sr4fix_cfg_set ~= nil then
 		for i = 1, #defaults do
@@ -2809,10 +2649,6 @@ local function Sr4_cfg_reset_defaults()
 		end
 	else
 		ok = false
-	end
-	local cur_id = nil
-	if List ~= nil and List.get_id ~= nil then
-		cur_id = List:get_id()
 	end
 	pause_co_op_build_data()
 	Sr4_coop_after_data_change(cur_id)
@@ -2828,6 +2664,17 @@ end
 function Sr4_apply_cfg_option(id)
 	local key = Sr4_cfg_key_for_id(id)
 	if key == nil then
+		return
+	end
+	if key == "mode" and coop_is_active ~= nil and coop_is_active() then
+		-- Native online shutdown/reinit cannot run inside an active co-op
+		-- session; put the row back and tell the player instead of switching.
+		Sr4_cfg_after_change()
+		Sr4_coop_info("")
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Online mode cannot be changed during a co-op session. Leave the session and try again.",
+			"Мережевий режим не можна змінити під час кооперативної сесії. Вийдіть із сесії та спробуйте ще раз."),
+			nil, nil, "Sr4_coop_dialog_closed")
 		return
 	end
 	local item = List:get_data_from_id(id)
@@ -2854,11 +2701,25 @@ function Sr4_apply_cfg_option(id)
 	end
 	Sr4_cfg_after_change()
 	if not ok then
+		local switch_failed = false
+		if key == "mode" and sr4fix_mode_switch_status ~= nil then
+			local st = sr4fix_mode_switch_status()
+			if type(st) == "number" and st < 0 then
+				switch_failed = true
+			end
+		end
 		Sr4_coop_info("")
-		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
-			"Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.",
-			"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."),
-			nil, nil, "Sr4_coop_dialog_closed")
+		if switch_failed then
+			dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+				"Could not switch the online mode. The previous mode was kept.",
+				"Не вдалося перемкнути мережевий режим. Залишено попередній режим."),
+				nil, nil, "Sr4_coop_dialog_closed")
+		else
+			dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+				"Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.",
+				"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."),
+				nil, nil, "Sr4_coop_dialog_closed")
+		end
 		return
 	end
 end
@@ -2947,27 +2808,16 @@ PAUSE_COOP_BUILD_DATA_NEW = r'''function pause_co_op_build_data()
 		end
 
 	else
-		-- In Game, coop not started
+		-- In Game, coop not started (SR4 Fix: the native Invite row opens the
+		-- combined Steam + Epic invite list on every platform).
 		if not game_is_syslink() and game_get_platform() ~= "NX64" and game_get_sub_platform() ~= "PCGP" then
-			if game_get_platform() == "PC" then
-				-- SR4 Fix: explicit Steam / Epic invite entries, shown only when
-				-- that backend/store is available in this session.
-				local can_invite = (game_is_joinable() ~= false)
-				if Sr4_is_steam_mode() or Sr4_steam_available() then
-					Data[#Data + 1] = Sr4_make_invite_row(ID_INVITE_STEAM, "INVITE STEAM FRIENDS", "ЗАПРОСИТИ ДРУЗІВ STEAM", not can_invite)
-				end
-				if (not Sr4_is_steam_mode()) and Sr4_eos_available() then
-					Data[#Data + 1] = Sr4_make_invite_row(ID_INVITE_EPIC, "INVITE EPIC FRIENDS", "ЗАПРОСИТИ ДРУЗІВ EPIC", not can_invite)
-				end
+			Data[#Data + 1] = Invite_button
+			if game_is_joinable() == false then
+				Data[#Data].disabled = true
+				Data[#Data].toggle_disabled = true
 			else
-				Data[#Data + 1] = Invite_button
-				if game_is_joinable() == false then
-					Data[#Data].disabled = true
-					Data[#Data].toggle_disabled = true
-				else
-					Data[#Data].disabled = false
-					Data[#Data].toggle_disabled = false
-				end
+				Data[#Data].disabled = false
+				Data[#Data].toggle_disabled = false
 			end
 		end
 		if game_get_platform() ~= "NX64" and game_get_sub_platform() ~= "PCGP" then -- DSFL n.pfaff: remove privacy choice
@@ -2983,7 +2833,7 @@ PAUSE_COOP_BUILD_DATA_NEW = r'''function pause_co_op_build_data()
 	-- END DSFL
 
 	-- BEGIN SR4 Fix: sr4fix.ini settings editable in-game (native Settings style:
-	-- saved immediately; mode applies after restart, everything else live).
+	-- saved immediately and applied live).
 	if game_get_platform() == "PC" then
 		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_MODE, "ONLINE MODE", "МЕРЕЖЕВИЙ РЕЖИМ", "mode")
 		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_STABILITY, "STABILITY PATCHES", "ПАТЧІ СТАБІЛЬНОСТІ", "stability")
@@ -3315,30 +3165,13 @@ PAUSE_COOP_BUTTON_A_NEW = r'''function pause_co_op_menu_button_a(event, accelera
 		
 		current_id = List:get_id()
 		menu_common_stack_add(current_id)
-		if current_id == ID_INVITE_STEAM then
-			-- SR4 Fix: Steam friends invite only (Steam overlay opens on the invite screen).
-			if Sr4_invite_checks("steam") == false then
+		if current_id == ID_INVITE then
+			-- SR4 Fix: one combined invite row opens the merged Steam + Epic
+			-- friends list; the primary backend validates sign-in.
+			Sr4_state.invite_channel = ""
+			if Sr4_invite_checks(Sr4_invite_channel()) == false then
 				return
 			end
-			Sr4_state.invite_channel = "steam"
-			Coop_connect_operation = COOP_INVITE_LIST
-			Sr4_coop_push_invite()
-			return
-		elseif current_id == ID_INVITE_EPIC then
-			-- SR4 Fix: Epic friends invite only (EOS friends overlay opens on the invite screen).
-			if Sr4_invite_checks("epic") == false then
-				return
-			end
-			Sr4_state.invite_channel = "epic"
-			Coop_connect_operation = COOP_INVITE_LIST
-			Sr4_coop_push_invite()
-			return
-		elseif current_id == ID_INVITE then
-			-- Legacy single invite row (non-PC platforms).
-			if Sr4_invite_checks("epic") == false then
-				return
-			end
-			Sr4_state.invite_channel = Sr4_invite_channel()
 			Coop_connect_operation = COOP_INVITE_LIST
 			Sr4_coop_push_invite()
 			return

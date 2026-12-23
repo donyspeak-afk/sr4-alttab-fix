@@ -16,6 +16,12 @@
 #ifndef SR4_UI_H
 #define SR4_UI_H
 
+/* Live backend update after a runtime online mode switch (r136): re-resolves
+ * the cached EOS ProductUserId function pointers from the EOS IAT slots and
+ * rewrites the game_is_pc_epicstore immediate (false for STEAM, true for EOS).
+ * Returns 1 when the Epic-store immediate is in the requested state. */
+int sr4_ui_apply_backend(int steam_mode);
+
 /* Installs the Lua UI layer. Call once from DllMain after the online backend
  * has been selected (g_sr4_backend is final). Idempotent.
  * Returns 1 if the luaL_loadbuffer hook is active, 0 if the game was left

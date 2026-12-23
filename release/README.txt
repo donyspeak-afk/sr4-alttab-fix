@@ -10,12 +10,15 @@ A small dinput8.dll proxy that combines in one build-locked loader:
   B) a Steam-native online backend for co-op that restores pre-Re-Elected-style
      Steam lobbies, Steam friends/invites and Steam P2P, while keeping the original
      Epic/EOS online stack intact for Epic players and Steam<->Epic crossplay;
-  C) full-Unicode text rendering with native layout and clipping, friend
-     search/filters, an Options -> SR4 FIX settings screen (language - switching
-     the game's native menus and text live - native subtitle policy/optional
-     English subtitle override, skip startup loading), a built-in full Ukrainian
-     localization (every PC-loadable game string and caption) and SR4 FIX / co-op
-     screens localized in all official languages.
+  C) full-Unicode text rendering with native layout and clipping, a combined
+     Steam + Epic Online Game entry and mixed friend/invite lists with search and
+     F1/F2/F3 filters, live co-op settings and live online mode switching (no
+     restart), an Options -> SR4 FIX settings screen (language - switching the
+     game's native menus and text live - native subtitle policy/optional English
+     subtitle override, skip startup loading), a built-in full Ukrainian
+     localization (every PC-loadable game string and caption), SR4 FIX / co-op
+     screens localized in all official languages, and in-memory startup
+     fullscreen resolution validation (display.ini is never rewritten).
 sr_hv.exe loads it automatically (the game imports DirectInput8Create from
 dinput8.dll; the proxy forwards the call to the system DLL). It only changes the
 running process memory and creates log files. No game files are modified; the real
@@ -37,6 +40,8 @@ Display fix (1.0.x, unchanged):
    - the monitor and resolution lists are refreshed (reopen the Display menu if it
      was open during the change).
 4. Alt+Enter still toggles between borderless fullscreen and a normal bordered window.
+   A startup Fullscreen configuration that the selected display does not offer
+   is repaired in memory (see 30); display.ini is never rewritten by that check.
 
 Online fix (1.1.0; invite/overlay refinements 1.1.1; full release 1.2.0):
 5. Steam-native co-op backend (mode=auto on Steam launches, or mode=steam): all 92
@@ -48,23 +53,28 @@ Online fix (1.1.0; invite/overlay refinements 1.1.1; full release 1.2.0):
    is untouched and the original EOS online (Epic friends, Epic invites, EOS lobbies
    and P2P, Epic overlay Shift+F3) works as before.
 7. Crossplay Steam <-> Epic: EOS is the common transport. An Epic player keeps the
-   defaults. A Steam player who wants to play with Epic players sets in sr4fix.ini:
+   defaults. A Steam player who wants to play with Epic players selects ONLINE MODE
+   = EOS in pause menu -> CO-OP (applies live, no restart) or sets in sr4fix.ini:
        [online]
        mode=eos
-   and restarts the game (Steam launch + real EOS). mode=steam is Steam <-> Steam
-   only. The mode is chosen once at game start.
-8. Network menu UI: separate Steam and Epic entries next to the original System Link
-   entry (mode-aware notices/tooltips). The common Join friend list shows friends
-   from both channels when both are available, every row labelled with " (Steam)" /
-   " (Epic)". In the in-game co-op options the invite entries are separate INVITE
-   STEAM FRIENDS (Steam-only list) and INVITE EPIC FRIENDS (Epic-only list, read
-   directly from the real EOS SDK: real Epic friends, names and presence).
+   (Steam launch + real EOS). mode=steam is Steam <-> Steam only. The backend is
+   switched at runtime through the game's own online shutdown/reinit (see 28);
+   leaving an active co-op session first is required.
+8. Network menu UI (r136): ONE native ONLINE GAME row next to the original System
+   Link row (no separate Steam/Epic rows or labels), with a combined localized
+   tooltip/notice. The common Join list, the pause-menu Invite row and the lobby
+   invite view all show ONE mixed list of Steam and Epic friends, every row
+   labelled with " (Steam)" / " (Epic)" (Steam friends via the native bridge;
+   Epic friends read directly from the real EOS SDK in passthrough mode: real
+   Epic names and presence). In the in-game co-op options there is ONE native
+   INVITE row (id 1; disabled while the game is not joinable) opening the mixed
+   invite list.
 9. Overlays: Steam overlay Shift+Tab works on Steam launches; Epic overlay Shift+F3
    is provided by the real EOS SDK in passthrough mode (mode=eos / Epic launch).
-   Opening the Steam invite list automatically opens the Steam friends overlay
-   (ActivateGameOverlay("friends")); opening the Epic invite list automatically
-   opens the Epic overlay (EOS_UI_ShowFriends). The lobby invite view opens the
-   overlay of the active channel.
+   Opening the mixed invite list automatically opens the friends overlay of the
+   primary channel (ActivateGameOverlay("friends") in Steam-native mode,
+   EOS_UI_ShowFriends in EOS passthrough); the lobby invite view opens the overlay
+   of the active channel.
 10. Stability patches enabled by default: partner watchdog timeouts 20 s -> 120 s
     (two sites), presence/joinability refresh 3000 -> 1000 ms, Connect_Login retry
     20000 -> 10000 ms. Optional loading patches are off by default (see sr4fix.ini).
@@ -82,10 +92,12 @@ Text, settings, language and startup (1.2.0; live switching, overlay clip fix an
 13. Width measurement hook: the engine's text-width functions are detoured to return
     calibrated DirectWrite advances for non-ASCII text, so Ukrainian and other
     non-Latin text lays out at native size in menus, buttons and tooltips.
-14. Friend search and filters: invite, Join and lobby invite lists have a search box
-    above the list (type to filter, Unicode-aware, case-insensitive; inline in the
-    overlay) and F1 = all / F2 = Steam only / F3 = Epic only when both backends are
-    available. Native hints (Esc Back; F1/F2/F3 on the common lists) are shown.
+14. Friend search and filters: the combined invite, Join and lobby invite lists have
+    a search box above the list (type to filter, Unicode-aware, case-insensitive;
+    inline in the overlay) and F1 = all / F2 = Steam only / F3 = Epic only. The
+    filters work on both the Join and Invite lists, also when only one backend is
+    active (an empty selection shows the native placeholder "No friends in this
+    filter (F1: all)"). Native hints (Esc Back; F1/F2/F3 keycaps) are shown.
     Friends in a joinable game are highlighted in purple, idle online friends grey.
 15. Options -> SR4 FIX (regular pause/title Options, 5th row): LANGUAGE (native
     TYPE_BUTTON row - no < > arrows; Enter/A opens the in-screen native
@@ -133,8 +145,8 @@ Text, settings, language and startup (1.2.0; live switching, overlay clip fix an
     899,315 units; reverse EN->UK caption map 10,980 keys, 542,751 units) plus
     52 raw mod UI strings; it includes all 17,573 caption/subtitle hashes, so
     Ukrainian cutscene captions and radio/HUD text come from the same table.
-21. The old LANGUAGE row was removed from the co-op options; the six SR4 ... config
-    rows stay there.
+21. The old LANGUAGE row was removed from the co-op options; the six co-op
+    config rows stay there and (r136) apply live without a restart (see 28).
 22. Descriptions in the game's bottom slots (r133): SR4 FIX uses the native
     tooltip (tool_tip_text); main-menu CO-OP OPTIONS uses the native bottom-left
     logged_in_text VINT object (word-wrap, width 830); pause-menu CO-OP OPTIONS
@@ -151,7 +163,7 @@ Text, settings, language and startup (1.2.0; live switching, overlay clip fix an
     selection, the switch/save runs once on apply, active patched screens relayout
     on the next tick via sr4fix_loc_epoch instead of inside the input callback, and
     the old appended-dialog hack (dialog.lua / dialog_box_open_many) is retired
-    (10 embedded patched Lua scripts, 34 sr4fix_* bridge functions).
+    (10 embedded patched Lua scripts, 35 sr4fix_* bridge functions).
 25. JP-mode crash fix and localized chooser labels (r133 follow-up, 2026-12-23):
     the engine resolves encoded style font ids (0x80000000 | n) per language; the
     overlay used to mask them to 12 bits and could hit an unloaded font slot in JP,
@@ -191,6 +203,53 @@ Text, settings, language and startup (1.2.0; live switching, overlay clip fix an
     subtitles_en=1 are pure pass-through. The log records install info and hit/miss
     counts (hash/length only, never caption text). The Ukrainian name Shaundi is
     consistently "Шаунді" across the table.
+28. Live co-op settings and live online mode switch (r136): the pause-menu CO-OP
+    screen (in-game, co-op not started, PC) has six native settings-style rows
+    after the game's own rows: ONLINE MODE [auto/steam/eos], STABILITY PATCHES,
+    LOADING PATCHES, ASYNC LOADING, DIAGNOSTICS [OFF/ON] and VERBOSE LOG
+    [OFF/ON]. Every change is saved to sr4fix.ini immediately and applied live:
+    stability/loading/loading_async toggle their patch groups in memory,
+    diagnostics toggles [DIA] diagnostic log lines (network/lobby/P2P/loading,
+    independent of verbose), verbose toggles DEBUG lines, and ONLINE MODE runs the
+    engine's own online shutdown + reinit with the new backend. The switch clears
+    residual EOS/login globals, resets the engine's fixed 0x19000-byte network
+    linear pool through its native method (0xC2CDF0(pool, 0); each init consumes
+    0x18a8c and native shutdown does not reset it), installs/uninstalls the EOS
+    IAT shim for the target backend, updates the game_is_pc_epicstore immediate and
+    refreshes the UI bridge caches, then reinitializes (log lines "online: live
+    mode switch: ... -> ... (shutdown + reinit)", "online: live mode switch:
+    network pool reset (used 0x18a8c -> 0x0, size 0x19000)", "online: live mode
+    switch OK: backend=... (Steam shim hooked=..., epicstore byte=...)"). A switch
+    during an active co-op session is refused with a dialog; a failed switch keeps
+    the previous mode and shows "Could not switch the online mode. The previous
+    mode was kept." No (RESTART) labels and no "Restart required."/"Saved."
+    suffixes remain; F1 on the config rows restores the six defaults. Only
+    skip_boot still waits for the next launch.
+29. Combined Steam + Epic online UI (r136): the main-menu CO-OP top shows ONE
+    native "ONLINE GAME" row (native MAINMENU_ONLINE_GAME label, id 1) instead of
+    separate Steam/Epic rows, with a combined localized tooltip/notice: "Online
+    co-op: Steam and Epic friends in one list (F1 all, F2 Steam, F3 Epic)." or the
+    no-service notice when no online service is available. The pause CO-OP screen
+    has ONE native "INVITE" row (COOP_MENU_INVITE, id 1) opening COOP_INVITE_LIST;
+    the invite, Join and lobby invite lists merge Steam and Epic rows with
+    " (Steam)" / " (Epic)" suffixes, F1 ALL / F2 STEAM / F3 EPIC filters and the
+    search box. The filters work even with one backend (empty-filter placeholder
+    shown); in EOS mode on an Epic-store build the original native EOS list is kept
+    when no direct Epic bridge is active. UI strings are 44 entries x 7 official
+    languages (+ Ukrainian).
+30. Startup fullscreen resolution validation (r136): the game's display.ini reader
+    (RVA 0x9A5EC0, 17-byte RIP-free prologue; 14-byte inline detour + trampoline,
+    fail-closed) is hooked. After the original reader returns, a Fullscreen config
+    is validated in memory against the live DXGI outputs/modes (VerifyResolution is
+    ignored): an out-of-range DisplayIndex maps to the primary display; a zero
+    RefreshRate is canonicalised to the nearest-60 listed refresh for the requested
+    size; a size/refresh the selected output does not offer (or a zero size) is
+    replaced by the old mode if offered (tolerance 1.0), else the current desktop/
+    native mode (tolerance 1.5), else 1920x1080@60, else the first listed mode.
+    Windowed configs are left untouched and display.ini on disk is never modified.
+    SEH-guarded; logs "display: startup fullscreen config valid: ..." or "display:
+    startup fullscreen config fixed in memory: ... (displays=N; display.ini
+    untouched)" to both logs.
 
 CONFIGURATION (sr4fix.ini, auto-created)
 ----------------------------------------
@@ -202,16 +261,19 @@ unknown keys and comments are preserved when settings are saved.
 The same settings can be changed in-game:
   - Options -> SR4 FIX: LANGUAGE, DEFAULT SUBTITLES, SKIP STARTUP LOADING (F1 resets
     to defaults);
-  - pause menu -> co-op options (main-menu co-op options, in-game single-player
-    co-op options, host/client co-op menus): six extra rows SR4 MODE (RESTART)
-    [auto/steam/eos], SR4 STABILITY PATCHES (RESTART), SR4 LOADING PATCHES
-    (RESTART), SR4 ASYNC LOADING (RESTART), SR4 DIAGNOSTICS (RESTART) [OFF/ON] and
-    SR4 VERBOSE LOG (LIVE) [OFF/ON].
+  - pause menu -> CO-OP (in-game, co-op not started, PC): six native settings-style
+    rows after the game's own rows: ONLINE MODE [auto/steam/eos], STABILITY PATCHES
+    [OFF/ON], LOADING PATCHES [OFF/ON], ASYNC LOADING [OFF/ON], DIAGNOSTICS
+    [OFF/ON] and VERBOSE LOG [OFF/ON]. F1 restores the six defaults.
 Changing a value saves sr4fix.ini immediately (comments and unknown lines kept; a
-warning dialog appears only if saving fails). verbose, subtitles_en, language and
-the patch switches apply live (a language change reloads the engine's native
-localization tables in memory and rebuilds the ticker); mode and skip_boot take
-effect on the next launch (the screens say so).
+warning dialog appears only if saving fails). Every switch applies live (no
+restart): stability/loading/loading_async toggle their patch groups in memory,
+diagnostics toggles the [DIA] diagnostic log lines (independent of verbose),
+verbose toggles DEBUG lines, subtitles_en and language apply live (a language
+change reloads the engine's native localization tables in memory and rebuilds the
+ticker), and ONLINE MODE runs the engine's own online shutdown/reinit with the
+new backend (refused during an active co-op session; a failed switch keeps the
+previous mode). Only skip_boot still takes effect on the next launch.
 
   [online]
   mode=auto          ; auto = Steam-native shim on Steam launches, real EOS otherwise
@@ -222,7 +284,7 @@ effect on the next launch (the screens say so).
   stability=1        ; co-op watchdog/presence/connect-retry patches (default on)
   loading=0          ; scheduler/join Sleep(0) patches (opt-in)
   loading_async=0    ; experimental overlapped-cfile read pool set 1A (opt-in, medium risk)
-  diagnostics=0      ; reserved diagnostics flag (no hook consumer yet)
+  diagnostics=0      ; 1 = emit [DIA] diagnostic lines (network/lobby/P2P/loading); applies live
 
   [log]
   verbose=0          ; 1 = also write DEBUG lines to sr4_fix.log
@@ -268,8 +330,8 @@ INSTALLATION
    contains sr_hv.exe). In Steam: Library -> right-click Saints Row IV ->
    Manage -> Browse local files.
    The folder should contain:
-     dinput8.dll        (fix 1.3.0, 5,671,936 bytes, SHA-256
-                         C2EB1669DB6DAF05603E7164EF64BC171F283B209020D1B002158DABB8A5F885)
+     dinput8.dll        (fix 1.3.0, 5,682,688 bytes, SHA-256
+                         9D8E9F3A562C99916B677DA603025021CA91498FA4570DF61A5C701E7076C3BB)
      sr4fix.ini         (auto-created on first launch; see above)
      sr4_display_fix.log / sr4_fix.log  (created/appended when the game starts)
 3. Start the game through Steam (or through Epic on an Epic install). Open
@@ -282,12 +344,13 @@ INSTALLATION
    Open sr4_fix.log and check for:
      ===== SR4 Alt+Tab + Online Fix loader 1.3.0 (pid ...) =====
      patches[stability]: enabled live 4/4
+     display: startup reader hook installed at rva 0x9a5ec0 (fullscreen resolution validation, memory-only)
      loc: loc_get hook active at rva 0x4b5570 ... 28466 Ukrainian tags, 17573 English subtitle entries
      caption: HUD subtitle funnel hooked at rva 0x3d18f0 ... 10980 reverse EN->UK entries, 542751 EN units, max 543 wchars
      online: backend=steam-shim (...)     (Steam launch, mode=auto/steam)
        or  online: backend=eos-passthrough (...)   (Epic launch or mode=eos)
      ui: luaL_loadbuffer detour active at rva 0xd04110 ..., 10 embedded Lua scripts
-     ui: sr4fix_* bridge ready (34 functions, ...)
+     ui: sr4fix_* bridge ready (35 functions, ...)
      unicode: layer hooks active (doc=0xce2070 quad=0x5044f0)
      unicode: text callback hook active at rva 0x63c0f40; full-Unicode overlay enabled
      native font: loader 0xbf8870 hooked (stub ..., tramp ...); UK glyph patch data valid (8 + 6 slots)
@@ -307,18 +370,50 @@ Nothing else is changed.
 
 VERIFICATION STATUS / NOTES / LIMITATIONS
 -----------------------------------------
-- 1.3.0 (r135) is verified offline: clean /W4 build of 26 sources (25 C + 1 C++),
+- 1.3.0 (r136) is verified offline: clean /W4 build of 26 sources (25 C + 1 C++),
   23/23 patch sites + hook/data targets verified by tools/verify_build.py (loader
-  1.3.0, including native-font and hud_subtitle_funnel hook/data checks), unit
-  tests (test_core ALL OK, test_shim 190/190, test_ui 552/552), Lua 5.1 mock UI
-  suite (56/56 scenarios, 2374 checks), build_loc.py --check (28,466 hashes;
-  899,315 units / 449 chunks; reverse map 10,980 EN keys / 542,751 units / max
-  543 wchars; 52 raw texts; UI_I18N 52 x 7; 0 errors), test_uk_table.py ALL OK
-  (glyph-coded blob parity, reverse-map invariants, Shaundi naming = Шаунді,
-  17,573/17,573 captions covered), check_r130.py PASS (157/157 PC-loadable
-  required tags, 2 console-only excluded).
+  1.3.0, including native-font, hud_subtitle_funnel and r136 display_ini_reader
+  0x9A5EC0 checks), unit tests (test_core ALL OK, test_shim 190/190, test_ui
+  552/552), Lua 5.1 mock UI suite (57/57 scenarios, 2436 checks), build_loc.py
+  --check (28,466 hashes; 899,315 units / 449 chunks; reverse map 10,980 EN keys /
+  542,751 units / max 543 wchars; 44 raw texts; UI_I18N 44 x 7; 41 Lua pairs, 0
+  problems, 3 extra raw; 0 errors), test_uk_table.py ALL OK (glyph-coded blob
+  parity, reverse-map invariants, Shaundi naming = Шаунді, 17,573/17,573 captions
+  covered), check_r130.py PASS (157/157 PC-loadable required tags, 2 console-only
+  excluded).
 - Live on a hardlink clone of the installed Steam copy (real game folder
-  untouched): r135 final build (2026-12-23, windowed 1280x720, DLL
+  untouched, evidence under D:\sr4-re\reports\r130_logs\r136proof*.txt and
+  r136_ui_shots): r136 clone proofs passed:
+    * display validation: valid config logged "display: startup fullscreen config
+      valid: 1280x720@144Hz display=0 (displays=2)"; crafted invalid config
+      (2560x1440@144, DisplayIndex=3) logged "display: startup fullscreen config
+      fixed in memory: 2560x1440@144Hz display=3 -> 1920x1080@60Hz display=0
+      (displays=2; display.ini untouched)", the borderless window rect was
+      0,0,1920,1080 (full screen), display.ini hash unchanged (release build
+      47C3AE5E...; display code unchanged since);
+    * live settings (test-only build 09010F96...): loading/loading_async ON/OFF
+      3/3 each, stability ON/OFF 4/4, diagnostics 1/0, verbose 0/1 applied live
+      from Lua with "config: live apply ... ok", INI restored;
+    * EOS cold-boot control (mode=eos): real EOS passthrough boots to the main
+      menu;
+    * live mode switch root cause/fix (test builds): pool reset via native
+      0xC2CDF0(pool,0) proved live (used 0x18a8c -> 0x0); 4-switch cycle
+      auto->eos->steam->eos->auto OK; diagnostics gating verified ([DIA] lines
+      only with diagnostics=1);
+    * production-C release-test build 917912CF... (test Lua thread only added):
+      auto->eos->steam->eos->auto all "online: live mode switch OK"
+      (eos-passthrough: Steam shim hooked=0, epicstore byte=true; steam-shim:
+      hooked=92, byte=false), network pool reset used 0x18a8c -> 0x0 every
+      switch, [DIA] gating on/off correct, game alive/responding, display.ini
+      unchanged, real folder + userdata untouched, sr4fix.ini ended at mode=auto
+      loading=0 diagnostics=0 verbose=1 (values restored);
+    * offline New Game scout: native "continue without saving" prompt confirmed,
+      opening cutscene reached, Esc skips both opening cutscenes; real saves and
+      userdata untouched. The pause-menu CO-OP UI itself was NOT driven live
+      (focus returned to the desktop app / user-active safety aborted before any
+      synthetic input), so item 2 UI is mock-verified (57/57) plus live C-level
+      switch/apply proofs only.
+- Historical r135 clone pass (2026-12-23, windowed 1280x720, DLL
   C2EB1669...F885, evidence under D:\sr4-re\reports\r135_shots) passed:
     SC20 10/10, 7 shots, 30.7 s (caption hook install line with 10,980 reverse
     EN->UK entries / 542,751 EN units / max 543 wchars; INI unchanged);
@@ -331,7 +426,7 @@ VERIFICATION STATUS / NOTES / LIMITATIONS
   subtitle #15 en_fnv=0xb4ca0f3a (reverse entries=10980)' and shot 014 shows the
   single native-VF3 HUD caption 'Гаразд, Шаунді, спершу ми вдаримо по одній із
   тих угод, про які ти казала.' above the Ukrainian cutscene subtitle with zero
-  overlay. The release build never forces the subtitle flag. r134 historical
+  overlay. The release build never forces the subtitle flag. Historical r134
   pass (DLL 549E0AF3...B5146, evidence D:\sr4-re\reports\r134_shots) passed:
     SC23 32/32 checks, 35 shots (US cold boot leaves VF3 fonts unpatched and
     draws no overlay; same-index us->uk patches body 8 / header 6 slots via
@@ -347,15 +442,18 @@ VERIFICATION STATUS / NOTES / LIMITATIONS
   Earlier clone passes remain historical: r133 (DLL 34833803...F31B, 136 shots)
   passed EXP05c 12/12, SC19 105/105, SC20 9/9, SC21 3/3, SC22 4/4; r131 passed
   SC12, SC10b/SC10e/SC10f/SC10g and the EN/UK walk-through suites. Still
-  UNVERIFIED - needs live experiment/test: overlay scaling/wrapping at
-  1080p/1440p/ultrawide, signed-in/co-op screens and their deferred relayout,
-  visible subtitle captions and the native Gameplay toggle in gameplay,
-  full-Ukrainian HUD/missions beyond the menus, switching during active gameplay/
-  loading, rollback after a real load failure, auto after an explicit boot,
-  real-folder installation/signed-in checks and two-account online/co-op testing
-  (see D:\sr4-re\reports\r134\IMPLEMENTATION.md).
+  UNVERIFIED - needs live experiment/test: signed-in/co-op UI screens (single
+  Online Game row and tooltip, single Invite row, mixed Steam+Epic invite/join
+  lists, F1/F2/F3 filters in the real screens, two-account online routing),
+  keyboard-driven pause CO-OP row interaction end-to-end (C-level live apply and
+  live mode switch proven via test Lua thread), performance at 1080p/1440p/
+  ultrawide, visible subtitle captions and the native Gameplay toggle in
+  gameplay beyond the test proof, full-Ukrainian HUD/missions beyond the menus,
+  switching during active gameplay/loading, rollback after a real load failure,
+  auto after an explicit boot, real-folder gameplay of r136 (not installed there
+  yet).
 - Local single-account checks from 1.2.0 remain valid: fresh launch auto-creates
-  the commented default template (now 1108 bytes: mode=auto, language=auto,
+  the commented default template (now 1206 bytes: mode=auto, language=auto,
   subtitles_en=0, skip_boot=0); skip_boot=1 opens the main menu in ~9 s;
   language=ru/de/pl/jp booted native official menus; language=uk rendered the
   Ukrainian UI; F1 restored the byte-identical default file; mixed Unicode friend
@@ -365,14 +463,17 @@ VERIFICATION STATUS / NOTES / LIMITATIONS
   two-account co-op testing (Steam<->Steam, Epic<->Epic, Steam mode=eos <->
   Epic crossplay, overlays Shift+Tab / Shift+F3, invites/joins, Cyrillic names,
   mission loading and disconnect behaviour, real cutscene subtitles) is still
-  required with two accounts; r135 was installed into the real game folder on
-  2026-12-23 (previous r134 kept as dinput8.dll.r134.bak), and real-folder
-  gameplay verification of the installed build is still on the user side. If something misbehaves, set verbose=1 (in
-  sr4fix.ini or in-game via SR4 VERBOSE LOG) and attach sr4_fix.log to the issue.
-- The online mode is chosen once at DLL load and takes effect after a restart; it
-  can be changed in-game via the SR4 MODE row or in sr4fix.ini. The Network menu
-  shows separate Steam and Epic entries; crossplay requires the Steam player to
-  select mode=eos.
+  required with two accounts; r135 is installed in the real game folder
+  (dinput8.dll C2EB1669...F885, previous r134 kept as dinput8.dll.r134.bak);
+  r136 has not been installed into the real folder yet, and real-folder
+  gameplay verification is still on the user side. If something misbehaves, set verbose=1 (in
+  sr4fix.ini or in-game via VERBOSE LOG) and attach sr4_fix.log to the issue.
+- The online backend is no longer fixed at DLL load (r136): pause menu -> CO-OP ->
+  ONLINE MODE (auto / steam / eos) switches it live through the engine's native
+  online shutdown + reinit (network pool reset, EOS IAT shim swap, epicstore byte
+  update), or set mode in sr4fix.ini before launch. The switch is refused while a
+  co-op session is active; a failed switch keeps the previous mode. The Network
+  menu shows one Online Game entry; crossplay requires EOS mode.
 - A language change applies live to the game's native menus and text (all
   official languages and Ukrainian). Verified live in the clone: uk->fr/fr->uk,
   uk->jp/jp->uk, uk->de/de->uk, uk->es/es->uk, uk->it/it->uk and uk->pl/pl->uk
@@ -383,9 +484,13 @@ VERIFICATION STATUS / NOTES / LIMITATIONS
   in all official languages and Ukrainian.
 - DLC is untouched; DLC missions require the DLC content on the hosting player's
   install.
-- In Fullscreen mode the resolution in display.ini must match the monitor resolution
-  (for example 1920x1080); otherwise the borderless window does not cover the whole
-  screen. Use Windowed for other resolutions.
+- In Fullscreen mode the startup reader validates display.ini against the live
+  monitor in memory (r136, see 30): a resolution/refresh the selected display does
+  not offer, or an out-of-range DisplayIndex, is replaced automatically with a
+  valid mode (old mode if offered, else desktop/native mode, else 1920x1080@60)
+  and the borderless window covers the whole screen. display.ini itself is never
+  rewritten by this check; pick another resolution in Options -> Display to save
+  it. Windowed mode keeps arbitrary resolutions.
 - Only one dinput8.dll can exist in the game folder. If another mod/ASI loader already
   provides dinput8.dll, they conflict with each other.
 - The 32-bit SaintsRowIV.exe launcher does not load this x64 DLL; the real game

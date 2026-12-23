@@ -268,6 +268,7 @@ int sr4_extra_patches_set_group(int group, int enable) {
     const char *name = group == 0 ? "stability" : group == 1 ? "loading" : "loading_async";
     enable = enable ? 1 : 0;
     if (!g) return 0;
+    sr4_log_diag("patches[%s]: live request enable=%d (located=%d enabled=%d)", name, enable, g->located, g->enabled);
     if (g->located && g->enabled == enable) return 1;
     if (enable) {
         if (!group_locate(g, name)) return 0;

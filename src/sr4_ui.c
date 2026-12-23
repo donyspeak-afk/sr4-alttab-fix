@@ -47,7 +47,8 @@
  *   sr4fix_trl(en, uk)            -> string: custom UI text for the live
  *                                    language (uk/official/auto->engine; en
  *                                    fallback)
- *   sr4fix_cfg_set(key, value)    -> boolean (update + save sr4fix.ini)
+ *   sr4fix_cfg_set(key, value)    -> boolean (update + save sr4fix.ini;
+ *                                    mode also applies live or is refused)
  *   sr4fix_lang_live_ok()         -> boolean: last [ui] language live engine
  *                                    switch succeeded (0 = restart required
  *                                    for native menus; value still saved)
@@ -224,7 +225,6 @@ static const unsigned char k_epicstore_bytes[38] = {
 
 typedef struct Sr4UiState {
     int installed;
-    int steam_mode;        /* 1 = STEAM shim backend, 0 = EOS passthrough */
     int hook_kind;         /* 0 none, 5 = rel32 jmp, 14 = abs jmp */
     unsigned char *base;   /* main module base (sr_hv.exe) */
     fn_lua_load lua_load;
@@ -246,6 +246,13 @@ typedef struct Sr4UiState {
 
 static Sr4UiState g_ui;
 static volatile LONG g_patch_loaded_mask = 0;
+
+/* Live backend read: a mid-session [online] mode switch updates g_sr4_backend
+ * (sr4_display_fix.c live_mode_switch), so every branch below must read it
+ * instead of a value latched at install time. */
+static int ui_steam_mode_live(void) {
+    return InterlockedCompareExchange(&g_sr4_backend, 0, 0) == SR4_BACKEND_STEAM ? 1 : 0;
+}
 
 #ifdef SR4_SELFTEST
 /* Offline test overrides (see sr4_ui.h / tests/test_ui.c). */
@@ -653,7 +660,7 @@ static Sr4UiEos *ui_eos_exports(void) {
 static int ui_eos_ctx(Sr4UiEos *s, Sr4UiEosCtx *ctx) {
     void *platform, *account, *puid;
     static LONG warned;
-    if (!s || !ctx || !g_ui.base || g_ui.steam_mode) return 0;
+    if (!s || !ctx || !g_ui.base || ui_steam_mode_live()) return 0;
     platform = *(void * volatile *)(g_ui.base + SR4_UI_RVA_EOS_PLATFORM);
     account = *(void * volatile *)(g_ui.base + SR4_UI_RVA_EPIC_ACCOUNT);
     puid = *(void * volatile *)(g_ui.base + SR4_UI_RVA_LOCAL_PUID);
@@ -980,7 +987,7 @@ static int ui_arg_u64(void *L, uint64_t *out) {
 }
 
 static int __cdecl ui_lua_sr4fix_is_steam_mode(void *L) {
-    return ui_push_bool(L, g_ui.steam_mode);
+    return ui_push_bool(L, ui_steam_mode_live());
 }
 
 static int __cdecl ui_lua_sr4fix_steam_available(void *L) {
@@ -1433,7 +1440,7 @@ static int __cdecl ui_lua_sr4fix_open_epic_overlay(void *L) {
     Sr4EosShowFriendsOptions opts;
     void *hui, *account;
 
-    if (g_ui.steam_mode) {
+    if (ui_steam_mode_live()) {
         sr4_log(SR4_LOG_DEBUG, "ui: Epic overlay request ignored (STEAM mode)");
         return ui_push_bool(L, 0);
     }
@@ -1549,6 +1556,12 @@ static int __cdecl ui_lua_sr4fix_cfg_set(void *L) {
         ok = sr4_config_set(key, val);
     }
     return ui_push_bool(L, ok);
+}
+
+static int __cdecl ui_lua_sr4fix_mode_switch_status(void *L) {
+    if (!g_ui.pushinteger) return 0;
+    g_ui.pushinteger(L, (ptrdiff_t)sr4_config_last_mode_apply());
+    return 1;
 }
 
 /* sr4fix_lang_live_ok() -> boolean: result of the live engine language switch
@@ -1977,6 +1990,7 @@ static const struct {
     { "sr4fix_open_epic_overlay",  ui_lua_sr4fix_open_epic_overlay },
     { "sr4fix_cfg_get",            ui_lua_sr4fix_cfg_get },
     { "sr4fix_cfg_set",            ui_lua_sr4fix_cfg_set },
+    { "sr4fix_mode_switch_status", ui_lua_sr4fix_mode_switch_status },
     { "sr4fix_lang_live_ok",       ui_lua_sr4fix_lang_live_ok },
     { "sr4fix_loc_epoch",          ui_lua_sr4fix_loc_epoch },
     { "sr4fix_trl",                ui_lua_sr4fix_trl },
@@ -2133,29 +2147,76 @@ static void ui_resolve_eos_id_api(void) {
     }
 }
 
-static int ui_patch_epicstore(unsigned char *base) {
+/* game_is_pc_epicstore immediate switch, memory-only. eos_value=0 makes the
+ * Lua C function push false (STEAM shim branches), 1 restores the original
+ * true (EOS passthrough). Validates the full 38-byte function shape except
+ * for the one mutable immediate at offset 0xF. */
+static int ui_set_epicstore(unsigned char *base, int eos_value) {
     unsigned char *site = base + SR4_UI_RVA_EPICSTORE;
     DWORD old_prot = 0, tmp_prot = 0;
-    if (!ui_check_image_bytes(base, SR4_UI_RVA_EPICSTORE, k_epicstore_bytes, sizeof(k_epicstore_bytes))) {
+    unsigned char want = eos_value ? 0x01 : 0x00;
+    int i, shape_ok = 1;
+    for (i = 0; i < (int)sizeof(k_epicstore_bytes); i++) {
+        if (i == 0xF) continue;
+        if (site[i] != k_epicstore_bytes[i]) { shape_ok = 0; break; }
+    }
+    if (!shape_ok || (site[0xF] != 0x01 && site[0xF] != 0x00)) {
         sr4_log(SR4_LOG_INFO, "ui: game_is_pc_epicstore patch skipped (unexpected bytes at rva 0x%x)",
                 (unsigned)SR4_UI_RVA_EPICSTORE);
         return 0;
+    }
+    if (site[0xF] == want) {
+        sr4_log(SR4_LOG_INFO, "ui: game_is_pc_epicstore already %s (%s mode; byte at rva 0x%x)",
+                eos_value ? "true" : "false",
+                eos_value ? "EOS passthrough" : "STEAM",
+                (unsigned)(SR4_UI_RVA_EPICSTORE + 0xFu));
+        return 1;
     }
     if (!VirtualProtect(site + 0xF, 1, PAGE_EXECUTE_READWRITE, &old_prot)) {
         sr4_log(SR4_LOG_INFO, "ui: game_is_pc_epicstore patch FAILED (VirtualProtect err %lu)",
                 (unsigned long)GetLastError());
         return 0;
     }
-    *(volatile unsigned char *)(site + 0xF) = 0x00;
+    *(volatile unsigned char *)(site + 0xF) = want;
     FlushInstructionCache(GetCurrentProcess(), site + 0xF, 1);
     VirtualProtect(site + 0xF, 1, old_prot, &tmp_prot);
-    if (site[0xF] != 0x00) {
+    if (site[0xF] != want) {
         sr4_log(SR4_LOG_INFO, "ui: game_is_pc_epicstore patch FAILED (write verification)");
         return 0;
     }
-    sr4_log(SR4_LOG_INFO, "ui: game_is_pc_epicstore patched to false (STEAM mode; byte at rva 0x%x)",
+    sr4_log(SR4_LOG_INFO, "ui: game_is_pc_epicstore patched to %s (%s mode; byte at rva 0x%x)",
+            eos_value ? "true" : "false",
+            eos_value ? "EOS passthrough" : "STEAM",
             (unsigned)(SR4_UI_RVA_EPICSTORE + 0xFu));
     return 1;
+}
+
+/* r136: live backend update after a runtime online mode switch. Re-resolves
+ * the cached EOS ProductUserId function pointers from the main module's EOS
+ * IAT slots (our shim wrappers in STEAM mode, real EOSSDK exports in EOS
+ * passthrough) and flips the game_is_pc_epicstore immediate to match. */
+int sr4_ui_apply_backend(int steam_mode) {
+    int ok;
+    if (!g_ui.installed || !g_ui.base) return 0;
+    ui_resolve_eos_id_api();
+    ok = ui_set_epicstore(g_ui.base, steam_mode ? 0 : 1);
+    if (!steam_mode) {
+        /* EOS bridge export cache: retry resolution if it previously failed. */
+        AcquireSRWLockExclusive(&g_ui_eos_lock);
+        if (g_ui_eos.state == 2) g_ui_eos.state = 0;
+        ReleaseSRWLockExclusive(&g_ui_eos_lock);
+    }
+    /* Steam export cache holds the steam_api64.dll module handle and resolved
+     * function table; reset it so the next call re-resolves for the new
+     * backend (a lazy-loaded Steam DLL is picked up after EOS -> Steam). */
+    AcquireSRWLockExclusive(&g_ui_steam_lock);
+    memset(&g_ui_steam, 0, sizeof(g_ui_steam));
+    ReleaseSRWLockExclusive(&g_ui_steam_lock);
+    sr4_log(SR4_LOG_INFO, "ui: live backend update to %s (%s; EOS id api refreshed=%d)",
+            steam_mode ? "STEAM" : "EOS passthrough",
+            steam_mode ? "game_is_pc_epicstore=false" : "game_is_pc_epicstore=true",
+            (g_ui.puid_from_string && g_ui.puid_to_string && g_ui.puid_is_valid) ? 1 : 0);
+    return ok;
 }
 
 int sr4_ui_installed(void) {
@@ -2185,12 +2246,11 @@ int sr4_ui_install(void) {
         }
     }
 
-    steam_mode = (InterlockedCompareExchange(&g_sr4_backend, 0, 0) == SR4_BACKEND_STEAM) ? 1 : 0;
+    steam_mode = ui_steam_mode_live();
 
     /* Wire every API pointer before the detour can be entered from any thread. */
     memset(&g_ui, 0, sizeof(g_ui));
     g_ui.base = base;
-    g_ui.steam_mode = steam_mode;
     g_ui.lua_load = (fn_lua_load)(void *)(base + SR4_UI_RVA_LUALOAD);
     g_ui.lua_reader = (void *)(base + SR4_UI_RVA_LOADS_READER);
     g_ui.gettop = (fn_lua_gettop)(void *)(base + SR4_UI_RVA_GETTOP);
@@ -2259,7 +2319,7 @@ int sr4_ui_install(void) {
             SR4_UI_SCRIPT_COUNT);
 
     if (steam_mode) {
-        (void)ui_patch_epicstore(base);
+        (void)ui_set_epicstore(base, 0);
     } else {
         sr4_log(SR4_LOG_INFO, "ui: game_is_pc_epicstore left unchanged (EOS passthrough mode)");
     }

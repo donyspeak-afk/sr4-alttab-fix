@@ -77,7 +77,7 @@ local function build_hint_bar(show_invite_friends)
 
 	if show_invite_friends then
 		-- SR4 Fix: native hint bar for the merged invite sub-view: Esc BACK plus
-		-- F1 ALL / F2 STEAM / F3 EPIC when both backends are available.
+		-- F1 ALL / F2 STEAM / F3 EPIC (combined Steam + Epic rows).
 		local hint_data = Sr4_invite_hint_data(true)
 		if (game_get_platform() == "XBOX360" or game_get_platform() == "XBOX3") and game_get_party_member_count() > 1 then
 			hint_data[#hint_data + 1] = { CTRL_BUTTON_Y, "MENU_XBOX_PARTY_INVITE" }
@@ -1229,17 +1229,11 @@ function game_lobby_filter_steam(event, acceleration)
 	if In_invite ~= true then
 		return
 	end
-	if not Sr4_filter_has_both() then
-		return
-	end
 	game_lobby_filter_apply("steam")
 end
 
 function game_lobby_filter_epic(event, acceleration)
 	if In_invite ~= true then
-		return
-	end
-	if not Sr4_filter_has_both() then
 		return
 	end
 	game_lobby_filter_apply("epic")
@@ -1537,15 +1531,15 @@ function Sr4_apply_colors()
 end
 
 -- Native keycap hint bar data for friend lists: Esc BACK always, plus
--- F1 ALL / F2 STEAM / F3 EPIC only on the common lists when both backends
--- are available (allow_filter == true). Third tuple element is the PC keycap
--- text drawn by Vdo_hint_button:pc_set_key_text.
+-- F1 ALL / F2 STEAM / F3 EPIC on the combined friend lists (join, invite,
+-- lobby invite) on PC (allow_filter == true). Third tuple element is the PC
+-- keycap text drawn by Vdo_hint_button:pc_set_key_text.
 function Sr4_invite_hint_data(allow_filter)
 	Sr4_apply_colors()
 	local hint_data = {
 		{CTRL_MENU_BUTTON_B, "MENU_BACK"},
 	}
-	if allow_filter == true and Sr4_filter_has_both() then
+	if allow_filter == true then
 		hint_data[#hint_data + 1] = {CTRL_BUTTON_X, Sr4_trl("ALL", "УСІ"), "F1"}
 		hint_data[#hint_data + 1] = {CTRL_BUTTON_Y, Sr4_trl("STEAM", "STEAM"), "F2"}
 		hint_data[#hint_data + 1] = {CTRL_BUTTON_LB, Sr4_trl("EPIC", "EPIC"), "F3"}
@@ -1580,9 +1574,11 @@ function Sr4_eos_available()
 	return Sr4_epic_available()
 end
 
--- Friend list filter for the merged lists (Join list + lobby invite sub-view):
--- "all" = Steam + Epic, "steam" = Steam only, "epic" = Epic only.
--- Separate Steam/Epic invite screens ignore the filter (never cross-list).
+-- Combined friend lists (invite, join, lobby invite) show Steam and Epic rows
+-- in one mixed list; F1/F2/F3 narrow it. "all" = Steam + Epic, "steam" = Steam
+-- only, "epic" = Epic only; the filter works even when only one backend is
+-- active in this process (the other channel then lists as empty). Kept as an
+-- informational helper: the filters themselves are never gated on it.
 function Sr4_filter_has_both()
 	local steam_ok = Sr4_is_steam_mode() or Sr4_steam_available()
 	local epic_ok = (not Sr4_is_steam_mode()) and (Sr4_epic_available() or game_is_pc_epicstore() == true)
@@ -1601,19 +1597,12 @@ function Sr4_filter_set(f)
 	if f ~= "steam" and f ~= "epic" then
 		f = "all"
 	end
-	if not Sr4_filter_has_both() then
-		f = "all"
-	end
 	Sr4_state.list_filter = f
 	return f
 end
 
 function Sr4_filter_cycle()
 	local f = Sr4_filter_state()
-	if not Sr4_filter_has_both() then
-		Sr4_state.list_filter = "all"
-		return "all"
-	end
 	if f == "all" then
 		f = "steam"
 	elseif f == "steam" then
@@ -1652,9 +1641,9 @@ function Sr4_update_filter_crumb(allow)
 	end
 end
 
--- Channel of an open invite list ("steam" or "epic"). Explicitly chosen by
--- the Steam/Epic invite rows in pause_co_op_menu; falls back to mode/coop
--- channel when the screen was pushed from elsewhere.
+-- Primary online channel for the combined lists ("steam" or "epic"): used
+-- only to pick which native friends overlay opens. EOS passthrough mode uses
+-- the Epic overlay, Steam-native (shim) mode uses the Steam overlay.
 function Sr4_invite_channel()
 	local ch = Sr4_state.invite_channel
 	if ch == "steam" then
@@ -1677,8 +1666,7 @@ function Sr4_invite_channel()
 	return "epic"
 end
 
--- Channel used for the lobby invite sub-view overlay: follows the online
--- entry row chosen in the main menu (Steam/Epic), mode fallback = Epic.
+-- Overlay channel for the lobby invite sub-view (same primary rule).
 function Sr4_lobby_invite_channel()
 	if Sr4_is_steam_mode() then
 		return "steam"
@@ -1702,14 +1690,16 @@ function Sr4_open_overlay_for_channel(ch)
 	return false
 end
 
-function Sr4_notice_steam_unavailable()
-	return Sr4_trl("Steam is not available. Start Steam and launch the game through Steam, or set mode=eos in sr4fix.ini to play through Epic Online Services.",
-		"Steam недоступний. Запустіть Steam і гру через Steam або встановіть mode=eos у sr4fix.ini, щоб грати через Epic Online Services.")
+function Sr4_online_available()
+	if Sr4_is_steam_mode() then
+		return Sr4_steam_available()
+	end
+	return Sr4_steam_available() or Sr4_epic_available() or game_is_pc_epicstore() == true
 end
 
-function Sr4_notice_epic_unavailable()
-	return Sr4_trl("Epic Online Services is disabled while sr4fix.ini uses mode=steam. To play with Epic Games friends or cross-play, set mode=eos in sr4fix.ini and restart the game.",
-		"Epic Online Services вимкнено, поки sr4fix.ini діє mode=steam. Щоб грати з друзями з Epic чи в крос-плеї, встановіть mode=eos у sr4fix.ini і перезапустіть гру.")
+function Sr4_notice_online_unavailable()
+	return Sr4_trl("No online service is available. Start Steam or Epic Games and launch the game, or change Online Mode in CO-OP Options.",
+		"Онлайн-сервіс недоступний. Запустіть Steam чи Epic Games і гру або змініть мережевий режим у налаштуваннях кооперативу.")
 end
 
 local function Sr4_steam_friend_rank(row, list_kind)
@@ -1808,7 +1798,7 @@ function Sr4_append_steam_friend_rows(data, count, list_kind, merge_labels)
 		end
 	end
 	local friend_count = 0
-	if list_kind == "join" or list_kind == "merged" then
+	if list_kind == "join" or list_kind == "merged" or list_kind == "invite" then
 		if not Sr4_filter_allows("steam") then
 			return count
 		end
@@ -1867,7 +1857,7 @@ function Sr4_append_epic_friend_rows(data, count, list_kind)
 			count = count + 1
 		end
 	end
-	if list_kind == "join" or list_kind == "merged" then
+	if list_kind == "join" or list_kind == "merged" or list_kind == "invite" then
 		if not Sr4_filter_allows("epic") then
 			return count
 		end

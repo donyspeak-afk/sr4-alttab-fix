@@ -211,6 +211,7 @@ int sr4_pending_add(int kind, void *client_data, void *cb) {
 static void pend_complete_one(const Sr4Pend *p, int rc) {
     unsigned char info[0x40];
     void *epic = NULL, *puid = NULL;
+    sr4_log_diag("eos: pending op kind=%d completed rc=%d", p->kind, rc);
     memset(info, 0, sizeof(info));
     if (rc == 0) sr4_ident_local_ids(&epic, &puid);
     sr4_wr32(info, 0, (uint32_t)rc);
@@ -274,7 +275,7 @@ void sr4_eos_core_service(uint32_t now) {
             int done = 0;
             if (local_ready) { done = 1; rc = 0; }
             else if (steam_st == SR4_STEAM_FAILED) { done = 1; rc = SR4_EOS_EINVAL; }
-            else if ((uint32_t)(now - g_pend[i].t0) >= SR4_PEND_TIMEOUT_MS) { done = 1; rc = SR4_EOS_EINVAL; }
+            else if ((uint32_t)(now - g_pend[i].t0) >= SR4_PEND_TIMEOUT_MS) { done = 1; rc = SR4_EOS_EINVAL; sr4_log_diag("eos: pending op kind=%d timed out", g_pend[i].kind); }
             if (done) {
                 p = g_pend[i];
                 g_pend[i].used = 0;
@@ -313,6 +314,7 @@ sr4_u64 sh_EOS_Initialize(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a4,
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7; (void)a8;
     g_inited = 1;
     sr4_log(SR4_LOG_DEBUG, "eos: Initialize");
+    sr4_log_diag("eos: Initialize (diag)");
     return SR4_EOS_OK;
 }
 
@@ -320,6 +322,9 @@ sr4_u64 sh_EOS_Shutdown(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a4,
                         sr4_u64 a5, sr4_u64 a6, sr4_u64 a7, sr4_u64 a8) {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7; (void)a8;
     sr4_log(SR4_LOG_DEBUG, "eos: Shutdown");
+    sr4_log_diag("eos: Shutdown (diag)");
+    g_platform_created = 0;
+    g_inited = 0;
     InterlockedExchange(&g_released, 1);
     sr4_cb_clear();
     pend_clear();
@@ -341,6 +346,7 @@ sr4_u64 sh_EOS_Platform_Create(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a4,
     core_reset_auth_exp();
     sr4_steam_on_platform_create();   /* clear the one-way g_teardown latch */
     sr4_log(SR4_LOG_DEBUG, "eos: Platform_Create");
+    sr4_log_diag("eos: Platform_Create (diag)");
     return (sr4_u64)(uintptr_t)&g_platform_token;
 }
 
@@ -348,6 +354,9 @@ sr4_u64 sh_EOS_Platform_Release(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a4,
                                 sr4_u64 a5, sr4_u64 a6, sr4_u64 a7, sr4_u64 a8) {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7; (void)a8;
     sr4_log(SR4_LOG_DEBUG, "eos: Platform_Release");
+    sr4_log_diag("eos: Platform_Release (diag)");
+    g_platform_created = 0;
+    g_inited = 0;
     InterlockedExchange(&g_released, 1);
     sr4_cb_clear();
     pend_clear();

@@ -38,6 +38,7 @@
 #include "sr4_eos_shim.h"
 #include "sr4_ui.h"
 #include "sr4_loc.h"
+#include "sr4_hooks.h"
 
 #define SR4FIX_VERSION "1.3.0"
 
@@ -918,6 +919,362 @@ static DWORD WINAPI hotplug_thread(LPVOID param) {
     }
 }
 
+/* ---------- startup display.ini resolution validation (fullscreen) ----------
+
+   0x9A5EC0 is the game's display.ini reader, called once from startup
+   0x235682 with rcx = options struct (stack, rbp+0xc0 in startup):
+     +0x00 DisplayIndex (int)     +0x04 ResolutionWidth (int)
+     +0x08 ResolutionHeight (int) +0x0c RefreshRate (int)
+     +0x10 Fullscreen (byte)      +0x14 VerifyResolution (int)
+     ... more display/audio/game options read by the same function.
+   The 17-byte prologue has no RIP-relative operand, so a 14-byte inline
+   detour is safe. After the original reader returns, a fullscreen config
+   is checked against the live DXGI output/mode list and repaired in memory
+   only (display.ini on disk is never modified). Windowed configs are left
+   exactly as written. */
+
+#define DISP_READER_RVA 0x9A5EC0u
+static const unsigned char g_disp_reader_head[17] = {
+    0x4C, 0x8B, 0xDC, 0x55, 0x57, 0x48, 0x8D, 0x6C, 0x24, 0x88, 0x48, 0x81, 0xEC, 0x78, 0x01, 0x00, 0x00
+};
+typedef unsigned __int64 (*DispReaderFn)(void *opts);
+static DispReaderFn g_disp_reader_orig = NULL;
+static int g_disp_reader_hooked = 0;
+
+static int disp_round_hz(const HpMode *m) {
+    if (!m || m->rd <= 0) return 60;
+    return (int)((double)m->rn / (double)m->rd + 0.5);
+}
+
+/* Fullscreen display.ini validation: fix an out-of-range DisplayIndex and a
+   width/height/refresh combination that the selected output does not offer.
+   Preference for a replacement mode: current desktop (native) mode, then
+   1920x1080@60, then the first listed mode. */
+static void disp_validate_fullscreen(void *opts_ptr) {
+    unsigned char *opts = (unsigned char *)opts_ptr;
+    int old_disp, old_w, old_h, old_hz;
+    int new_disp, new_w, new_h, new_hz, fixed = 0;
+    unsigned char fs;
+    HpTopo topo;
+    HpMode oldm, chosen;
+    if (!opts) return;
+    fs = opts[0x10];
+    if (!fs) return; /* windowed: arbitrary resolutions stay as written */
+    old_disp = *(int *)(opts + 0x00);
+    old_w = *(int *)(opts + 0x04);
+    old_h = *(int *)(opts + 0x08);
+    old_hz = *(int *)(opts + 0x0c);
+    hp_snapshot(&topo);
+    if (topo.count <= 0) {
+        log_append("display: startup fullscreen check: no DXGI outputs enumerated; display.ini values kept (%dx%d@%dHz display=%d)",
+                   old_w, old_h, old_hz, old_disp);
+        log_flush();
+        return;
+    }
+    new_disp = old_disp;
+    if (new_disp < 0 || new_disp >= topo.count) {
+        new_disp = hp_primary_index(&topo);
+        if (new_disp < 0) new_disp = 0;
+        fixed = 1;
+    }
+    new_w = old_w; new_h = old_h; new_hz = old_hz;
+    if (old_w > 0 && old_h > 0) {
+        if (old_hz > 0) {
+            if (hp_find_mode(&topo, new_disp, old_w, old_h, (double)old_hz, 1.5) >= 0) {
+                /* requested mode is offered by the selected output */
+            } else {
+                fixed = 1;
+            }
+        } else {
+            /* RefreshRate omitted/zero: accept the size if the output has it,
+               canonicalise the refresh rate to a real listed value. */
+            int j, best = -1, bestdiff = 1000000;
+            const HpOutput *o = &topo.out[new_disp];
+            for (j = 0; j < o->mode_count; j++) {
+                const HpMode *m = &topo.modes[o->mode_start + j];
+                int d;
+                if (m->w != old_w || m->h != old_h || m->rd <= 0) continue;
+                d = disp_round_hz(m) - 60;
+                if (d < 0) d = -d;
+                if (d < bestdiff) { best = j; bestdiff = d; }
+            }
+            if (best >= 0) {
+                new_hz = disp_round_hz(&topo.modes[topo.out[new_disp].mode_start + best]);
+                fixed = 1;
+            } else {
+                fixed = 1;
+            }
+        }
+    } else {
+        fixed = 1;
+    }
+    if (fixed) {
+        oldm.w = old_w; oldm.h = old_h;
+        oldm.rn = old_hz > 0 ? old_hz : 0;
+        oldm.rd = old_hz > 0 ? 1 : 0;
+        if (old_hz <= 0 && old_w > 0 && old_h > 0) {
+            /* size existed: keep it and use the canonicalised refresh chosen above */
+            oldm.rn = new_hz; oldm.rd = 1;
+        }
+        if (hp_choose_mode(&topo, new_disp, &oldm, &chosen) < 0) {
+            log_append("display: startup fullscreen check: could not choose a replacement mode (display=%d); values kept", new_disp);
+            log_flush();
+            return;
+        }
+        /* If the requested size was valid but only the refresh was missing,
+           hp_choose_mode finds it through oldm; otherwise it falls back to the
+           desktop/native mode, then 1920x1080@60, then the first mode. */
+        new_w = chosen.w; new_h = chosen.h; new_hz = disp_round_hz(&chosen);
+        *(int *)(opts + 0x00) = new_disp;
+        *(int *)(opts + 0x04) = new_w;
+        *(int *)(opts + 0x08) = new_h;
+        *(int *)(opts + 0x0c) = new_hz;
+        log_append("display: startup fullscreen config fixed in memory: %dx%d@%dHz display=%d -> %dx%d@%dHz display=%d (displays=%d; display.ini untouched)",
+                   old_w, old_h, old_hz, old_disp, new_w, new_h, new_hz, new_disp, topo.count);
+        sr4_log(SR4_LOG_INFO, "display: startup fullscreen config fixed in memory: %dx%d@%dHz display=%d -> %dx%d@%dHz display=%d (displays=%d; display.ini untouched)",
+                old_w, old_h, old_hz, old_disp, new_w, new_h, new_hz, new_disp, topo.count);
+        log_flush();
+    } else {
+        log_append("display: startup fullscreen config valid: %dx%d@%dHz display=%d (displays=%d)",
+                   old_w, old_h, old_hz, old_disp, topo.count);
+        log_flush();
+    }
+}
+
+static unsigned __int64 disp_reader_hook(void *opts) {
+    unsigned __int64 ret = 0;
+    if (!g_disp_reader_orig) return 0;
+    ret = g_disp_reader_orig(opts);
+    __try {
+        disp_validate_fullscreen(opts);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        log_append("display: startup fullscreen check raised an exception; display.ini values kept");
+        log_flush();
+    }
+    return ret;
+}
+
+static void display_startup_hook_install(void) {
+    unsigned char *target;
+    unsigned char orig[17];
+    void *tramp = NULL;
+    if (!g_base || g_disp_reader_hooked) return;
+    target = g_base + DISP_READER_RVA;
+    if (!mem_eq(target, g_disp_reader_head, sizeof(g_disp_reader_head))) {
+        log_append("display: startup reader hook skipped (unexpected prologue bytes at rva 0x9a5ec0)");
+        sr4_log(SR4_LOG_INFO, "display: startup reader hook skipped (unexpected prologue bytes at rva 0x9a5ec0)");
+        log_flush();
+        return;
+    }
+    if (!sr4_hook_install(target, (void *)disp_reader_hook, (int)sizeof(g_disp_reader_head), orig, &tramp) || !tramp) {
+        log_append("display: startup reader hook install FAILED at rva 0x9a5ec0");
+        sr4_log(SR4_LOG_INFO, "display: startup reader hook install FAILED at rva 0x9a5ec0");
+        log_flush();
+        return;
+    }
+    g_disp_reader_orig = (DispReaderFn)tramp;
+    g_disp_reader_hooked = 1;
+    log_append("display: startup reader hook installed at rva 0x9a5ec0 (fullscreen resolution validation, memory-only)");
+    sr4_log(SR4_LOG_INFO, "display: startup reader hook installed at rva 0x9a5ec0 (fullscreen resolution validation, memory-only)");
+    log_flush();
+}
+
+/* ---------- live online mode switch (r136) ----------
+
+   Switching [online] mode mid-session uses the game's own paired online
+   lifecycle: 0x5384D0 (shutdown) then 0x538430(base+0x1CD64B0) (initialize).
+   0x538430 is called only from startup 0x235DA3 and 0x5384D0 only from
+   shutdown 0x2403E4, and startup-only packet handler registration
+   (0x53D7D0/0x5374E0/0x5B6B20) is left intact by the native shutdown, so
+   re-running the pair re-creates EOS/Steam + the online network state without
+   restarting the process. The engine's fixed 0x19000-byte linear pool at
+   0x1CD64B0 is consumed by the network init 0xC05A70 (0x18a8c connection
+   table) and the native shutdown 0xC05510 does not reset it, so the pool
+   position is reset through its own native method 0xC2CDF0(pool, 0) between
+   shutdown and reinit. Residual EOS/login flags left stale by 0x99C890
+   are cleared in memory before reinit; the EOS IAT shim is swapped to match
+   the target backend, and the Lua/UI backend cache is refreshed. display.ini
+   and sr4fix.ini are only written through the normal config save path. */
+
+#define ONLINE_SHUTDOWN_RVA 0x5384D0u
+#define ONLINE_INIT_RVA     0x538430u
+#define ONLINE_POOL_RVA     0x1CD64B0u
+#define ONLINE_POOL_RESET_RVA 0xC2CDF0u
+#define ONLINE_GUARD_RVA    0x63CBCC6u
+
+static const unsigned char k_online_shutdown_head[14] = {
+    0x48, 0x83, 0xEC, 0x28, 0x80, 0x3D, 0xEB, 0x37, 0xE9, 0x05, 0x00, 0x74, 0x16, 0xE8
+};
+static const unsigned char k_online_init_head[14] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x80, 0x3D, 0x89, 0x38, 0xE9, 0x05, 0x00, 0x48
+};
+
+typedef void (*OnlineShutdownFn)(void);
+typedef void (*OnlineInitFn)(void *pool);
+typedef int (__cdecl *OnlinePoolResetFn)(void *pool, unsigned __int64 pos);
+
+/* EOS/Steam state bytes written by 0x99C1A0 (and login callbacks) that the
+ * native shutdown 0x99C890 does not clear. 0x67E5D32/0x67E5D34 are the
+ * logged-in/service flags read by 0x99C960 (login trigger 0x547FB0); clearing
+ * them makes the engine run its normal login flow for the new backend.
+ * 0x6714D68 is the pending-login flag set by 0x999BB0/0x999F80 (0x99C170
+ * returns early while it is set) and 0x67E5CD0 the stored login callback.
+ * 0x63CB6B8/0x63CB6C0 are the cached EOS Epic account id / local PUID from
+ * the previous login. */
+static void online_clear_residual_state(unsigned char *base) {
+    *(volatile unsigned char *)(base + 0x67E787F) = 0; /* EOS init guard */
+    *(volatile unsigned char *)(base + 0x67E5D31) = 0; /* EOS init attempted */
+    *(volatile unsigned char *)(base + 0x67E5D32) = 0; /* Auth/service state */
+    *(volatile unsigned char *)(base + 0x67E5D33) = 0; /* SteamAPI_Init ok */
+    *(volatile unsigned char *)(base + 0x67E5D34) = 0; /* service state */
+    *(volatile unsigned long long *)(base + 0x67E5D38) = 0; /* achievements iface */
+    *(volatile unsigned long long *)(base + 0x67E5F80) = 0; /* presence iface */
+    *(volatile unsigned long long *)(base + 0x67E5F88) = 0; /* HUI iface */
+    *(volatile unsigned char *)(base + 0x6714D68) = 0;      /* login pending */
+    *(volatile unsigned long long *)(base + 0x67E5CD0) = 0; /* login callback */
+    *(volatile unsigned long long *)(base + 0x63CB6B8) = 0; /* Epic account id */
+    *(volatile unsigned long long *)(base + 0x63CB6C0) = 0; /* local PUID */
+}
+
+/* The engine's global linear pool (vtable 0x1413880, base+0x40, size
+ * +0x48, alignment +0x50, used +0x58, committed +0x60) is exclusively
+ * consumed by the Winsock/network init 0xC05A70 (single 0x18a8c alloc),
+ * and native shutdown 0xC05510 only closes the sockets and clears its init
+ * flag. Reset the pool position with its native method 0xC2CDF0(pool, 0)
+ * so the second 0xC05A70 call can allocate its table again. */
+static int online_reset_network_pool(unsigned char *base) {
+    unsigned char *pool = base + ONLINE_POOL_RVA;
+    OnlinePoolResetFn reset_fn = (OnlinePoolResetFn)(void *)(base + ONLINE_POOL_RESET_RVA);
+    unsigned __int64 size = *(volatile unsigned __int64 *)(pool + 0x48);
+    unsigned __int64 used_before = *(volatile unsigned __int64 *)(pool + 0x58);
+    unsigned __int64 committed_before = *(volatile unsigned __int64 *)(pool + 0x60);
+    unsigned __int64 used_after;
+    int ok = 0;
+    if (size != 0x19000ull) {
+        sr4_log(SR4_LOG_INFO, "online: live mode switch FAILED (network pool size 0x%I64x, expected 0x19000)",
+                size);
+        log_append("online: live mode switch FAILED (network pool layout mismatch)");
+        log_flush();
+        return 0;
+    }
+    __try {
+        ok = reset_fn(pool, 0);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = 0;
+    }
+    used_after = *(volatile unsigned __int64 *)(pool + 0x58);
+    if (!ok || used_after != 0) {
+        sr4_log(SR4_LOG_INFO, "online: live mode switch FAILED (network pool reset ok=%d used=0x%I64x)",
+                ok, used_after);
+        log_append("online: live mode switch FAILED (network pool reset ok=%d used=0x%I64x)", ok, used_after);
+        log_flush();
+        return 0;
+    }
+    sr4_log(SR4_LOG_INFO, "online: live mode switch: network pool reset (used 0x%I64x -> 0x%I64x, size 0x%I64x)",
+            used_before, used_after, size);
+    sr4_log_diag("online: live mode switch diag: pool used_before=0x%I64x committed_before=0x%I64x used_after=0x%I64x",
+                 used_before, committed_before, used_after);
+    return 1;
+}
+
+static volatile LONG g_mode_switch_busy = 0;
+
+static int __cdecl live_mode_switch(int mode) {
+    unsigned char *base = (unsigned char *)GetModuleHandleW(NULL);
+    int cur, target;
+    int result = SR4_ONLINE_APPLY_FAILED;
+    int shut_ok = 0, init_ok = 0;
+    OnlineShutdownFn shut_fn;
+    OnlineInitFn init_fn;
+    (void)mode; /* g_sr4_cfg.online_mode already holds the requested mode */
+    if (!base || !g_build_ok) return SR4_ONLINE_APPLY_FAILED;
+    if (InterlockedCompareExchange(&g_mode_switch_busy, 1, 0) != 0) {
+        sr4_log(SR4_LOG_INFO, "online: live mode switch refused (another switch is in progress)");
+        return SR4_ONLINE_APPLY_BLOCKED;
+    }
+    if (!mem_eq(base + ONLINE_SHUTDOWN_RVA, k_online_shutdown_head, sizeof(k_online_shutdown_head)) ||
+        !mem_eq(base + ONLINE_INIT_RVA, k_online_init_head, sizeof(k_online_init_head))) {
+        sr4_log(SR4_LOG_INFO, "online: live mode switch refused (native lifecycle signature mismatch)");
+        log_append("online: live mode switch refused (native lifecycle signature mismatch)");
+        log_flush();
+        goto done;
+    }
+    cur = (int)InterlockedCompareExchange(&g_sr4_backend, 0, 0);
+    target = sr4_online_resolve_backend();
+    if (target == SR4_BACKEND_NONE) goto done;
+    if (target == cur) {
+        sr4_log(SR4_LOG_INFO, "online: live mode switch: backend already %s (no reinit needed)",
+                sr4_online_backend_name(target));
+        result = SR4_ONLINE_APPLY_OK;
+        goto done;
+    }
+    shut_fn = (OnlineShutdownFn)(void *)(base + ONLINE_SHUTDOWN_RVA);
+    init_fn = (OnlineInitFn)(void *)(base + ONLINE_INIT_RVA);
+
+    sr4_log(SR4_LOG_INFO, "online: live mode switch: %s -> %s (shutdown + reinit)",
+            sr4_online_backend_name(cur), sr4_online_backend_name(target));
+    __try {
+        shut_fn();
+        shut_ok = 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        shut_ok = 0;
+    }
+    if (!shut_ok) {
+        sr4_log(SR4_LOG_INFO, "online: live mode switch FAILED (native shutdown raised)");
+        log_append("online: live mode switch FAILED (native shutdown raised)");
+        log_flush();
+        goto done;
+    }
+    online_clear_residual_state(base);
+    if (!online_reset_network_pool(base)) goto done;
+
+    if (target == SR4_BACKEND_PASSTHROUGH) {
+        sr4_eos_shim_uninstall();
+        InterlockedExchange(&g_sr4_backend, SR4_BACKEND_PASSTHROUGH);
+        (void)sr4_ui_apply_backend(0);
+    } else {
+        if (!sr4_eos_shim_install()) {
+            /* Keep the previous (EOS) backend alive after the shutdown above. */
+            sr4_log(SR4_LOG_INFO, "online: live mode switch FAILED (EOS IAT shim install); reinitializing previous backend");
+            log_append("online: live mode switch FAILED (EOS IAT shim install); reinitializing previous backend");
+            __try {
+                init_fn(base + ONLINE_POOL_RVA);
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+            log_flush();
+            goto done;
+        }
+        InterlockedExchange(&g_sr4_backend, SR4_BACKEND_STEAM);
+        (void)sr4_ui_apply_backend(1);
+    }
+
+    __try {
+        init_fn(base + ONLINE_POOL_RVA);
+        init_ok = 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        init_ok = 0;
+    }
+    if (!init_ok || *(volatile unsigned char *)(base + ONLINE_GUARD_RVA) == 0) {
+        sr4_log(SR4_LOG_INFO, "online: live mode switch FAILED during reinit (exception=%d guard=%d, now %s)",
+                !init_ok, *(volatile unsigned char *)(base + ONLINE_GUARD_RVA),
+                sr4_online_backend_name((int)g_sr4_backend));
+        log_append("online: live mode switch FAILED during reinit (exception=%d guard=%d)",
+                   !init_ok, *(volatile unsigned char *)(base + ONLINE_GUARD_RVA));
+        log_flush();
+        goto done;
+    }
+    sr4_log(SR4_LOG_INFO, "online: live mode switch OK: backend=%s (Steam shim hooked=%d, epicstore byte=%s)",
+            sr4_online_backend_name(target), sr4_eos_shim_hooked_count(),
+            target == SR4_BACKEND_STEAM ? "false" : "true");
+    log_append("online: live mode switch OK: backend=%s (Steam shim hooked=%d)",
+               sr4_online_backend_name(target), sr4_eos_shim_hooked_count());
+    log_flush();
+    result = SR4_ONLINE_APPLY_OK;
+done:
+    InterlockedExchange(&g_mode_switch_busy, 0);
+    return result;
+}
+
 /* ---------- DirectInput8Create proxy ---------- */
 
 static void ensure_real_dinput8(void) {
@@ -957,6 +1314,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         sr4_log_open();
         sr4_config_load();
         sr4_log_set_verbose(g_sr4_cfg.verbose);
+        sr4_log_set_diag(g_sr4_cfg.diagnostics);
         sr4_log_banner("SR4 Alt+Tab + Online Fix loader", SR4FIX_VERSION);
         sr4_log(SR4_LOG_INFO, "config: file_loaded=%d created=%d mode=%s stability=%d loading=%d loading_async=%d diagnostics=%d verbose=%d language=%s",
                 g_sr4_cfg.loaded, g_sr4_cfg.created, sr4_config_online_mode_name(g_sr4_cfg.online_mode),
@@ -980,6 +1338,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
                     g_patches_ok ? "all applied" : "INCOMPLETE", (g_build_ok && g_patches_ok) ? "started" : "disabled");
             sr4_extra_patches_apply(g_sr4_cfg.stability, g_sr4_cfg.loading, g_sr4_cfg.loading_async);
             sr4_boot_skip_apply(g_sr4_cfg.skip_boot); /* logo + boot overlay timers; next launch */
+            display_startup_hook_install(); /* display.ini fullscreen validation; memory-only */
             sr4_loc_install(); /* Ukrainian override hook; live-gated on [ui] language=uk */
             if (sr4_online_select_backend() == SR4_BACKEND_STEAM) {
                 if (sr4_eos_shim_install()) {
@@ -994,6 +1353,8 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
             /* Mode-aware Lua UI (embedded patched interface scripts) + sr4fix_* bridge.
              * Runs in both modes; the game_is_pc_epicstore patch is STEAM-mode only. */
             sr4_ui_install();
+            /* Runtime [online] mode switches: native online shutdown + reinit. */
+            sr4_online_set_mode_switch(live_mode_switch);
         } else {
             sr4_log(SR4_LOG_INFO, "build lock failed: extra patches and online hooks disabled; game runs unmodified");
         }

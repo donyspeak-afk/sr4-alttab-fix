@@ -100,23 +100,21 @@ function TESTS.top_rows_eos()
 	CONF.epic_version = "STEAM"
 	top_rebuild()
 	local d = ENV.LIST.drawn
-	ENV.eq(#d, 5, "EOS rows count")
-	ENV.eq(d[1].label, "STEAM ONLINE", "row1 label")
+	ENV.eq(#d, 4, "EOS rows count (one native online row)")
+	ENV.eq(d[1].label, "MAINMENU_ONLINE_GAME", "row1 label is native single-player online tag")
 	ENV.eq(d[1].id, 1, "row1 id")
 	ENV.eq(d[1].type, TYPE_BUTTON, "row1 type")
-	ENV.eq(d[2].label, "EPIC ONLINE", "row2 label")
-	ENV.eq(d[2].id, 6, "row2 id")
-	ENV.eq(d[3].id, 2, "syslink row id")
-	ENV.eq(d[3].label, "MULTI_GAMETYPE_1", "syslink row label")
-	ENV.eq(d[4].id, 5, "epic link row id")
-	ENV.eq(d[4].label, "MULTI_EOS_LINK_ACCOUNT", "link label")
-	ENV.eq(d[5].id, 4, "options row id")
-	ENV.eq(d[5].label, "COOP_OPTIONS", "options label")
+	ENV.eq(d[2].id, 2, "syslink row id")
+	ENV.eq(d[2].label, "MULTI_GAMETYPE_1", "syslink row label")
+	ENV.eq(d[3].id, 5, "epic link row id")
+	ENV.eq(d[3].label, "MULTI_EOS_LINK_ACCOUNT", "link label")
+	ENV.eq(d[4].id, 4, "options row id")
+	ENV.eq(d[4].label, "COOP_OPTIONS", "options label")
 	ENV.eq(ENV.HEADER.text, "MAINMENU_COOP", "top header")
 	CONF.epic_linked = true
 	top_rebuild()
 	d = ENV.LIST.drawn
-	ENV.eq(d[4].label, "MULTI_EOS_UNLINK_ACCOUNT", "unlink label when linked")
+	ENV.eq(d[3].label, "MULTI_EOS_UNLINK_ACCOUNT", "unlink label when linked")
 end
 
 function TESTS.top_rows_steam()
@@ -127,13 +125,11 @@ function TESTS.top_rows_steam()
 	CONF.epic_linked = false
 	top_rebuild()
 	local d = ENV.LIST.drawn
-	ENV.eq(#d, 4, "Steam rows count (no Epic link row)")
-	ENV.eq(d[1].label, "STEAM ONLINE", "row1 label")
+	ENV.eq(#d, 3, "Steam rows count (one online row, no Epic link row)")
+	ENV.eq(d[1].label, "MAINMENU_ONLINE_GAME", "row1 label is native online tag")
 	ENV.eq(d[1].id, 1, "row1 id")
-	ENV.eq(d[2].label, "EPIC ONLINE", "row2 label")
-	ENV.eq(d[2].id, 6, "row2 id")
-	ENV.eq(d[3].id, 2, "syslink row id")
-	ENV.eq(d[4].id, 4, "options row id")
+	ENV.eq(d[2].id, 2, "syslink row id")
+	ENV.eq(d[3].id, 4, "options row id")
 end
 
 function TESTS.top_tooltip()
@@ -148,13 +144,10 @@ function TESTS.top_tooltip()
 	ENV.truthy(ENV.LIST.on_move_cursor == ENV.fn("main_menu_coop_top_update_tooltip"), "tooltip handler installed on PC in steam mode")
 	top_select(1)
 	ENV.call("main_menu_coop_top_update_tooltip")
-	ENV.eq(last_prop("visible"), true, "steam row tooltip visible")
+	ENV.eq(last_prop("visible"), true, "online row tooltip visible")
 	local text = last_prop("text_tag")
-	ENV.contains(text, "Steam friends list", "steam tooltip text")
-	top_select(6)
-	ENV.call("main_menu_coop_top_update_tooltip")
-	text = last_prop("text_tag")
-	ENV.contains(text, "mode=eos", "epic row tooltip in steam mode mentions mode=eos")
+	ENV.contains(text, "Steam and Epic friends in one list", "combined online tooltip text")
+	ENV.contains(text, "F1", "combined tooltip mentions F1 filter")
 	top_select(2)
 	ENV.call("main_menu_coop_top_update_tooltip")
 	ENV.eq(last_prop("visible"), false, "syslink row hides tooltip")
@@ -162,21 +155,23 @@ function TESTS.top_tooltip()
 	ENV.call("main_menu_coop_top_update_tooltip")
 	ENV.eq(last_prop("visible"), false, "options row hides tooltip")
 
-	-- EOS mode (tooltip handler stays installed; no re-init needed)
+	-- EOS mode: same single native row and combined tooltip.
 	CONF.steam_mode = false
 	CONF.pc_epicstore = true
 	CONF.steam_available = true
+	top_rebuild()
 	top_select(1)
 	ENV.call("main_menu_coop_top_update_tooltip")
-	ENV.contains(last_prop("text_tag"), "cross-play", "steam row tooltip in EOS mode")
+	ENV.contains(last_prop("text_tag"), "Steam and Epic friends in one list", "combined tooltip in EOS mode")
+	-- Steam unavailable in Steam mode -> combined unavailable notice.
+	CONF.steam_mode = true
+	CONF.pc_epicstore = false
 	CONF.steam_available = false
+	top_rebuild()
 	top_select(1)
 	ENV.call("main_menu_coop_top_update_tooltip")
-	ENV.contains(last_prop("text_tag"), "mode=eos", "steam unavailable notice")
-	CONF.steam_available = true
-	top_select(6)
-	ENV.call("main_menu_coop_top_update_tooltip")
-	ENV.contains(last_prop("text_tag"), "Epic friends list", "epic tooltip in EOS mode")
+	ENV.eq(last_prop("visible"), true, "unavailable notice tooltip visible")
+	ENV.contains(last_prop("text_tag"), "No online service is available", "steam unavailable notice in tooltip")
 end
 
 function TESTS.top_tooltip_eos_init()
@@ -190,7 +185,7 @@ function TESTS.top_tooltip_eos_init()
 	ENV.truthy(ENV.LIST.on_move_cursor == ENV.fn("main_menu_coop_top_update_tooltip"), "tooltip handler installed on PC in EOS mode")
 	top_select(1)
 	ENV.call("main_menu_coop_top_update_tooltip")
-	ENV.contains(last_prop("text_tag"), "cross-play", "steam tooltip in EOS init")
+	ENV.contains(last_prop("text_tag"), "Steam and Epic friends in one list", "combined tooltip in EOS init")
 	top_select(5)
 	ENV.call("main_menu_coop_top_update_tooltip")
 	ENV.eq(last_prop("text_tag"), "MAIN_MENU_COOP_EPIC_LINK_HINT_STEAM", "epic link hint preserved")
@@ -206,20 +201,21 @@ function TESTS.top_button_a()
 	ENV.call("main_menu_coop_top_init")
 	top_rebuild()
 
-	-- Steam row in Steam mode -> check thread, channel steam
+	-- Combined online row in Steam mode -> check thread, channel online
 	top_select(1)
 	ENV.call("main_menu_coop_top_button_a")
-	ENV.eq(count_thread("mm_coop_top_check_live"), 1, "steam row starts live check")
-	ENV.eq(ENV.getg("Sr4_state").coop_channel, "steam", "channel steam")
-	ENV.eq(#H.dialogs, 0, "no dialog on steam row")
+	ENV.eq(count_thread("mm_coop_top_check_live"), 1, "online row starts live check")
+	ENV.eq(ENV.getg("Sr4_state").coop_channel, "online", "channel online")
+	ENV.eq(#H.dialogs, 0, "no dialog on online row")
 
-	-- Epic row in Steam mode -> notice + input resubscribe, no thread
-	top_select(6)
+	-- Steam unavailable in Steam mode -> combined unavailable notice, no thread
+	CONF.steam_available = false
 	ENV.call("main_menu_coop_top_button_a")
-	ENV.eq(count_thread("mm_coop_top_check_live"), 1, "no live check for epic row in steam mode")
-	ENV.eq(last_dialog().title, "MENU_TITLE_NOTICE", "epic row notice title")
-	ENV.contains(last_dialog().body, "mode=eos", "epic notice mentions mode=eos")
-	ENV.eq(H.subscribes[#H.subscribes].flag, true, "input resubscribed after notice")
+	ENV.eq(count_thread("mm_coop_top_check_live"), 1, "no live check when online unavailable")
+	ENV.eq(last_dialog().title, "MENU_TITLE_NOTICE", "unavailable notice title")
+	ENV.contains(last_dialog().body, "No online service is available", "unavailable notice body")
+	ENV.eq(H.subscribes[#H.subscribes].flag, true, "input resubscribed after unavailable notice")
+	CONF.steam_available = true
 
 	-- LAN row still works
 	top_select(2)
@@ -241,25 +237,12 @@ function TESTS.top_button_a()
 	-- EOS mode
 	CONF.steam_mode = false
 	CONF.pc_epicstore = true
-	CONF.steam_available = false
+	CONF.steam_available = true
 	top_rebuild()
 	top_select(1)
 	ENV.call("main_menu_coop_top_button_a")
-	ENV.eq(count_thread("mm_coop_top_check_live"), 1, "steam row blocked when steam unavailable in EOS mode")
-	ENV.eq(last_dialog().title, "MENU_TITLE_NOTICE", "steam unavailable notice title")
-	ENV.contains(last_dialog().body, "mode=eos", "steam unavailable body explains mode")
-	ENV.eq(H.subscribes[#H.subscribes].flag, true, "input resubscribed after unavailable notice")
-
-	CONF.steam_available = true
-	top_select(1)
-	ENV.call("main_menu_coop_top_button_a")
-	ENV.eq(count_thread("mm_coop_top_check_live"), 2, "steam row works in EOS mode when steam available")
-	ENV.eq(ENV.getg("Sr4_state").coop_channel, "steam", "channel steam in EOS mode")
-
-	top_select(6)
-	ENV.call("main_menu_coop_top_button_a")
-	ENV.eq(count_thread("mm_coop_top_check_live"), 3, "epic row works in EOS mode")
-	ENV.eq(ENV.getg("Sr4_state").coop_channel, "epic", "channel epic")
+	ENV.eq(count_thread("mm_coop_top_check_live"), 2, "online row works in EOS mode")
+	ENV.eq(ENV.getg("Sr4_state").coop_channel, "online", "channel online in EOS mode")
 
 	top_select(5)
 	ENV.call("main_menu_coop_top_button_a")
@@ -277,7 +260,7 @@ function TESTS.coop_header_steam()
 	ENV.setg("Main_menu_coop_is_xbox_live", true)
 	ENV.getg("Sr4_state").coop_channel = "steam"
 	ENV.call("main_menu_coop_init")
-	ENV.eq(ENV.HEADER.text, "STEAM ONLINE", "steam header via channel")
+	ENV.eq(ENV.HEADER.text, "MAINMENU_ONLINE_GAME", "native online header via channel")
 	local d = ENV.LIST.drawn
 	ENV.eq(d[1].label, "MULTI_JOIN_FRIEND", "join row common")
 	ENV.eq(d[4].label, "MULTI_MATCHMAKING", "steam matchmaking label")
@@ -285,7 +268,7 @@ function TESTS.coop_header_steam()
 	-- fallback without explicit channel
 	ENV.getg("Sr4_state").coop_channel = ""
 	ENV.call("main_menu_coop_gained_focus")
-	ENV.eq(ENV.HEADER.text, "STEAM ONLINE", "steam header fallback")
+	ENV.eq(ENV.HEADER.text, "MAINMENU_ONLINE_GAME", "native online header fallback")
 	-- LAN untouched
 	ENV.setg("Main_menu_coop_is_xbox_live", false)
 	ENV.setg("Main_menu_syslink_is_ldn", false)
@@ -306,15 +289,15 @@ function TESTS.coop_header_eos()
 	ENV.setg("Main_menu_coop_is_xbox_live", true)
 	ENV.getg("Sr4_state").coop_channel = "epic"
 	ENV.call("main_menu_coop_init")
-	ENV.eq(ENV.HEADER.text, "EPIC ONLINE", "epic header via channel")
+	ENV.eq(ENV.HEADER.text, "MAINMENU_ONLINE_GAME", "native online header via channel")
 	ENV.eq(ENV.LIST.drawn[4].label, "MULTI_MATCHMAKING_EPIC", "epic matchmaking label")
 	ENV.getg("Sr4_state").coop_channel = "steam"
 	ENV.call("main_menu_coop_gained_focus")
-	ENV.eq(ENV.HEADER.text, "STEAM ONLINE", "steam header via channel in EOS mode")
+	ENV.eq(ENV.HEADER.text, "MAINMENU_ONLINE_GAME", "native online header in EOS mode")
 	ENV.eq(ENV.LIST.drawn[4].label, "MULTI_MATCHMAKING_EPIC", "epic matchmaking persists")
 	ENV.getg("Sr4_state").coop_channel = ""
 	ENV.call("main_menu_coop_gained_focus")
-	ENV.eq(ENV.HEADER.text, "EPIC ONLINE", "epic header fallback")
+	ENV.eq(ENV.HEADER.text, "MAINMENU_ONLINE_GAME", "native online header fallback")
 end
 
 -- ===========================================================================
@@ -381,12 +364,12 @@ function TESTS.invite_channels_eos()
 	FRIENDS = standard_friends()
 	local S = ENV.getg("Sr4_state")
 
-	-- Epic invite list: native Epic friends ONLY, Epic header + EOS overlay.
+	-- Combined invite list in EOS mode: one native header, merged Epic + Steam rows.
 	S.invite_channel = "epic"
 	pause_init(ENV.getg("COOP_INVITE_LIST"))
-	ENV.eq(ENV.HEADER.text, "INVITE EPIC FRIENDS", "epic invite header")
-	ENV.eq(H.overlay.epic, 1, "epic overlay opened for epic invite list")
-	ENV.eq(H.overlay.steam, 0, "steam overlay not opened for epic invite list")
+	ENV.eq(ENV.HEADER.text, "COOP_MENU_INVITE", "combined invite header native tag")
+	ENV.eq(H.overlay.epic, 1, "epic overlay opened for epic channel")
+	ENV.eq(H.overlay.steam, 0, "steam overlay not opened for epic channel")
 	ENV.eq(#H.threads, 2, "init starts search poll + network check threads")
 	ENV.eq(H.threads[1].fn, "pause_invite_friends_search_poll", "search poll thread started first")
 	ENV.eq(H.threads[2].fn, "pause_invite_check_for_network", "network check thread name")
@@ -398,11 +381,11 @@ function TESTS.invite_channels_eos()
 	ENV.eq(S.invite_search_active, true, "invite search active flag set")
 
 	ENV.call("pause_invite_friends_do_responder")
-	ENV.eq(#H.native_requests, 1, "native responder requested for epic invite")
+	ENV.eq(#H.native_requests, 1, "native responder requested for EOS native rows")
 	ENV.eq(H.native_requests[1].responder, "coop_list_responder", "responder name")
 	ENV.eq(H.native_requests[1].fn, "pause_invite_friends_populate", "populate callback")
 	local d = ENV.LIST.drawn
-	ENV.eq(#d, 2, "epic invite list has only Epic friends (no Steam rows)")
+	ENV.eq(#d, 5, "combined invite list merges 2 Epic + 3 Steam friends")
 	ENV.eq(d[1].label, "EpicAlice (Epic)", "epic row 1 label with (Epic) suffix")
 	ENV.eq(d[1].raw_label, "EpicAlice", "epic row 1 raw label kept")
 	ENV.eq(d[1].channel, "epic", "epic row 1 channel")
@@ -412,33 +395,61 @@ function TESTS.invite_channels_eos()
 	ENV.eq(d[1].id, 1, "epic row 1 id")
 	ENV.eq(d[2].label, "EpicBob (Epic)", "epic row 2 label with (Epic) suffix")
 	ENV.eq(d[2].epic_index, 1, "epic row 2 epic_index")
-	ENV.truthy(#H.label_calls >= 2, "native names passed through label helper")
-	ENV.eq(H.label_calls[#H.label_calls].suffix, " (Epic)", "native Epic row carries (Epic) suffix")
+	ENV.eq(d[3].label, "JoinHost (Steam)", "steam row 1 label with (Steam) suffix")
+	ENV.eq(d[3].channel, "steam", "steam row 1 channel")
+	ENV.eq(d[3].tag, "1004", "steam row 1 tag")
+	ENV.eq(d[3].invite_tag, "JoinHost", "steam row 1 invite_tag is persona name")
+	ENV.eq(d[3].invite_flags, 7, "steam row 1 invite_flags joinable")
+	ENV.eq(d[3].id, 3, "steam row 1 id")
+	ENV.eq(d[4].label, "Zed (Steam)", "steam row 2 label (playing before online-only)")
+	ENV.eq(d[5].label, "Amy (Steam)", "steam row 3 label")
+	ENV.eq(d[5].invite_flags, 1, "steam row 3 invite_flags online only")
+	ENV.truthy(#H.label_calls >= 5, "native names passed through label helper")
+	local steam_suffix_seen = false
+	for i = 1, #H.label_calls do
+		if H.label_calls[i].name == "Amy" and H.label_calls[i].suffix == " (Steam)" then
+			steam_suffix_seen = true
+		end
+	end
+	ENV.eq(steam_suffix_seen, true, "steam row carries (Steam) suffix")
 	ENV.eq(H.hints[#H.hints][1][1], CTRL_MENU_BUTTON_B, "invite hints start with back")
-	ENV.eq(#H.hints[#H.hints], 1, "epic invite hints only back")
+	ENV.eq(#H.hints[#H.hints], 4, "combined invite hints include F1/F2/F3")
 
-	-- Steam invite list in EOS mode: Steam friends ONLY, Steam header + overlay, no native call.
+	-- Steam channel in EOS mode: Steam overlay opens, rows stay merged.
+	ENV.clear_events()
 	S.invite_channel = "steam"
 	pause_init(ENV.getg("COOP_INVITE_LIST"))
-	ENV.eq(ENV.HEADER.text, "INVITE STEAM FRIENDS", "steam invite header")
-	ENV.eq(H.overlay.steam, 1, "steam overlay opened for steam invite list")
-	ENV.eq(H.overlay.epic, 1, "epic overlay not opened again for steam invite list")
+	ENV.eq(ENV.HEADER.text, "COOP_MENU_INVITE", "steam channel keeps native invite header")
+	ENV.eq(H.overlay.steam, 1, "steam overlay opened for steam channel")
+	ENV.eq(H.overlay.epic, 0, "epic overlay not opened for steam channel")
 	ENV.call("pause_invite_friends_do_responder")
-	ENV.eq(#H.native_requests, 1, "native responder not requested for steam invite list")
+	ENV.eq(#H.native_requests, 1, "native responder still requested for EOS rows")
 	d = ENV.LIST.drawn
-	ENV.eq(#d, 3, "steam invite list has only Steam friends")
-	ENV.eq(d[1].label, "JoinHost (Steam)", "steam row 1 label with (Steam) suffix")
-	ENV.eq(d[1].channel, "steam", "steam row 1 channel")
-	ENV.eq(d[1].tag, "1004", "steam row 1 tag")
-	ENV.eq(d[1].invite_tag, "JoinHost", "steam row 1 invite_tag is persona name")
-	ENV.eq(d[1].invite_flags, 7, "steam row 1 invite_flags joinable")
-	ENV.eq(d[1].id, 1, "steam row 1 id")
-	ENV.eq(d[2].label, "Zed (Steam)", "steam row 2 label (playing before online-only)")
-	ENV.eq(d[3].label, "Amy (Steam)", "steam row 3 label")
-	ENV.eq(d[3].invite_flags, 1, "steam row 3 invite_flags online only")
+	ENV.eq(#d, 5, "steam channel list still merges Epic + Steam rows")
+	for i = 3, 5 do
+		ENV.eq(d[i].channel, "steam", "steam row " .. i .. " channel")
+	end
+
+	-- Steam mode: Steam rows only, no native responder, Steam overlay.
+	ENV.clear_events()
+	CONF.steam_mode = true
+	CONF.pc_epicstore = false
+	S.invite_channel = ""
+	pause_init(ENV.getg("COOP_INVITE_LIST"))
+	ENV.eq(ENV.HEADER.text, "COOP_MENU_INVITE", "steam mode native invite header")
+	ENV.eq(H.overlay.steam, 1, "steam overlay opened in steam mode")
+	ENV.eq(H.overlay.epic, 0, "epic overlay never opened in steam mode")
+	ENV.call("pause_invite_friends_do_responder")
+	ENV.eq(#H.native_requests, 0, "native responder skipped in steam mode")
+	d = ENV.LIST.drawn
+	ENV.eq(#d, 3, "steam mode list has online Steam friends only")
+	ENV.eq(d[1].label, "JoinHost (Steam)", "steam row 1")
+	ENV.eq(d[2].label, "Zed (Steam)", "steam row 2")
+	ENV.eq(d[3].label, "Amy (Steam)", "steam row 3")
 	for i = 1, #d do
 		ENV.eq(d[i].channel, "steam", "steam-only row " .. i .. " channel")
 	end
+	ENV.eq(#H.hints[#H.hints], 4, "steam mode invite keeps F1/F2/F3 hints")
 end
 
 function TESTS.invite_steam_mode_only()
@@ -450,7 +461,7 @@ function TESTS.invite_steam_mode_only()
 	EPIC_FRIENDS = { { name = "ShouldNotAppear", id = 1, invite_tag = "x", flags = 3 } }
 	FRIENDS = standard_friends()
 	pause_init(ENV.getg("COOP_INVITE_LIST"))
-	ENV.eq(ENV.HEADER.text, "INVITE STEAM FRIENDS", "steam mode invite header")
+	ENV.eq(ENV.HEADER.text, "COOP_MENU_INVITE", "steam mode native invite header")
 	ENV.eq(H.overlay.steam, 1, "steam overlay opened for Steam mode invite list")
 	ENV.eq(H.overlay.epic, 0, "epic overlay never opened in Steam mode")
 	ENV.call("pause_invite_friends_do_responder")
@@ -463,7 +474,9 @@ function TESTS.invite_steam_mode_only()
 	for i = 1, #d do
 		ENV.eq(d[i].channel, "steam", "row " .. i .. " channel steam")
 	end
-	ENV.eq(#H.hints[#H.hints], 1, "steam mode invite hints only back")
+	ENV.eq(#H.hints[#H.hints], 4, "steam mode invite keeps F1/F2/F3 hints")
+	ENV.eq(H.hints[#H.hints][1][2], "MENU_BACK", "steam mode hint back")
+	ENV.eq(H.hints[#H.hints][2][2], "ALL", "steam mode hint ALL")
 	-- gamercard hint via build_hint_bar is also suppressed (steam mode)
 	ENV.truthy(H.subscribes[#H.subscribes].flag == true, "input subscribed after do_responder")
 end
@@ -508,9 +521,10 @@ function TESTS.join_list_steam_fast_path()
 	ENV.call("pause_invite_friends_button_y")
 	ENV.eq(#H.threads, 4, "button_y starts refresh after previous refresh finished")
 	ENV.eq(H.threads[4].fn, "pause_invite_refresh_syslink", "button_y refresh thread name")
-	-- Steam-only mode: hints contain only Esc BACK (no F1/F2/F3 filter keycaps).
-	ENV.eq(#H.hints[#H.hints], 1, "single-channel online join hints: back only")
+	-- Combined list hint bar stays available even when only Steam is present.
+	ENV.eq(#H.hints[#H.hints], 4, "online join list keeps F1/F2/F3 filter hints")
 	ENV.eq(H.hints[#H.hints][1][1], CTRL_MENU_BUTTON_B, "join hint is back")
+	ENV.eq(H.hints[#H.hints][2][2], "ALL", "join hint F1 ALL")
 	ENV.eq(ENV.HINTBAR.visible, true, "native hint bar visible on join list")
 end
 
@@ -595,10 +609,12 @@ function TESTS.invite_button_a_epic_eos()
 	ENV.eq(H.overlay.epic, 1, "epic overlay for epic invite list")
 	ENV.call("pause_invite_friends_do_responder")
 	local d = ENV.LIST.drawn
-	ENV.eq(#d, 2, "epic invite list contains only Epic rows")
+	ENV.eq(#d, 3, "combined invite list has Epic rows plus Steam rows")
 	ENV.eq(d[1].label, "EpicOne (Epic)", "epic row 1 label")
 	ENV.eq(d[2].label, "EpicTwo (Epic)", "epic row 2 label")
 	ENV.eq(d[2].epic_index, 1, "row 2 epic_index")
+	ENV.eq(d[3].label, "SteamPal (Steam)", "steam row 3 label")
+	ENV.eq(d[3].channel, "steam", "row 3 channel steam")
 	-- row 2 = EpicTwo (epic_index 1)
 	select_row(2)
 	ENV.call("pause_invite_friends_button_a")
@@ -621,21 +637,21 @@ function TESTS.invite_button_a_epic_eos()
 	ENV.eq(#H.invites_native, sent, "can_send false skips native send")
 	ENV.eq(last_dialog().title, "INVITE_FAILED_TITLE", "can_send failure dialog")
 
-	-- Steam invite list in EOS mode: Steam friend only, Steam overlay, no native calls.
+	-- Combined invite list in EOS mode with Steam overlay channel: still merged rows.
 	CONF.can_send_invite = true
 	CONF.send_invite_ok = true
 	S.invite_channel = "steam"
 	pause_init(ENV.getg("COOP_INVITE_LIST"))
-	ENV.eq(H.overlay.steam, 1, "steam overlay for steam invite list in EOS mode")
-	ENV.eq(H.overlay.epic, 1, "epic overlay count unchanged for steam invite list")
+	ENV.eq(H.overlay.steam, 1, "steam overlay for steam channel in EOS mode")
+	ENV.eq(H.overlay.epic, 1, "epic overlay count unchanged for steam channel")
 	ENV.call("pause_invite_friends_do_responder")
-	ENV.eq(#H.native_requests, 1, "native responder not called for steam invite list")
+	ENV.eq(#H.native_requests, 2, "native responder requested again for EOS native rows")
 	d = ENV.LIST.drawn
-	ENV.eq(#d, 1, "steam invite list contains only Steam rows")
-	ENV.eq(d[1].label, "SteamPal (Steam)", "steam-only row label with suffix")
-	ENV.eq(d[1].channel, "steam", "steam-only row channel")
+	ENV.eq(#d, 3, "combined invite list keeps Epic + Steam rows")
+	ENV.eq(d[3].label, "SteamPal (Steam)", "merged Steam row label with suffix")
+	ENV.eq(d[3].channel, "steam", "merged Steam row channel")
 	local native_sent = #H.invites_native
-	select_row(1)
+	select_row(3)
 	ENV.call("pause_invite_friends_button_a")
 	ENV.eq(H.steam_invites[1], "3101", "steam row invite works in EOS mode")
 	ENV.eq(#H.invites_native, native_sent, "steam invite does not call native send")
@@ -802,68 +818,72 @@ function TESTS.pause_coop_invite_rows_split()
 	ENV.call("pause_co_op_menu_init")
 	local d = ENV.LIST.drawn
 	ENV.truthy(d ~= nil, "coop menu drawn")
-	ENV.truthy(find_row_index(8) ~= nil, "steam invite row present in EOS mode")
-	ENV.truthy(find_row_index(9) ~= nil, "epic invite row present in EOS mode")
-	ENV.eq(d[find_row_index(8)].label, "INVITE STEAM FRIENDS", "steam invite row label")
-	ENV.eq(d[find_row_index(8)].disabled, false, "steam invite row enabled when joinable")
-	ENV.eq(d[find_row_index(9)].label, "INVITE EPIC FRIENDS", "epic invite row label")
-	ENV.eq(d[find_row_index(9)].disabled, false, "epic invite row enabled when joinable")
-	-- not joinable disables both invite rows
+	ENV.truthy(find_row_index(1) ~= nil, "combined native invite row present in EOS mode")
+	ENV.eq(find_row_index(8), nil, "no separate steam invite row")
+	ENV.eq(find_row_index(9), nil, "no separate epic invite row")
+	ENV.eq(d[find_row_index(1)].label, "COOP_MENU_INVITE", "combined invite row uses native tag")
+	ENV.eq(d[find_row_index(1)].disabled, false, "invite row enabled when joinable")
+	-- not joinable disables the invite row
 	CONF.joinable = false
 	ENV.call("pause_co_op_menu_init")
 	d = ENV.LIST.drawn
-	ENV.eq(d[find_row_index(8)].disabled, true, "steam invite row disabled when not joinable")
-	ENV.eq(d[find_row_index(9)].disabled, true, "epic invite row disabled when not joinable")
+	ENV.eq(d[find_row_index(1)].disabled, true, "invite row disabled when not joinable")
 	CONF.joinable = true
 	ENV.call("pause_co_op_menu_init")
-	-- Steam invite row pushes Steam invite channel even in EOS mode
-	ENV.LIST:set_selection(find_row_index(8))
+	-- EOS mode: invite row resolves to the Epic channel (service required)
+	local S = ENV.getg("Sr4_state")
+	ENV.clear_events()
+	ENV.LIST:set_selection(find_row_index(1))
 	ENV.setg("Coop_connect_operation", 1)
 	ENV.call("pause_co_op_menu_button_a")
-	ENV.eq(ENV.getg("Sr4_state").invite_channel, "steam", "steam invite row selects steam channel")
-	ENV.eq(ENV.getg("Coop_connect_operation"), 0, "steam invite sets COOP_INVITE_LIST")
-	ENV.truthy(ENV.has_transition("push", "pause_invite_friends"), "steam invite pushes pause_invite_friends")
-	-- Epic invite row pushes Epic invite channel
-	ENV.clear_events()
-	ENV.LIST:set_selection(find_row_index(9))
-	ENV.call("pause_co_op_menu_button_a")
-	ENV.eq(ENV.getg("Sr4_state").invite_channel, "epic", "epic invite row selects epic channel")
-	ENV.eq(ENV.getg("Coop_connect_operation"), 0, "epic invite sets COOP_INVITE_LIST")
-	ENV.truthy(ENV.has_transition("push", "pause_invite_friends"), "epic invite pushes pause_invite_friends")
-	-- Epic invite requires the EOS service; Steam invite does not
+	ENV.eq(S.invite_channel, "", "combined invite row clears invite channel override")
+	ENV.eq(ENV.getg("Coop_connect_operation"), 0, "invite row sets COOP_INVITE_LIST")
+	ENV.truthy(ENV.has_transition("push", "pause_invite_friends"), "invite row pushes pause_invite_friends")
+	-- EOS service offline blocks the Epic channel
 	ENV.clear_events()
 	CONF.connected_service = false
-	ENV.LIST:set_selection(find_row_index(9))
+	ENV.LIST:set_selection(find_row_index(1))
 	ENV.call("pause_co_op_menu_button_a")
-	ENV.eq(#H.transitions, 0, "epic invite blocked when EOS service offline")
+	ENV.eq(#H.transitions, 0, "epic channel invite blocked when EOS service offline")
 	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "epic offline warning title")
 	ENV.eq(last_dialog().body, "NOT_LOGGED_IN_EPIC", "epic offline warning body")
-	ENV.LIST:set_selection(find_row_index(8))
+	-- EOS mode with steam coop channel resolves to Steam (no EOS service needed)
+	ENV.clear_events()
+	S.coop_channel = "steam"
+	ENV.LIST:set_selection(find_row_index(1))
 	ENV.call("pause_co_op_menu_button_a")
-	ENV.truthy(ENV.has_transition("push", "pause_invite_friends"), "steam invite still opens when EOS service offline")
+	ENV.truthy(ENV.has_transition("push", "pause_invite_friends"), "steam channel invite opens while EOS service offline")
+	S.coop_channel = ""
 	CONF.connected_service = true
-	-- Steam mode: only the Steam invite row (no Epic row)
+	-- Steam mode: same single native row, Steam channel
 	CONF.steam_mode = true
 	CONF.pc_epicstore = false
+	ENV.clear_events()
 	ENV.call("pause_co_op_menu_init")
 	d = ENV.LIST.drawn
-	ENV.truthy(find_row_index(8) ~= nil, "steam mode shows steam invite row")
-	ENV.eq(find_row_index(9), nil, "steam mode hides epic invite row")
-	-- EOS mode without Steam client: only the Epic invite row
+	ENV.truthy(find_row_index(1) ~= nil, "steam mode shows combined native invite row")
+	ENV.eq(find_row_index(8), nil, "steam mode has no separate steam invite row")
+	ENV.eq(find_row_index(9), nil, "steam mode has no epic invite row")
+	CONF.connected_service = false
+	ENV.LIST:set_selection(find_row_index(1))
+	ENV.call("pause_co_op_menu_button_a")
+	ENV.truthy(ENV.has_transition("push", "pause_invite_friends"), "steam mode invite ignores EOS service state")
+	CONF.connected_service = true
+	-- EOS mode without Steam client still shows the same native row
 	CONF.steam_mode = false
 	CONF.pc_epicstore = true
 	CONF.steam_available = false
 	ENV.call("pause_co_op_menu_init")
 	d = ENV.LIST.drawn
-	ENV.eq(find_row_index(8), nil, "EOS mode without Steam hides steam invite row")
-	ENV.truthy(find_row_index(9) ~= nil, "EOS mode without Steam shows epic invite row")
-	-- Main menu co-op options (In_pause_menu == false): no invite rows, settings still present
+	ENV.truthy(find_row_index(1) ~= nil, "EOS mode without Steam shows combined invite row")
+	ENV.eq(find_row_index(8), nil, "no separate steam invite row without Steam")
+	ENV.eq(find_row_index(9), nil, "no separate epic invite row without Steam")
+	-- Main menu co-op options (In_pause_menu == false): no invite row, settings still present
 	CONF.steam_available = true
 	ENV.setg("In_pause_menu", false)
 	ENV.call("pause_co_op_menu_init")
 	d = ENV.LIST.drawn
-	ENV.eq(find_row_index(8), nil, "main menu coop options has no invite rows")
-	ENV.eq(find_row_index(9), nil, "main menu coop options has no epic invite row")
+	ENV.eq(find_row_index(1), nil, "main menu coop options has no invite row")
 	ENV.truthy(find_row_index(10) ~= nil, "main menu coop options still has SR4 config rows")
 end
 
@@ -890,10 +910,12 @@ function TESTS.pause_coop_config_rows()
 		return dd[i]
 	end
 	ENV.truthy(row(10) ~= nil and row(15) ~= nil, "config rows present")
-	ENV.eq(#d, 11, "pause coop list has 11 rows (2 invites + privacy + FF + crossplay toggle + 6 settings)")
-	ENV.eq(H.draws[#H.draws].max_buttons, 10, "coop list drawn with max 10 visible rows (scrolls for 11)")
-	ENV.eq(d[6].id, 10, "first setting row follows native rows")
-	ENV.eq(d[11].id, 15, "verbose row is last")
+	ENV.eq(#d, 10, "pause coop list has 10 rows (combined invite + privacy + FF + crossplay toggle + 6 settings)")
+	ENV.eq(H.draws[#H.draws].max_buttons, 10, "coop list drawn with max 10 visible rows")
+	ENV.eq(d[1].id, 1, "first row is the single combined invite row")
+	ENV.eq(d[1].label, "COOP_MENU_INVITE", "combined invite row uses native tag")
+	ENV.eq(d[5].id, 10, "first setting row follows native rows")
+	ENV.eq(d[10].id, 15, "verbose row is last")
 	ENV.eq(find_row_index(16), nil, "language row moved out of co-op options (now in Settings)")
 	ENV.eq(row(10).type, TYPE_TOGGLE, "mode row is toggle")
 	ENV.eq(row(10).label, "ONLINE MODE", "mode row label has no suffix")
@@ -985,7 +1007,7 @@ function TESTS.pause_coop_config_rows()
 	ENV.eq(ENV.HINTBAR.hints[2][1], CTRL_BUTTON_X, "second hint X")
 	ENV.eq(ENV.HINTBAR.hints[2][2], "MENU_RESTORE_DEFAULTS", "X hint tag")
 	ENV.contains(ENV.coop_info(), "Online mode", "EN mode description shown in info line")
-	ENV.contains(ENV.coop_info(), "Restart required", "mode description says restart required")
+	ENV.contains(ENV.coop_info(), "Applies immediately", "mode description says applies immediately")
 	ENV.eq(string.find(ENV.coop_info(), "[Esc]", 1, true), nil, "EN info line has no custom Back legend")
 	ENV.eq(string.find(ENV.coop_info(), "[X]", 1, true), nil, "EN info line has no custom Reset legend")
 	ENV.eq(ENV.HEADER.crumb, nil, "pause info line leaves header crumb untouched")
@@ -993,7 +1015,7 @@ function TESTS.pause_coop_config_rows()
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 11, "nav_down selects stability row")
 	ENV.contains(ENV.coop_info(), "Stability patches", "stability description shown")
-	ENV.contains(ENV.coop_info(), "Saved.", "stability description says saved")
+	ENV.eq(string.find(ENV.coop_info(), "Saved.", 1, true), nil, "stability description has no Saved suffix")
 	ENV.eq(string.find(ENV.coop_info(), "Restart required", 1, true), nil, "stability does not require restart")
 	ENV.call("pause_co_op_menu_nav_up")
 	ENV.eq(ENV.LIST:get_id(), 10)
@@ -1012,12 +1034,11 @@ function TESTS.pause_coop_config_rows()
 	ENV.eq(row(13).label, "АСИНХРОННЕ ЗАВАНТАЖЕННЯ", "uk async label")
 	ENV.eq(row(14).label, "ДІАГНОСТИКА", "uk diagnostics label")
 	ENV.eq(row(15).label, "ДЕТАЛЬНИЙ ЖУРНАЛ", "uk verbose label")
-	ENV.eq(row(8).label, "ЗАПРОСИТИ ДРУЗІВ STEAM", "uk steam invite row")
-	ENV.eq(row(9).label, "ЗАПРОСИТИ ДРУЗІВ EPIC", "uk epic invite row")
+	ENV.eq(row(1).label, "COOP_MENU_INVITE", "uk combined invite row keeps native tag")
 	ENV.LIST:set_selection(find_row_index(10) - 1)
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.contains(ENV.coop_info(), "Мережевий режим", "uk mode description shown")
-	ENV.contains(ENV.coop_info(), "Перезапуск", "uk mode description restart notice")
+	ENV.contains(ENV.coop_info(), "Діє одразу", "uk mode description applies-immediately notice")
 	ENV.eq(string.find(ENV.coop_info(), "[Esc]", 1, true), nil, "uk info line has no custom Back legend")
 	ENV.eq(string.find(ENV.coop_info(), "[X]", 1, true), nil, "uk info line has no custom Reset legend")
 	-- Save failure in Ukrainian
@@ -1031,7 +1052,7 @@ function TESTS.pause_coop_config_rows()
 	ENV.call("pause_co_op_menu_gained_focus")
 	ENV.eq(row(10).label, "ONLINE MODE", "EN mode label restored")
 	ENV.eq(row(11).label, "STABILITY PATCHES", "EN stability label restored")
-	ENV.eq(row(8).label, "INVITE STEAM FRIENDS", "EN steam invite label restored")
+	ENV.eq(row(1).label, "COOP_MENU_INVITE", "EN combined invite label restored")
 
 	-- Rebuild reflects all saved CFG values in fresh rows
 	ENV.call("pause_co_op_menu_init")
@@ -1164,8 +1185,8 @@ function TESTS.pause_coop_layout_hints_mouse()
 		ENV.eq(ENV.tween_value(n, "end_value", 2), 64, n .. " end header y compact")
 	end
 	ENV.eq(H.draws[#H.draws].max_buttons, 10, "max 10 rows visible in pause")
-	-- first row = steam invite (non-setting): B hint only, legend line in crumb
-	ENV.eq(ENV.LIST:get_id(), 8, "first row is steam invite")
+	-- first row = combined native invite (non-setting): B hint only
+	ENV.eq(ENV.LIST:get_id(), 1, "first row is combined invite")
 	ENV.eq(#ENV.HINTBAR.hints, 1, "non-setting row shows only back hint")
 	ENV.eq(ENV.HINTBAR.hints[1][1], CTRL_MENU_BUTTON_B, "back hint B")
 	ENV.eq(ENV.HINTBAR.hints[1][2], "MENU_BACK", "back hint tag")
@@ -1198,10 +1219,11 @@ function TESTS.pause_coop_layout_hints_mouse()
 	ENV.LIST:set_selection(1)
 	ENV.call("pause_co_op_menu_nav_up")
 	ENV.eq(ENV.LIST:get_selection(), 1, "nav_up clamps at top row")
-	-- mouse hover over stability row (List button index 7)
-	ENV.button_targets[701] = 7
+	-- mouse hover over stability row (List button index = current row index)
+	local stab_index = find_row_index(11)
+	ENV.button_targets[701] = stab_index
 	ENV.call("pause_co_op_menu_mouse_move", 0, 701)
-	ENV.eq(ENV.LIST:get_selection(), 7, "mouse hover selects row")
+	ENV.eq(ENV.LIST:get_selection(), stab_index, "mouse hover selects row")
 	ENV.eq(ENV.LIST:get_id(), 11, "hovered row is stability")
 	ENV.eq(#ENV.HINTBAR.hints, 2, "hover cfg row refreshes hints")
 	ENV.contains(ENV.coop_info(), "Stability patches", "hover cfg row refreshes info line")
@@ -1210,7 +1232,7 @@ function TESTS.pause_coop_layout_hints_mouse()
 	ENV.call("pause_co_op_menu_mouse_click", 0, 701)
 	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "stability", "mouse click toggles stability")
 	ENV.eq(CFG.stability, "0", "stability now OFF")
-	ENV.eq(ENV.LIST:get_selection(), 7, "mouse toggle keeps selection index")
+	ENV.eq(ENV.LIST:get_selection(), stab_index, "mouse toggle keeps selection index")
 	ENV.eq(ENV.LIST:get_id(), 11, "mouse toggle keeps selected row id")
 	-- mouse click on left arrow toggles back on
 	ENV.arrow_targets[702] = "left"
@@ -1307,6 +1329,98 @@ function TESTS.pause_coop_reset_defaults()
 	ENV.eq(#H.dialogs, nd, "non-PC X ignored")
 end
 
+function TESTS.pause_coop_live_mode_guards()
+	load_pause()
+	pause_reset_widgets()
+	CONF.steam_mode = false
+	CONF.pc_epicstore = true
+	CONF.steam_available = true
+	CONF.eos_available = true
+	CONF.coop_active = true
+	CFG.mode = "steam"
+	CFG.stability = "1"
+	CFG.loading = "0"
+	CFG.loading_async = "0"
+	CFG.diagnostics = "0"
+	CFG.verbose = "0"
+	CFG.language = "auto"
+	CONF.cfg_save_ok = true
+	CONF.mode_switch_status = 0
+	ENV.call("pause_co_op_menu_init")
+	-- Active co-op session: changing mode is blocked before any cfg_set
+	local before = #H.cfg_sets
+	ENV.LIST:set_selection(find_row_index(10))
+	ENV.call("pause_co_op_menu_nav_right")
+	ENV.eq(#H.cfg_sets, before, "mode change blocked during active co-op (no cfg_set)")
+	ENV.eq(CFG.mode, "steam", "mode value kept during active co-op")
+	ENV.eq(ENV.LIST.drawn[find_row_index(10)].current_value, 2, "mode row snapped back to saved value")
+	ENV.eq(ENV.LIST:get_id(), 10, "selection kept on mode row after blocked toggle")
+	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "blocked mode change warning")
+	ENV.contains(last_dialog().body, "co-op session", "blocked mode warning explains co-op session")
+	ENV.eq(last_dialog().args[3], "Sr4_coop_dialog_closed", "blocked mode dialog callback")
+	-- Left on the mode row is blocked the same way
+	ENV.call("pause_co_op_menu_nav_left")
+	ENV.eq(#H.cfg_sets, before, "left on mode row also blocked")
+	-- Other live settings still apply during an active co-op session
+	ENV.LIST:set_selection(find_row_index(11))
+	ENV.call("pause_co_op_menu_nav_left")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "stability", "stability still applies live in co-op")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].value, "0", "stability toggled off in co-op")
+	-- Reset defaults is blocked while mode ~= auto during an active co-op session
+	before = #H.cfg_sets
+	ENV.LIST:set_selection(find_row_index(11))
+	ENV.call("pause_co_op_menu_button_x")
+	ENV.eq(last_dialog().cb, "pause_co_op_menu_revert", "reset confirmation opens")
+	ENV.call("pause_co_op_menu_revert", 0, 1)
+	ENV.eq(#H.cfg_sets, before, "reset defaults blocked during active co-op (mode change)")
+	ENV.eq(CFG.mode, "steam", "reset blocked keeps mode")
+	ENV.eq(CFG.stability, "0", "reset blocked keeps other values")
+	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "reset blocked warning title")
+	ENV.contains(last_dialog().body, "co-op session", "reset blocked warning explains co-op session")
+	-- Reset defaults is allowed in co-op when mode is already auto
+	CFG.mode = "auto"
+	CFG.loading = "1"
+	ENV.call("pause_co_op_menu_init")
+	before = #H.cfg_sets
+	ENV.LIST:set_selection(find_row_index(12))
+	ENV.call("pause_co_op_menu_button_x")
+	ENV.call("pause_co_op_menu_revert", 0, 1)
+	ENV.eq(#H.cfg_sets, before + 6, "reset allowed in co-op when mode already auto")
+	ENV.eq(CFG.loading, "0", "reset loading back OFF")
+	-- Outside co-op: failed live mode switch shows the switch warning, not the save warning
+	CONF.coop_active = false
+	CFG.mode = "auto"
+	CFG.stability = "1"
+	CFG.loading = "0"
+	CFG.loading_async = "0"
+	CFG.diagnostics = "0"
+	CFG.verbose = "0"
+	ENV.call("pause_co_op_menu_init")
+	CONF.cfg_save_ok = false
+	CONF.mode_switch_status = -2
+	ENV.LIST:set_selection(find_row_index(10))
+	ENV.call("pause_co_op_menu_nav_right")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "mode", "mode change attempted outside co-op")
+	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "mode switch failure warning title")
+	ENV.contains(last_dialog().body, "switch the online mode", "mode switch failure text")
+	ENV.eq(string.find(last_dialog().body, "sr4fix.ini", 1, true), nil, "mode switch failure is not the generic ini warning")
+	ENV.eq(ENV.LIST.drawn[find_row_index(10)].current_value, 1, "failed mode switch row rebuilt to saved auto")
+	-- Generic save failure on a non-mode key still mentions sr4fix.ini
+	CONF.mode_switch_status = 0
+	ENV.LIST:set_selection(find_row_index(11))
+	ENV.call("pause_co_op_menu_nav_left")
+	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "non-mode save failure title")
+	ENV.contains(last_dialog().body, "sr4fix.ini", "non-mode save failure mentions ini")
+	-- Successful live mode switch (status 1, save ok) rebuilds the row live
+	CONF.cfg_save_ok = true
+	CONF.mode_switch_status = 1
+	ENV.LIST:set_selection(find_row_index(10))
+	ENV.call("pause_co_op_menu_nav_right")
+	ENV.eq(CFG.mode, "steam", "mode saved to steam on live switch OK")
+	ENV.eq(ENV.LIST.drawn[find_row_index(10)].current_value, 2, "mode row shows steam after live switch")
+	CONF.mode_switch_status = 0
+end
+
 function TESTS.pause_coop_invite_transitions()
 	load_pause()
 	pause_reset_widgets()
@@ -1318,12 +1432,12 @@ function TESTS.pause_coop_invite_transitions()
 	ENV.call("pause_co_op_menu_init")
 	local S = ENV.getg("Sr4_state")
 	ENV.eq(S.coop_menu_open, true, "pause coop open flag")
-	-- select Steam invite row and press A -> push invite screen from compact anchors
-	ENV.LIST:set_selection(find_row_index(8))
+	-- select combined invite row and press A -> push invite screen from compact anchors
+	ENV.LIST:set_selection(find_row_index(1))
 	ENV.setg("Coop_connect_operation", ENV.getg("COOP_ONLINE_JOIN_LIST"))
 	ENV.call("pause_co_op_menu_button_a")
-	ENV.eq(S.invite_channel, "steam", "steam invite sets invite channel")
-	ENV.eq(S.coop_last_sel, find_row_index(8), "coop_last_sel remembered on push")
+	ENV.eq(S.invite_channel, "", "combined invite row clears invite channel override")
+	ENV.eq(S.coop_last_sel, find_row_index(1), "coop_last_sel remembered on push")
 	ENV.eq(ENV.tween_value("back_out_twn3", "start_value", 2), 121, "push list back_out starts at compact list y")
 	ENV.eq(ENV.tween_value("back_out_twn3", "end_value", 2), 121, "push list back_out ends at compact list y")
 	ENV.eq(ENV.tween_value("back_out_twn2", "start_value", 2), 64, "push header back_out starts at compact header y")
@@ -1331,7 +1445,7 @@ function TESTS.pause_coop_invite_transitions()
 	ENV.truthy(ENV.has_transition("push", "pause_invite_friends"), "invite screen pushed")
 	-- invite screen init + back: slide back to compact coop anchors
 	ENV.call("pause_invite_friends_init")
-	ENV.eq(ENV.HEADER.text, "INVITE STEAM FRIENDS", "steam invite header EN")
+	ENV.eq(ENV.HEADER.text, "COOP_MENU_INVITE", "combined invite header native tag")
 	ENV.call("pause_invite_friends_button_b")
 	ENV.eq(ENV.tween_value("screen_slide_out_twn2", "start_value", 2), 151, "invite list slides out from own y 151")
 	ENV.eq(ENV.tween_value("screen_slide_out_twn3", "start_value", 2), 64, "invite header slides out from own y 64")
@@ -1362,7 +1476,7 @@ function TESTS.pause_coop_invite_transitions()
 	-- gained_focus (after popping invite): layout + selection + hints + crumb + mouse
 	S.coop_menu_open = true
 	local stab_pos = find_row_index(11)
-	ENV.eq(stab_pos, 7, "stability row position in EOS pause list")
+	ENV.eq(stab_pos, 6, "stability row position in EOS pause list")
 	S.coop_last_sel = stab_pos
 	ENV.LIST:set_selection(1)
 	local madds_before = #H.mouse_adds
@@ -1484,24 +1598,27 @@ function TESTS.localization_top_menu()
 	CFG.language = "uk"
 	top_rebuild()
 	local d = ENV.LIST.drawn
-	ENV.eq(d[1].label, "STEAM ОНЛАЙН", "uk Steam online row")
-	ENV.eq(d[2].label, "EPIC ОНЛАЙН", "uk Epic online row")
+	ENV.eq(#d, 3, "steam mode rows in uk")
+	ENV.eq(d[1].label, "MAINMENU_ONLINE_GAME", "native online tag unchanged by Lua language")
+	ENV.eq(d[2].label, "MULTI_GAMETYPE_1", "syslink tag unchanged")
 	CFG.language = "auto"
 	top_rebuild()
 	d = ENV.LIST.drawn
-	ENV.eq(d[1].label, "STEAM ONLINE", "auto Steam online row EN")
-	ENV.eq(d[2].label, "EPIC ONLINE", "auto Epic online row EN")
+	ENV.eq(d[1].label, "MAINMENU_ONLINE_GAME", "native online tag in auto")
 	CFG.language = "de"
 	top_rebuild()
-	ENV.eq(ENV.LIST.drawn[1].label, "STEAM ONLINE", "other language falls back to EN")
+	ENV.eq(ENV.LIST.drawn[1].label, "MAINMENU_ONLINE_GAME", "native online tag in other languages")
 	CONF.steam_mode = false
 	CONF.pc_epicstore = true
 	CONF.steam_available = true
 	CFG.language = "uk"
 	top_rebuild()
 	d = ENV.LIST.drawn
-	ENV.eq(d[1].label, "STEAM ОНЛАЙН", "uk Steam row in EOS mode")
-	ENV.eq(d[2].label, "EPIC ОНЛАЙН", "uk Epic row in EOS mode")
+	ENV.eq(#d, 4, "EOS mode rows in uk")
+	ENV.eq(d[1].label, "MAINMENU_ONLINE_GAME", "EOS mode native online tag")
+	ENV.eq(d[2].label, "MULTI_GAMETYPE_1", "EOS mode syslink tag")
+	ENV.eq(d[3].label, "MULTI_EOS_LINK_ACCOUNT", "EOS link row")
+	ENV.eq(d[4].label, "COOP_OPTIONS", "EOS options row")
 end
 
 function TESTS.localization_pause_uk()
@@ -1517,8 +1634,9 @@ function TESTS.localization_pause_uk()
 	local function row(id)
 		return ENV.LIST.drawn[find_row_index(id)]
 	end
-	ENV.eq(row(8).label, "ЗАПРОСИТИ ДРУЗІВ STEAM", "uk steam invite row")
-	ENV.eq(row(9).label, "ЗАПРОСИТИ ДРУЗІВ EPIC", "uk epic invite row")
+	ENV.eq(row(1).label, "COOP_MENU_INVITE", "uk combined invite row keeps native tag")
+	ENV.eq(row(8), nil, "no separate steam invite row")
+	ENV.eq(row(9), nil, "no separate epic invite row")
 	ENV.eq(row(10).label, "МЕРЕЖЕВИЙ РЕЖИМ", "uk network mode row")
 	ENV.eq(row(10).options[1], "АВТО", "uk mode auto display")
 	ENV.eq(row(10).options[2], "STEAM", "uk mode steam display")
@@ -1536,7 +1654,7 @@ function TESTS.localization_pause_uk()
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 10, "mode row selected")
 	ENV.contains(ENV.coop_info(), "Мережевий режим", "uk mode description")
-	ENV.contains(ENV.coop_info(), "Перезапуск", "uk mode restart notice")
+	ENV.contains(ENV.coop_info(), "Діє одразу", "uk mode applies-immediately notice")
 	ENV.eq(string.find(ENV.coop_info(), "[Esc]", 1, true), nil, "uk info line has no custom Back legend")
 	ENV.eq(string.find(ENV.coop_info(), "[X]", 1, true), nil, "uk info line has no custom Reset legend")
 	ENV.eq(ENV.HEADER.crumb, nil, "uk pause info line leaves header crumb untouched")
@@ -1549,23 +1667,23 @@ function TESTS.localization_pause_uk()
 	CFG.language = "auto"
 	ENV.call("pause_co_op_menu_gained_focus")
 	ENV.eq(row(10).label, "ONLINE MODE", "EN mode label after language switch")
-	ENV.eq(row(8).label, "INVITE STEAM FRIENDS", "EN invite label after language switch")
-	-- localized invite headers
+	ENV.eq(row(1).label, "COOP_MENU_INVITE", "EN invite label after language switch")
+	-- invite headers use native tags on every channel
 	CFG.language = "uk"
 	local S = ENV.getg("Sr4_state")
 	S.invite_channel = "epic"
 	pause_init(ENV.getg("COOP_INVITE_LIST"))
-	ENV.eq(ENV.HEADER.text, "ЗАПРОСИТИ ДРУЗІВ EPIC", "uk epic invite header")
+	ENV.eq(ENV.HEADER.text, "COOP_MENU_INVITE", "uk invite header native tag (epic channel)")
 	S.invite_channel = "steam"
 	pause_init(ENV.getg("COOP_INVITE_LIST"))
-	ENV.eq(ENV.HEADER.text, "ЗАПРОСИТИ ДРУЗІВ STEAM", "uk steam invite header")
+	ENV.eq(ENV.HEADER.text, "COOP_MENU_INVITE", "uk invite header native tag (steam channel)")
 	-- Sr4_L + notices + filter crumb localize live
 	ENV.eq(ENV.call("Sr4_L", "EN", "УК"), "УК", "Sr4_L returns uk when language=uk")
 	CFG.language = "auto"
 	ENV.eq(ENV.call("Sr4_L", "EN", "УК"), "EN", "Sr4_L returns en when language=auto")
+	ENV.contains(ENV.call("Sr4_notice_online_unavailable"), "No online service is available", "EN online unavailable notice")
 	CFG.language = "uk"
-	ENV.contains(ENV.call("Sr4_notice_steam_unavailable"), "Steam недоступний", "uk steam unavailable notice")
-	ENV.contains(ENV.call("Sr4_notice_epic_unavailable"), "Epic Online Services вимкнено", "uk epic unavailable notice")
+	ENV.contains(ENV.call("Sr4_notice_online_unavailable"), "Онлайн-сервіс недоступний", "uk online unavailable notice")
 	ENV.call("Sr4_filter_set", "steam")
 	H.crumbs = {}
 	ENV.call("Sr4_update_filter_crumb", true)
@@ -1663,33 +1781,37 @@ function TESTS.friend_list_filters_join()
 	ENV.call("pause_invite_friends_filter_all")
 	ENV.eq(S.list_filter, "all", "F1 resets filter to all")
 	ENV.eq(#ENV.LIST.drawn, 4, "F1 redraws all friends")
-	-- separate Steam/Epic invite lists ignore the filter state
+	-- combined invite list uses the same F1/F2/F3 filters and hint bar
 	S.list_filter = "epic"
 	S.invite_channel = "steam"
 	pause_init(ENV.getg("COOP_INVITE_LIST"))
+	ENV.eq(ENV.HEADER.text, "COOP_MENU_INVITE", "combined invite header native tag")
 	ENV.call("pause_invite_friends_do_responder")
 	d = ENV.LIST.drawn
-	ENV.eq(#d, 2, "steam invite list ignores active epic filter")
-	for i = 1, #d do
-		ENV.eq(d[i].channel, "steam", "steam invite row " .. i .. " channel steam")
-	end
-	ENV.truthy(#ENV.HINTBAR.hints == 1 and ENV.HINTBAR.hints[1][1] == CTRL_MENU_BUTTON_B, "separate invite list shows only Esc hint")
-	S.list_filter = "all"
-	S.invite_channel = "epic"
-	pause_init(ENV.getg("COOP_INVITE_LIST"))
-	ENV.call("pause_invite_friends_do_responder")
-	d = ENV.LIST.drawn
-	ENV.eq(#d, 2, "epic invite list shows online epic friends only")
+	ENV.eq(#d, 2, "invite list honours active epic filter")
 	for i = 1, #d do
 		ENV.eq(d[i].channel, "epic", "epic invite row " .. i .. " channel epic")
 	end
-	-- F1/F2/F3 ignored on separate invite screens
-	S.list_filter = "steam"
-	ENV.call("pause_invite_friends_filter_all")
+	local hi = ENV.HINTBAR.hints
+	ENV.eq(#hi, 4, "combined invite list has 4 native hints")
+	ENV.eq(hi[1][1], CTRL_MENU_BUTTON_B, "invite hint 1 Esc")
+	ENV.eq(hi[2][2], "ALL", "invite hint 2 ALL")
+	ENV.eq(hi[3][2], "STEAM", "invite hint 3 STEAM")
+	ENV.eq(hi[4][2], "EPIC", "invite hint 4 EPIC")
 	ENV.call("pause_invite_friends_filter_steam")
+	ENV.eq(S.list_filter, "steam", "F2 works on invite list")
+	d = ENV.LIST.drawn
+	ENV.eq(#d, 2, "invite steam filter shows 2 steam friends")
+	for i = 1, #d do
+		ENV.eq(d[i].channel, "steam", "steam invite row " .. i .. " channel steam")
+	end
 	ENV.call("pause_invite_friends_filter_epic")
-	ENV.eq(S.list_filter, "steam", "filter keys ignored outside the common Join list")
-	-- only one channel available: F2/F3 are no-ops and hints show Esc only
+	ENV.eq(S.list_filter, "epic", "F3 works on invite list")
+	ENV.eq(#ENV.LIST.drawn, 2, "invite epic filter shows 2 epic friends")
+	ENV.call("pause_invite_friends_filter_all")
+	ENV.eq(S.list_filter, "all", "F1 restores combined invite list")
+	ENV.eq(#ENV.LIST.drawn, 4, "invite all shows merged epic + steam rows")
+	-- only one channel available: filter hints/keys still active (F2/F3 filter, F1 restores)
 	S.list_filter = "all"
 	CONF.steam_mode = true
 	CONF.pc_epicstore = false
@@ -1697,12 +1819,21 @@ function TESTS.friend_list_filters_join()
 	pause_init(ENV.getg("COOP_ONLINE_JOIN_LIST"))
 	ENV.call("pause_invite_friends_do_responder")
 	ENV.eq(#ENV.LIST.drawn, 2, "steam mode join list has only steam friends")
-	ENV.truthy(#ENV.HINTBAR.hints == 1 and ENV.HINTBAR.hints[1][2] == "MENU_BACK", "single-channel join list shows only Esc hint")
+	ENV.eq(#ENV.HINTBAR.hints, 4, "single-channel join list keeps F1/F2/F3 hints")
+	ENV.eq(ENV.HINTBAR.hints[1][2], "MENU_BACK", "single-channel join hint back")
 	ENV.call("pause_invite_friends_filter_steam")
+	ENV.eq(S.list_filter, "steam", "F2 filters steam even in steam mode")
+	ENV.eq(#ENV.LIST.drawn, 2, "steam filter keeps the 2 steam rows")
 	ENV.call("pause_invite_friends_filter_epic")
-	ENV.eq(S.list_filter, "all", "F2/F3 no-op when only one channel is available")
-	ENV.eq(#ENV.LIST.drawn, 2, "rows unchanged after no-op F2/F3")
-	ENV.eq(ENV.obj_prop("text_crumb", "visible")[1], false, "filter crumb hidden when only one channel")
+	ENV.eq(S.list_filter, "epic", "F3 sets epic filter even with no Epic rows")
+	d = ENV.LIST.drawn
+	ENV.eq(#d, 1, "epic filter with no epic friends shows placeholder row")
+	ENV.eq(d[1].label, "No friends in this filter (F1: all)", "filter-empty placeholder label")
+	ENV.eq(d[1].disabled, true, "filter-empty row disabled")
+	ENV.call("pause_invite_friends_filter_all")
+	ENV.eq(S.list_filter, "all", "F1 restores steam rows")
+	ENV.eq(#ENV.LIST.drawn, 2, "rows restored after F1")
+	ENV.eq(ENV.obj_prop("text_crumb", "visible")[1], false, "filter crumb stays hidden")
 end
 
 -- ===========================================================================
@@ -1836,7 +1967,9 @@ function TESTS.lobby_invite_steam_mode()
 	for i = 1, #d do
 		ENV.eq(d[i].channel, "steam", "lobby row " .. i .. " channel steam")
 	end
-	ENV.eq(#H.hints[#H.hints], 1, "steam lobby invite hint only back")
+	ENV.eq(#H.hints[#H.hints], 4, "steam lobby invite keeps F1/F2/F3 hints")
+	ENV.eq(H.hints[#H.hints][1][2], "MENU_BACK", "lobby steam hint back")
+	ENV.eq(H.hints[#H.hints][2][2], "ALL", "lobby steam hint ALL")
 	select_row(1)
 	ENV.call("game_lobby_invite_friend")
 	ENV.eq(H.steam_invites[1], "9101", "lobby steam invite called")
@@ -2025,7 +2158,7 @@ function TESTS.friend_list_filters_lobby()
 	ENV.call("game_lobby_filter_all")
 	ENV.eq(S.list_filter, "all", "lobby F1 resets to all")
 	ENV.eq(#ENV.LIST.drawn, 4, "lobby F1 redraws all")
-	-- single channel available: F2/F3 are no-ops, F1 keeps that channel; hints only Esc
+	-- single channel available: F1/F2/F3 hints/filters still active
 	CONF.steam_mode = true
 	CONF.pc_epicstore = false
 	CONF.epic_available = false
@@ -2035,11 +2168,18 @@ function TESTS.friend_list_filters_lobby()
 	for i = 1, #ENV.LIST.drawn do
 		ENV.eq(ENV.LIST.drawn[i].channel, "steam", "steam-mode lobby row " .. i)
 	end
-	ENV.truthy(#ENV.HINTBAR.hints == 1 and ENV.HINTBAR.hints[1][1] == CTRL_MENU_BUTTON_B, "single-channel lobby invite hints only Esc")
+	ENV.eq(#ENV.HINTBAR.hints, 4, "single-channel lobby invite keeps 4 hints")
+	ENV.eq(ENV.HINTBAR.hints[1][1], CTRL_MENU_BUTTON_B, "lobby hint back")
 	ENV.call("game_lobby_filter_steam")
+	ENV.eq(S.list_filter, "steam", "lobby F2 sets steam filter in steam mode")
+	ENV.eq(#ENV.LIST.drawn, 2, "lobby steam rows kept")
 	ENV.call("game_lobby_filter_epic")
-	ENV.eq(S.list_filter, "all", "lobby F2/F3 no-op when single channel available")
-	ENV.eq(#ENV.LIST.drawn, 2, "lobby rows unchanged after no-op F2/F3")
+	ENV.eq(S.list_filter, "epic", "lobby F3 sets epic filter")
+	ENV.eq(#ENV.LIST.drawn, 1, "lobby epic filter placeholder row")
+	ENV.eq(ENV.LIST.drawn[1].label, "No friends in this filter (F1: all)", "lobby filter-empty label")
+	ENV.call("game_lobby_filter_all")
+	ENV.eq(S.list_filter, "all", "lobby F1 restores all")
+	ENV.eq(#ENV.LIST.drawn, 2, "lobby rows restored after F1")
 	-- button X is a no-op while the invite sub-view is open
 	ENV.clear_events()
 	ENV.LIST:set_selection(1)
@@ -2080,7 +2220,7 @@ function TESTS.search_invite_and_join()
 	ENV.eq(H.threads[1].fn, "pause_invite_friends_search_poll", "invite search poll thread fn")
 	ENV.eq(H.search.active, true, "search overlay active after begin")
 	ENV.call("pause_invite_friends_do_responder")
-	ENV.eq(#ENV.LIST.drawn, 2, "steam invite list shows both online steam friends")
+	ENV.eq(#ENV.LIST.drawn, 4, "combined invite list shows Epic + Steam friends")
 	-- Cyrillic case-insensitive filter
 	ENV.search_set_query("олЕ")
 	ENV.call("pause_invite_friends_do_responder")
@@ -2099,7 +2239,7 @@ function TESTS.search_invite_and_join()
 	-- clearing the query restores every row
 	ENV.search_set_query("")
 	ENV.call("pause_invite_friends_do_responder")
-	ENV.eq(#ENV.LIST.drawn, 2, "empty query restores all invite rows")
+	ENV.eq(#ENV.LIST.drawn, 4, "empty query restores all invite rows")
 	-- Ukrainian runtime language: placeholder + no-match text
 	CFG.language = "uk"
 	pause_init(ENV.getg("COOP_INVITE_LIST"))
@@ -2113,7 +2253,7 @@ function TESTS.search_invite_and_join()
 	S.invite_channel = "epic"
 	pause_init(ENV.getg("COOP_INVITE_LIST"))
 	ENV.call("pause_invite_friends_do_responder")
-	ENV.eq(#ENV.LIST.drawn, 2, "epic invite list shows EOS-direct Epic friends")
+	ENV.eq(#ENV.LIST.drawn, 4, "combined invite list shows EOS-direct Epic + Steam friends")
 	ENV.search_set_query("陳")
 	ENV.call("pause_invite_friends_do_responder")
 	d = ENV.LIST.drawn
@@ -2518,20 +2658,18 @@ function TESTS.colors_and_hint_gating()
 	ENV.call("Sr4_apply_colors")
 	c = ENV.getg("COLOR_ONLINE_UNSELECTED")
 	ENV.eq(c.R, 190/255, "uk apply_colors preserves greys")
-	-- only Steam: Esc only even with allow_filter
+	-- F1/F2/F3 hints are always shown when filters are allowed, even with one backend
 	CONF.epic_available = false
-	ENV.eq(ENV.call("Sr4_filter_has_both"), false, "only Steam available")
-	ENV.eq(#ENV.call("Sr4_invite_hint_data", true), 1, "only Steam -> Esc hint only")
-	-- only Epic bridge (no Steam): Esc only
+	ENV.eq(ENV.call("Sr4_filter_has_both"), false, "only Steam available (informational)")
+	ENV.eq(#ENV.call("Sr4_invite_hint_data", true), 4, "only Steam -> still shows F1/F2/F3 hints")
 	CONF.steam_available = false
 	CONF.epic_available = true
-	ENV.eq(ENV.call("Sr4_filter_has_both"), false, "only Epic available")
-	ENV.eq(#ENV.call("Sr4_invite_hint_data", true), 1, "only Epic -> Esc hint only")
-	-- Steam mode is always single-backend
+	ENV.eq(ENV.call("Sr4_filter_has_both"), false, "only Epic available (informational)")
+	ENV.eq(#ENV.call("Sr4_invite_hint_data", true), 4, "only Epic -> still shows F1/F2/F3 hints")
 	CONF.steam_mode = true
 	CONF.steam_available = true
-	ENV.eq(ENV.call("Sr4_filter_has_both"), false, "steam mode never offers filters")
-	ENV.eq(#ENV.call("Sr4_invite_hint_data", true), 1, "steam mode -> Esc hint only")
+	ENV.eq(ENV.call("Sr4_filter_has_both"), false, "steam mode never has both backends")
+	ENV.eq(#ENV.call("Sr4_invite_hint_data", true), 4, "steam mode -> still shows F1/F2/F3 hints")
 	-- row invite_flags mapping and suffix
 	CONF.steam_mode = false
 	CONF.pc_epicstore = true
@@ -2574,7 +2712,7 @@ function TESTS.colors_and_hint_gating()
 	pause_init(ENV.getg("COOP_INVITE_LIST"))
 	ENV.call("pause_invite_friends_do_responder")
 	d = ENV.LIST.drawn
-	ENV.eq(#d, 3, "epic invite list rows from bridge")
+	ENV.eq(#d, 6, "combined invite list has 3 Epic bridge rows + 3 Steam rows")
 	by = {}
 	for i = 1, #d do by[d[i].raw_label] = d[i] end
 	ENV.eq(by.EpicJoin.invite_flags, 7, "epic joinable flags 7")
@@ -2582,6 +2720,8 @@ function TESTS.colors_and_hint_gating()
 	ENV.eq(by.EpicIdle.invite_flags, 1, "epic online idle flags 1")
 	ENV.eq(by.EpicJoin.label, "EpicJoin (Epic)", "epic label suffix")
 	ENV.eq(by.EpicJoin.channel, "epic", "epic row channel")
+	ENV.eq(by.Joinable.channel, "steam", "steam rows merged into invite list")
+	ENV.eq(by.Off, nil, "offline Steam friend still excluded")
 	-- filter updates only hide the crumb and never write text_crumb
 	ENV.HEADER:set_crumb("OLD")
 	H.crumbs = {}
@@ -2628,19 +2768,25 @@ function TESTS.hint_mouse_click_merged()
 	ENV.call("pause_invite_friends_mouse_click", 0, 804)
 	ENV.truthy(ENV.has_transition("pop", 1), "Esc hint click pops screen")
 	ENV.eq(#H.gamercard, 0, "no gamercard from any hint")
-	-- separate Steam invite list has only Esc hint: clicking hint 2 does nothing
+	-- combined invite list also has the 4 hints; clicking F2 filters it too
 	S.invite_channel = "steam"
 	pause_init(ENV.getg("COOP_INVITE_LIST"))
 	ENV.call("pause_invite_friends_do_responder")
-	ENV.eq(#ENV.HINTBAR.hints, 1, "separate invite list hint bar has one entry")
+	ENV.eq(#ENV.HINTBAR.hints, 4, "combined invite list hint bar has four entries")
 	ENV.clear_events()
-	ENV.hint_targets[805] = 2
+	ENV.hint_targets[805] = 3
 	S.list_filter = "all"
 	ENV.call("pause_invite_friends_mouse_click", 0, 805)
-	ENV.eq(S.list_filter, "all", "hint 2 click on separate invite list is a no-op")
-	ENV.eq(#H.gamercard, 0, "no gamercard on separate invite list hint click")
-	ENV.eq(#H.pops, 0, "no pop on ignored hint")
-	ENV.eq(#H.locks, 0, "no lock change on ignored hint")
+	ENV.eq(S.list_filter, "steam", "hint 3 click on combined invite list filters to Steam")
+	ENV.eq(#ENV.LIST.drawn, 1, "combined invite list narrowed to steam row")
+	ENV.eq(ENV.LIST.drawn[1].channel, "steam", "combined invite filtered row steam")
+	ENV.eq(#H.gamercard, 0, "no gamercard on combined invite list hint click")
+	ENV.eq(#H.pops, 0, "no pop on filter hint")
+	ENV.eq(#H.locks, 0, "no lock change on filter hint")
+	ENV.hint_targets[806] = 2
+	ENV.call("pause_invite_friends_mouse_click", 0, 806)
+	ENV.eq(S.list_filter, "all", "hint 2 click on combined invite list restores all")
+	ENV.eq(#ENV.LIST.drawn, 2, "combined invite rows restored")
 end
 
 -- SR4 Fix: regular Options -> SR4 FIX submenu (language / subtitles / startup).
@@ -3651,11 +3797,11 @@ function TESTS.pause_coop_dialog_info()
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 10, "mode row selected")
 	local mode_info = ENV.coop_info()
-	ENV.eq(mode_info, "Online mode: auto, Steam or EOS. Restart required.", "coop mode description unchanged EN")
+	ENV.eq(mode_info, "Online mode: auto, Steam or EOS. Applies immediately.", "coop mode description EN")
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 11, "stability row selected")
 	local stab_info = ENV.coop_info()
-	ENV.eq(stab_info, "Stability patches: crashes, disconnects, loading. Saved.", "coop stability description unchanged EN")
+	ENV.eq(stab_info, "Stability patches: crashes, disconnects, loading.", "coop stability description EN")
 	-- X confirmation clears the info line immediately before the dialog
 	ENV.clear_events()
 	ENV.call("pause_co_op_menu_button_x")
@@ -3678,7 +3824,7 @@ function TESTS.pause_coop_dialog_info()
 	ENV.eq(CFG.mode, "auto", "confirm resets mode")
 	ENV.eq(ENV.LIST:get_id(), 11, "confirm keeps stability row selected")
 	ENV.eq(ENV.coop_info(), stab_info, "confirm restores info line after rebuild")
-	ENV.eq(ENV.coop_info(), "Stability patches: crashes, disconnects, loading. Saved.", "restored description exact")
+	ENV.eq(ENV.coop_info(), "Stability patches: crashes, disconnects, loading.", "restored description exact")
 	-- apply failure: redraw/refresh, clear info, then dialog with callback
 	CONF.cfg_save_ok = false
 	ENV.clear_events()
@@ -3726,9 +3872,9 @@ function TESTS.pause_coop_dialog_info()
 	ENV.LIST:set_selection(find_row_index(11))
 	ENV.call("Sr4_coop_dialog_closed", 0, 0)
 	ENV.eq(ENV.coop_info(), stab_info, "info restored on stability row before stale test")
-	local steam_pos = find_row_index(8)
-	ENV.truthy(steam_pos ~= nil, "steam invite row present")
-	ENV.LIST:set_selection(steam_pos)
+	local invite_pos = find_row_index(1)
+	ENV.truthy(invite_pos ~= nil, "combined invite row present")
+	ENV.LIST:set_selection(invite_pos)
 	ENV.eq(ENV.coop_info(), stab_info, "info line still shows previous row before invite check")
 	CONF.connected_network = false
 	ENV.clear_events()
@@ -3746,7 +3892,7 @@ function TESTS.pause_coop_dialog_info()
 	ENV.LIST:set_selection(find_row_index(11))
 	ENV.call("Sr4_coop_dialog_closed", 0, 0)
 	ENV.eq(ENV.coop_info(), stab_info, "info refreshed on stability row")
-	ENV.LIST:set_selection(find_row_index(9))
+	ENV.LIST:set_selection(invite_pos)
 	CONF.connected_service = false
 	ENV.clear_events()
 	ENV.call("pause_co_op_menu_button_a")
@@ -3764,7 +3910,7 @@ function TESTS.pause_coop_dialog_info()
 	ENV.LIST:set_selection(find_row_index(11))
 	ENV.call("Sr4_coop_dialog_closed", 0, 0)
 	ENV.eq(ENV.coop_info(), stab_info, "info refreshed again before signed-in check")
-	ENV.LIST:set_selection(steam_pos)
+	ENV.LIST:set_selection(invite_pos)
 	ENV.clear_events()
 	ENV.call("pause_co_op_menu_button_a")
 	ENV.eq(#H.dialogs, 1, "not signed in dialog")
@@ -3785,7 +3931,7 @@ function TESTS.pause_coop_dialog_info()
 	CONF.steam_available = true
 	FRIENDS = { { name = "Fail", tag = "500", online = true, joinable = true, invite_ok = false } }
 	ENV.call("pause_co_op_menu_init")
-	ENV.LIST:set_selection(find_row_index(8))
+	ENV.LIST:set_selection(find_row_index(1))
 	ENV.setg("Coop_connect_operation", ENV.getg("COOP_ONLINE_JOIN_LIST"))
 	ENV.clear_events()
 	ENV.call("pause_co_op_menu_button_a")
@@ -4085,11 +4231,11 @@ function TESTS.loc_refresh_pause_coop_and_invite()
 	pause_init(ENV.getg("COOP_INVITE_LIST"))
 	ENV.eq(S.invite_active, true, "invite init marks screen active")
 	ENV.eq(S.loc_epoch, 31, "invite init syncs epoch")
-	ENV.eq(ENV.HEADER.text, "INVITE EPIC FRIENDS", "invite header before refresh")
+	ENV.eq(ENV.HEADER.text, "COOP_MENU_INVITE", "invite header before refresh is native tag")
 	ENV.trl = function(en, uk) return "FR:" .. en end
 	ENV.clear_events()
 	ENV.call("Sr4_invite_loc_refresh")
-	ENV.eq(ENV.HEADER.text, "FR:INVITE EPIC FRIENDS", "invite refresh localizes header")
+	ENV.eq(ENV.HEADER.text, "COOP_MENU_INVITE", "invite refresh keeps native header tag")
 	ENV.truthy(#H.search_show >= 1, "invite refresh reshows search placeholder")
 	ENV.eq(H.search_show[#H.search_show].placeholder, "FR:Search friends...", "invite refresh placeholder localized")
 	ENV.eq(H.search_show[#H.search_show].w, 826, "invite refresh keeps search width")
@@ -4118,15 +4264,16 @@ function TESTS.loc_refresh_frontend_top_and_lobby()
 	local S = ENV.getg("Sr4_state")
 	ENV.eq(S.coop_top_active, true, "coop top init marks screen active")
 	ENV.eq(S.loc_epoch, 40, "coop top init syncs epoch")
-	-- select the 4th row (co-op options) to verify selection preservation
+	-- select the co-op options row (3rd row in Steam mode) to verify selection preservation
 	top_select(4)
 	ENV.trl = function(en, uk) return "FR:" .. en end
 	ENV.clear_events()
 	ENV.call("Sr4_coop_top_loc_refresh")
 	ENV.truthy(#H.draws >= 1, "coop top refresh redraws list")
-	ENV.eq(ENV.LIST.drawn[1].label, "FR:STEAM ONLINE", "coop top refresh relabels Steam row")
+	ENV.eq(ENV.LIST.drawn[1].label, "MAINMENU_ONLINE_GAME", "coop top refresh keeps native online row tag")
 	ENV.eq(ENV.HEADER.text, "MAINMENU_COOP", "coop top refresh keeps native header tag")
-	ENV.eq(ENV.LIST:get_selection(), 4, "coop top refresh preserves selection")
+	ENV.eq(ENV.LIST:get_selection(), 3, "coop top refresh preserves selection")
+	ENV.eq(ENV.LIST:get_id(), 4, "coop top refresh preserves selected options row")
 	ENV.eq(#ENV.HINTBAR.hints, 1, "coop top refresh restores single back hint")
 	ENV.eq(ENV.HINTBAR.hints[1][2], "MENU_BACK", "coop top refresh back hint tag")
 	ENV.truthy(ENV.obj_prop("logged_in_text", "visible") ~= nil, "coop top refresh updates tooltip slot")

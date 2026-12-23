@@ -14,7 +14,7 @@
  *   stability = 1 | 0     (default 1; low-risk co-op/mission stability patches)
  *   loading   = 1 | 0     (default see SR4_DEFAULT_LOADING_PATCHES; low-risk scheduler/join polling)
  *   loading_async = 1 | 0 (default 0; experimental async-cfile set 1A: overlapped cf_open + read pool)
- *   diagnostics = 1 | 0   (default 0; saved diagnostics preference for logging hooks)
+ *   diagnostics = 1 | 0   (default 0; extra network/loading [DIA] lines in sr4_fix.log, applied live)
  * [log]
  *   verbose = 1 | 0       (default 0; DEBUG lines in sr4_fix.log)
  * [ui]
@@ -32,10 +32,13 @@
  *     on whatever the language)
  *   skip_boot    = 0 | 1 (default 0; 1 = skip the startup loading screen)
  *
- * stability, loading, loading_async, verbose and subtitles_en are applied
- * immediately from the in-game settings screen; mode and skip_boot take effect
- * on the next launch (diagnostics is saved and live-read by hooks that query
- * it). Language changes switch the loaded engine tables live via
+ * stability, loading, loading_async, diagnostics, verbose and subtitles_en are
+ * applied immediately from the in-game settings screen; mode is also switched
+ * live through the native online shutdown/reinit (the saved value still
+ * applies at the next launch if a live switch is refused during an active
+ * co-op session); only skip_boot takes effect solely on the next launch.
+ * diagnostics enables the extra [DIA] network/loading log lines live.
+ * Language changes switch the loaded engine tables live via
  * sr4_loc_switch_engine_language(); if the build-locked signatures/data do not
  * match, the value is still saved and takes effect at the next launch.
  */
@@ -88,6 +91,10 @@ int sr4_lang_engine_index(int lang);
 /* Updates g_sr4_cfg and rewrites sr4fix.ini. Returns 1 when the value was
  * accepted and the file was saved, 0 on unknown key/invalid value/save error. */
 int sr4_config_set(const char *key, const char *value);
+/* Result of the last live [online] mode switch attempted by sr4_config_set:
+ * SR4_ONLINE_APPLY_NA (0: no live layer / mode unchanged), OK (1), BLOCKED
+ * (-1) or FAILED (-2). Used by the settings UI to show the right warning. */
+int sr4_config_last_mode_apply(void);
 /* Persists the current g_sr4_cfg values to sr4fix.ini (preserving unrelated
  * lines/comments). Returns 1 on success. */
 int sr4_config_save(void);

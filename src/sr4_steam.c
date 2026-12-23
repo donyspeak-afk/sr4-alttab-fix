@@ -836,6 +836,8 @@ int sr4_steam_p2p_send(uint64_t remote_steamid, const void *data, int len, int r
     else if (reliability_mode == 2) w.rel = 2;
     else w.rel = 0;
     if (len > 0) memcpy(w.data, data, (size_t)len);
+    sr4_log_diag("steam p2p: send queued len=%d rel=%d remote=%x:%x", len, w.rel,
+                 (unsigned)(remote_steamid >> 32), (unsigned)remote_steamid);
     return p2pwq_push(&w);
 }
 
@@ -2033,7 +2035,8 @@ static void service_pending(uint64_t now) {
 /* ------------------------------------------------------------------ readiness */
 
 static void set_state(int st) {
-    InterlockedExchange(&g_state, st);
+    int prev = (int)InterlockedExchange(&g_state, st);
+    if (prev != st) sr4_log_diag("steam shim: state %d -> %d", prev, st);
 }
 
 int sr4_steam_state(void) {
@@ -2225,6 +2228,7 @@ void sr4_steam_tick(void) {
         Sr4EvRaw raw;
         int budget = SR4_EV_RING;
         while (budget-- > 0 && pop_raw(&raw)) {
+            sr4_log_diag("steam shim: raw event type=%d size=%d", raw.type, raw.size);
             handle_raw_event(&raw);
             if (sr4_steam_state() != SR4_STEAM_READY) return;
         }
@@ -2270,12 +2274,16 @@ void sr4_steam_poll(void) {
                 int channel = d[1];
                 int plen = d[2] | (d[3] << 8);
                 if (plen == sz - 4) {
+                    sr4_log_diag("steam p2p: recv len=%d ch=%d remote=%x:%x", plen, channel,
+                                 (unsigned)(remote >> 32), (unsigned)remote);
                     sr4_eos_steam_packet(remote, channel, d + 4, plen);
                 } else {
                     sr4_log(SR4_LOG_DEBUG, "steam p2p: frame length mismatch (%d vs %d)", plen, sz - 4);
+                    sr4_log_diag("steam p2p: malformed frame len=%d vs %d", plen, sz - 4);
                 }
             } else {
                 sr4_log(SR4_LOG_DEBUG, "steam p2p: dropped malformed message (%d bytes)", sz);
+                sr4_log_diag("steam p2p: dropped malformed message (%d bytes)", sz);
             }
             if (m->m_pfnRelease) m->m_pfnRelease(m);
             else if (g_api.SteamNetworkingMessage_t_Release) g_api.SteamNetworkingMessage_t_Release(m);

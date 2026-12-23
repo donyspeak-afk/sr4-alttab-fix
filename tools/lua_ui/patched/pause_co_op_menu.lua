@@ -8,8 +8,6 @@ local ID_FF							= 4
 local ID_VIEW_GAMERCARD			= 5
 local ID_CHECK_MESSAGES 		= 6
 local ID_DISABLE_XPLAY          = 7 -- DSFL p.wuttke: Option to disable cross-play for Epic build
-local ID_INVITE_STEAM           = 8 -- SR4 Fix: Steam friends invite entry
-local ID_INVITE_EPIC            = 9 -- SR4 Fix: Epic friends invite entry
 local ID_CFG_MODE               = 10 -- SR4 Fix: sr4fix.ini online mode
 local ID_CFG_STABILITY          = 11 -- SR4 Fix: sr4fix.ini stability patches
 local ID_CFG_LOADING            = 12 -- SR4 Fix: sr4fix.ini loading patches
@@ -78,9 +76,10 @@ local Tween_done = true
 
 local Co_op_monitor_thread_h = -1
 
--- BEGIN SR4 Fix: in-game sr4fix.ini settings + separate Steam/Epic invite rows
--- Local helpers are defined after all file locals so they close over
--- Data / List / Input_tracker / Mouse_input_tracker / Screen_width.
+-- BEGIN SR4 Fix: in-game sr4fix.ini settings (all applied live) + combined
+-- Steam/Epic invite row. Local helpers are defined after all file locals so
+-- they close over Data / List / Input_tracker / Mouse_input_tracker /
+-- Screen_width.
 local function Sr4_cfg_values(key)
 	if key == "mode" then
 		-- Only offer backends that are actually available (auto always works).
@@ -155,16 +154,6 @@ local function Sr4_make_cfg_row(id, label_en, label_uk, key)
 	}
 end
 
-local function Sr4_make_invite_row(id, label_en, label_uk, disabled)
-	return {
-		type = TYPE_BUTTON,
-		label = Sr4_trl(label_en, label_uk),
-		id = id,
-		disabled = disabled,
-		toggle_disabled = disabled,
-	}
-end
-
 local function Sr4_is_cfg_id(id)
 	return id == ID_CFG_MODE or id == ID_CFG_STABILITY or id == ID_CFG_LOADING
 		or id == ID_CFG_LOADING_ASYNC or id == ID_CFG_DIAGNOSTICS or id == ID_CFG_VERBOSE
@@ -192,23 +181,23 @@ end
 -- Kept short so the description and key hints fit on the bottom info line.
 local function Sr4_cfg_description(id)
 	if id == ID_CFG_MODE then
-		return Sr4_L("Online mode: auto, Steam or EOS. Restart required.",
-			"Мережевий режим: auto, Steam чи EOS. Перезапуск.")
+		return Sr4_L("Online mode: auto, Steam or EOS. Applies immediately.",
+			"Мережевий режим: auto, Steam чи EOS. Діє одразу.")
 	elseif id == ID_CFG_STABILITY then
-		return Sr4_L("Stability patches: crashes, disconnects, loading. Saved.",
-			"Стабільність: збої, розриви, завантаження. Збережено.")
+		return Sr4_L("Stability patches: crashes, disconnects, loading.",
+			"Стабільність: збої, розриви, завантаження.")
 	elseif id == ID_CFG_LOADING then
-		return Sr4_L("Loading patches: mods and cross-play missions. Saved.",
-			"Патчі завантаження: моди й крос-плей. Збережено.")
+		return Sr4_L("Loading patches: mods and cross-play missions.",
+			"Патчі завантаження: моди й крос-плей.")
 	elseif id == ID_CFG_LOADING_ASYNC then
-		return Sr4_L("Async loading: experimental background missions. Saved.",
-			"Асинхронне завантаження: фонові місії. Збережено.")
+		return Sr4_L("Async loading: experimental background missions.",
+			"Асинхронне завантаження: фонові місії.")
 	elseif id == ID_CFG_DIAGNOSTICS then
-		return Sr4_L("Diagnostics: extra network and loading log details. Saved.",
-			"Діагностика: деталі мережі й завантаження. Збережено.")
+		return Sr4_L("Diagnostics: extra network and loading log details.",
+			"Діагностика: деталі мережі й завантаження.")
 	elseif id == ID_CFG_VERBOSE then
-		return Sr4_L("Verbose log: detailed SR4 Fix messages in log. Saved.",
-			"Детальний журнал: повідомлення SR4 Fix. Збережено.")
+		return Sr4_L("Verbose log: detailed SR4 Fix messages in log.",
+			"Детальний журнал: повідомлення SR4 Fix.")
 	end
 	return ""
 end
@@ -492,6 +481,22 @@ local function Sr4_cfg_reset_defaults()
 		{ "diagnostics", "0" },
 		{ "verbose", "0" },
 	}
+	local cur_id = nil
+	if List ~= nil and List.get_id ~= nil then
+		cur_id = List:get_id()
+	end
+	if coop_is_active ~= nil and coop_is_active() and sr4fix_cfg_get ~= nil and sr4fix_cfg_get("mode") ~= "auto" then
+		-- Online mode is switched through the native online shutdown/reinit
+		-- and cannot change while a co-op session is active: keep all values.
+		pause_co_op_build_data()
+		Sr4_coop_after_data_change(cur_id)
+		Sr4_coop_info("")
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Online mode cannot be changed during a co-op session. Leave the session and try again.",
+			"Мережевий режим не можна змінити під час кооперативної сесії. Вийдіть із сесії та спробуйте ще раз."),
+			nil, nil, "Sr4_coop_dialog_closed")
+		return
+	end
 	local ok = true
 	if sr4fix_cfg_set ~= nil then
 		for i = 1, #defaults do
@@ -501,10 +506,6 @@ local function Sr4_cfg_reset_defaults()
 		end
 	else
 		ok = false
-	end
-	local cur_id = nil
-	if List ~= nil and List.get_id ~= nil then
-		cur_id = List:get_id()
 	end
 	pause_co_op_build_data()
 	Sr4_coop_after_data_change(cur_id)
@@ -520,6 +521,17 @@ end
 function Sr4_apply_cfg_option(id)
 	local key = Sr4_cfg_key_for_id(id)
 	if key == nil then
+		return
+	end
+	if key == "mode" and coop_is_active ~= nil and coop_is_active() then
+		-- Native online shutdown/reinit cannot run inside an active co-op
+		-- session; put the row back and tell the player instead of switching.
+		Sr4_cfg_after_change()
+		Sr4_coop_info("")
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Online mode cannot be changed during a co-op session. Leave the session and try again.",
+			"Мережевий режим не можна змінити під час кооперативної сесії. Вийдіть із сесії та спробуйте ще раз."),
+			nil, nil, "Sr4_coop_dialog_closed")
 		return
 	end
 	local item = List:get_data_from_id(id)
@@ -546,11 +558,25 @@ function Sr4_apply_cfg_option(id)
 	end
 	Sr4_cfg_after_change()
 	if not ok then
+		local switch_failed = false
+		if key == "mode" and sr4fix_mode_switch_status ~= nil then
+			local st = sr4fix_mode_switch_status()
+			if type(st) == "number" and st < 0 then
+				switch_failed = true
+			end
+		end
 		Sr4_coop_info("")
-		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
-			"Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.",
-			"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."),
-			nil, nil, "Sr4_coop_dialog_closed")
+		if switch_failed then
+			dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+				"Could not switch the online mode. The previous mode was kept.",
+				"Не вдалося перемкнути мережевий режим. Залишено попередній режим."),
+				nil, nil, "Sr4_coop_dialog_closed")
+		else
+			dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+				"Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.",
+				"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."),
+				nil, nil, "Sr4_coop_dialog_closed")
+		end
 		return
 	end
 end
@@ -637,27 +663,16 @@ function pause_co_op_build_data()
 		end
 
 	else
-		-- In Game, coop not started
+		-- In Game, coop not started (SR4 Fix: the native Invite row opens the
+		-- combined Steam + Epic invite list on every platform).
 		if not game_is_syslink() and game_get_platform() ~= "NX64" and game_get_sub_platform() ~= "PCGP" then
-			if game_get_platform() == "PC" then
-				-- SR4 Fix: explicit Steam / Epic invite entries, shown only when
-				-- that backend/store is available in this session.
-				local can_invite = (game_is_joinable() ~= false)
-				if Sr4_is_steam_mode() or Sr4_steam_available() then
-					Data[#Data + 1] = Sr4_make_invite_row(ID_INVITE_STEAM, "INVITE STEAM FRIENDS", "ЗАПРОСИТИ ДРУЗІВ STEAM", not can_invite)
-				end
-				if (not Sr4_is_steam_mode()) and Sr4_eos_available() then
-					Data[#Data + 1] = Sr4_make_invite_row(ID_INVITE_EPIC, "INVITE EPIC FRIENDS", "ЗАПРОСИТИ ДРУЗІВ EPIC", not can_invite)
-				end
+			Data[#Data + 1] = Invite_button
+			if game_is_joinable() == false then
+				Data[#Data].disabled = true
+				Data[#Data].toggle_disabled = true
 			else
-				Data[#Data + 1] = Invite_button
-				if game_is_joinable() == false then
-					Data[#Data].disabled = true
-					Data[#Data].toggle_disabled = true
-				else
-					Data[#Data].disabled = false
-					Data[#Data].toggle_disabled = false
-				end
+				Data[#Data].disabled = false
+				Data[#Data].toggle_disabled = false
 			end
 		end
 		if game_get_platform() ~= "NX64" and game_get_sub_platform() ~= "PCGP" then -- DSFL n.pfaff: remove privacy choice
@@ -673,7 +688,7 @@ function pause_co_op_build_data()
 	-- END DSFL
 
 	-- BEGIN SR4 Fix: sr4fix.ini settings editable in-game (native Settings style:
-	-- saved immediately; mode applies after restart, everything else live).
+	-- saved immediately and applied live).
 	if game_get_platform() == "PC" then
 		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_MODE, "ONLINE MODE", "МЕРЕЖЕВИЙ РЕЖИМ", "mode")
 		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_STABILITY, "STABILITY PATCHES", "ПАТЧІ СТАБІЛЬНОСТІ", "stability")
@@ -846,30 +861,13 @@ function pause_co_op_menu_button_a(event, acceleration)
 		
 		current_id = List:get_id()
 		menu_common_stack_add(current_id)
-		if current_id == ID_INVITE_STEAM then
-			-- SR4 Fix: Steam friends invite only (Steam overlay opens on the invite screen).
-			if Sr4_invite_checks("steam") == false then
+		if current_id == ID_INVITE then
+			-- SR4 Fix: one combined invite row opens the merged Steam + Epic
+			-- friends list; the primary backend validates sign-in.
+			Sr4_state.invite_channel = ""
+			if Sr4_invite_checks(Sr4_invite_channel()) == false then
 				return
 			end
-			Sr4_state.invite_channel = "steam"
-			Coop_connect_operation = COOP_INVITE_LIST
-			Sr4_coop_push_invite()
-			return
-		elseif current_id == ID_INVITE_EPIC then
-			-- SR4 Fix: Epic friends invite only (EOS friends overlay opens on the invite screen).
-			if Sr4_invite_checks("epic") == false then
-				return
-			end
-			Sr4_state.invite_channel = "epic"
-			Coop_connect_operation = COOP_INVITE_LIST
-			Sr4_coop_push_invite()
-			return
-		elseif current_id == ID_INVITE then
-			-- Legacy single invite row (non-PC platforms).
-			if Sr4_invite_checks("epic") == false then
-				return
-			end
-			Sr4_state.invite_channel = Sr4_invite_channel()
 			Coop_connect_operation = COOP_INVITE_LIST
 			Sr4_coop_push_invite()
 			return
@@ -1377,15 +1375,15 @@ function Sr4_apply_colors()
 end
 
 -- Native keycap hint bar data for friend lists: Esc BACK always, plus
--- F1 ALL / F2 STEAM / F3 EPIC only on the common lists when both backends
--- are available (allow_filter == true). Third tuple element is the PC keycap
--- text drawn by Vdo_hint_button:pc_set_key_text.
+-- F1 ALL / F2 STEAM / F3 EPIC on the combined friend lists (join, invite,
+-- lobby invite) on PC (allow_filter == true). Third tuple element is the PC
+-- keycap text drawn by Vdo_hint_button:pc_set_key_text.
 function Sr4_invite_hint_data(allow_filter)
 	Sr4_apply_colors()
 	local hint_data = {
 		{CTRL_MENU_BUTTON_B, "MENU_BACK"},
 	}
-	if allow_filter == true and Sr4_filter_has_both() then
+	if allow_filter == true then
 		hint_data[#hint_data + 1] = {CTRL_BUTTON_X, Sr4_trl("ALL", "УСІ"), "F1"}
 		hint_data[#hint_data + 1] = {CTRL_BUTTON_Y, Sr4_trl("STEAM", "STEAM"), "F2"}
 		hint_data[#hint_data + 1] = {CTRL_BUTTON_LB, Sr4_trl("EPIC", "EPIC"), "F3"}
@@ -1420,9 +1418,11 @@ function Sr4_eos_available()
 	return Sr4_epic_available()
 end
 
--- Friend list filter for the merged lists (Join list + lobby invite sub-view):
--- "all" = Steam + Epic, "steam" = Steam only, "epic" = Epic only.
--- Separate Steam/Epic invite screens ignore the filter (never cross-list).
+-- Combined friend lists (invite, join, lobby invite) show Steam and Epic rows
+-- in one mixed list; F1/F2/F3 narrow it. "all" = Steam + Epic, "steam" = Steam
+-- only, "epic" = Epic only; the filter works even when only one backend is
+-- active in this process (the other channel then lists as empty). Kept as an
+-- informational helper: the filters themselves are never gated on it.
 function Sr4_filter_has_both()
 	local steam_ok = Sr4_is_steam_mode() or Sr4_steam_available()
 	local epic_ok = (not Sr4_is_steam_mode()) and (Sr4_epic_available() or game_is_pc_epicstore() == true)
@@ -1441,19 +1441,12 @@ function Sr4_filter_set(f)
 	if f ~= "steam" and f ~= "epic" then
 		f = "all"
 	end
-	if not Sr4_filter_has_both() then
-		f = "all"
-	end
 	Sr4_state.list_filter = f
 	return f
 end
 
 function Sr4_filter_cycle()
 	local f = Sr4_filter_state()
-	if not Sr4_filter_has_both() then
-		Sr4_state.list_filter = "all"
-		return "all"
-	end
 	if f == "all" then
 		f = "steam"
 	elseif f == "steam" then
@@ -1492,9 +1485,9 @@ function Sr4_update_filter_crumb(allow)
 	end
 end
 
--- Channel of an open invite list ("steam" or "epic"). Explicitly chosen by
--- the Steam/Epic invite rows in pause_co_op_menu; falls back to mode/coop
--- channel when the screen was pushed from elsewhere.
+-- Primary online channel for the combined lists ("steam" or "epic"): used
+-- only to pick which native friends overlay opens. EOS passthrough mode uses
+-- the Epic overlay, Steam-native (shim) mode uses the Steam overlay.
 function Sr4_invite_channel()
 	local ch = Sr4_state.invite_channel
 	if ch == "steam" then
@@ -1517,8 +1510,7 @@ function Sr4_invite_channel()
 	return "epic"
 end
 
--- Channel used for the lobby invite sub-view overlay: follows the online
--- entry row chosen in the main menu (Steam/Epic), mode fallback = Epic.
+-- Overlay channel for the lobby invite sub-view (same primary rule).
 function Sr4_lobby_invite_channel()
 	if Sr4_is_steam_mode() then
 		return "steam"
@@ -1542,14 +1534,16 @@ function Sr4_open_overlay_for_channel(ch)
 	return false
 end
 
-function Sr4_notice_steam_unavailable()
-	return Sr4_trl("Steam is not available. Start Steam and launch the game through Steam, or set mode=eos in sr4fix.ini to play through Epic Online Services.",
-		"Steam недоступний. Запустіть Steam і гру через Steam або встановіть mode=eos у sr4fix.ini, щоб грати через Epic Online Services.")
+function Sr4_online_available()
+	if Sr4_is_steam_mode() then
+		return Sr4_steam_available()
+	end
+	return Sr4_steam_available() or Sr4_epic_available() or game_is_pc_epicstore() == true
 end
 
-function Sr4_notice_epic_unavailable()
-	return Sr4_trl("Epic Online Services is disabled while sr4fix.ini uses mode=steam. To play with Epic Games friends or cross-play, set mode=eos in sr4fix.ini and restart the game.",
-		"Epic Online Services вимкнено, поки sr4fix.ini діє mode=steam. Щоб грати з друзями з Epic чи в крос-плеї, встановіть mode=eos у sr4fix.ini і перезапустіть гру.")
+function Sr4_notice_online_unavailable()
+	return Sr4_trl("No online service is available. Start Steam or Epic Games and launch the game, or change Online Mode in CO-OP Options.",
+		"Онлайн-сервіс недоступний. Запустіть Steam чи Epic Games і гру або змініть мережевий режим у налаштуваннях кооперативу.")
 end
 
 local function Sr4_steam_friend_rank(row, list_kind)
@@ -1648,7 +1642,7 @@ function Sr4_append_steam_friend_rows(data, count, list_kind, merge_labels)
 		end
 	end
 	local friend_count = 0
-	if list_kind == "join" or list_kind == "merged" then
+	if list_kind == "join" or list_kind == "merged" or list_kind == "invite" then
 		if not Sr4_filter_allows("steam") then
 			return count
 		end
@@ -1707,7 +1701,7 @@ function Sr4_append_epic_friend_rows(data, count, list_kind)
 			count = count + 1
 		end
 	end
-	if list_kind == "join" or list_kind == "merged" then
+	if list_kind == "join" or list_kind == "merged" or list_kind == "invite" then
 		if not Sr4_filter_allows("epic") then
 			return count
 		end

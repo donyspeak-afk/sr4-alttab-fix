@@ -9,6 +9,17 @@
 #include "sr4_log.h"
 
 volatile LONG g_sr4_backend = SR4_BACKEND_NONE;
+static Sr4OnlineModeSwitchFn g_mode_switch = NULL;
+
+void sr4_online_set_mode_switch(Sr4OnlineModeSwitchFn fn) {
+    InterlockedExchangePointer((PVOID volatile *)&g_mode_switch, (PVOID)fn);
+}
+
+int sr4_online_apply_mode(int mode) {
+    Sr4OnlineModeSwitchFn fn = (Sr4OnlineModeSwitchFn)InterlockedCompareExchangePointer((PVOID volatile *)&g_mode_switch, NULL, NULL);
+    if (!fn) return SR4_ONLINE_APPLY_NA;
+    return fn(mode);
+}
 
 const char *sr4_online_backend_name(int backend) {
     switch (backend) {
@@ -78,13 +89,10 @@ static int cmdline_has_epic_markers(void) {
     return 0;
 }
 
-int sr4_online_select_backend(void) {
-    LONG cur = g_sr4_backend;
-    int backend = SR4_BACKEND_NONE;
-    const char *why = "";
+static int compute_backend(const char **why_out) {
     int epic_marker, steam_marker;
-
-    if (cur != SR4_BACKEND_NONE) return (int)cur;
+    int backend;
+    const char *why;
 
     epic_marker = cmdline_has_epic_markers();
     steam_marker = env_is("SteamClientLaunch", "1") ||
@@ -114,6 +122,29 @@ int sr4_online_select_backend(void) {
         backend = SR4_BACKEND_STEAM;
         why = "auto: no Epic markers (default Steam-native)";
     }
+    if (why_out) *why_out = why;
+    return backend;
+}
+
+int sr4_online_resolve_backend(void) {
+    return compute_backend(NULL);
+}
+
+int sr4_online_select_backend(void) {
+    LONG cur = g_sr4_backend;
+    int backend = SR4_BACKEND_NONE;
+    const char *why = "";
+    int epic_marker, steam_marker;
+
+    if (cur != SR4_BACKEND_NONE) return (int)cur;
+
+    epic_marker = cmdline_has_epic_markers();
+    steam_marker = env_is("SteamClientLaunch", "1") ||
+                   env_is("SteamGameId", "206420") ||
+                   env_is("SteamAppId", "206420") ||
+                   env_nonempty("SteamClientDll") ||
+                   env_nonempty("SteamClientDll64");
+    backend = compute_backend(&why);
 
     if (InterlockedCompareExchange(&g_sr4_backend, backend, SR4_BACKEND_NONE) != SR4_BACKEND_NONE)
         return (int)g_sr4_backend;

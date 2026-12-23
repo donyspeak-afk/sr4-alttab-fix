@@ -22,7 +22,12 @@ void sr4_log_close(void);
 /* verbose: 0 = only INFO lines; 1 = INFO + DEBUG lines. */
 void sr4_log_set_verbose(int verbose);
 int  sr4_log_verbose(void);
+/* diagnostics: 0 = off; 1 = also emit [DIA] lines from sr4_log_diag()
+ * (network/lobby/P2P/loading diagnostics), independent of verbose. */
+void sr4_log_set_diag(int diag);
+int  sr4_log_diag_enabled(void);
 void sr4_log(int level, const char *fmt, ...);
+void sr4_log_diag(const char *fmt, ...);
 
 /* Writes a divider so several launches in one file are easy to tell apart. */
 void sr4_log_banner(const char *what, const char *version);

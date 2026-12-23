@@ -14,6 +14,7 @@
 static SRWLOCK g_log_lock = SRWLOCK_INIT;
 static HANDLE g_log_handle = INVALID_HANDLE_VALUE;
 static int g_log_verbose = 0;
+static int g_log_diag = 0;
 
 void sr4_log_open(void) {
     wchar_t exe[MAX_PATH];
@@ -47,6 +48,8 @@ void sr4_log_close(void) {
 
 void sr4_log_set_verbose(int verbose) { g_log_verbose = verbose ? 1 : 0; }
 int sr4_log_verbose(void) { return g_log_verbose; }
+void sr4_log_set_diag(int diag) { g_log_diag = diag ? 1 : 0; }
+int sr4_log_diag_enabled(void) { return g_log_diag; }
 
 static void sr4_log_write(const char *text, int len) {
     DWORD written = 0;
@@ -55,16 +58,12 @@ static void sr4_log_write(const char *text, int len) {
     WriteFile(g_log_handle, text, (DWORD)len, &written, NULL);
 }
 
-void sr4_log(int level, const char *fmt, ...) {
+static void sr4_log_vwrite(const char *tag, const char *fmt, va_list ap) {
     char msg[1024];
     char line[1200];
     SYSTEMTIME st;
-    va_list ap;
     int mlen, hlen;
-    if (level > g_log_verbose) return;
-    va_start(ap, fmt);
     mlen = wvsprintfA(msg, fmt, ap);
-    va_end(ap);
     if (mlen < 0) mlen = 0;
     if (mlen > (int)sizeof(msg) - 1) mlen = (int)sizeof(msg) - 1;
     msg[mlen] = 0;
@@ -72,8 +71,7 @@ void sr4_log(int level, const char *fmt, ...) {
     hlen = wsprintfA(line, "[%02u:%02u:%02u.%03u][%lu:%lu][%s] ",
                      (unsigned)st.wHour, (unsigned)st.wMinute, (unsigned)st.wSecond,
                      (unsigned)st.wMilliseconds, (unsigned long)GetCurrentProcessId(),
-                     (unsigned long)GetCurrentThreadId(),
-                     level == SR4_LOG_DEBUG ? "DBG" : "INF");
+                     (unsigned long)GetCurrentThreadId(), tag);
     if (hlen < 0) hlen = 0;
     if (hlen + mlen + 2 > (int)sizeof(line)) mlen = (int)sizeof(line) - hlen - 2;
     CopyMemory(line + hlen, msg, (size_t)mlen);
@@ -82,6 +80,22 @@ void sr4_log(int level, const char *fmt, ...) {
     AcquireSRWLockExclusive(&g_log_lock);
     sr4_log_write(line, hlen + mlen + 2);
     ReleaseSRWLockExclusive(&g_log_lock);
+}
+
+void sr4_log(int level, const char *fmt, ...) {
+    va_list ap;
+    if (level > g_log_verbose) return;
+    va_start(ap, fmt);
+    sr4_log_vwrite(level == SR4_LOG_DEBUG ? "DBG" : "INF", fmt, ap);
+    va_end(ap);
+}
+
+void sr4_log_diag(const char *fmt, ...) {
+    va_list ap;
+    if (!g_log_diag) return;
+    va_start(ap, fmt);
+    sr4_log_vwrite("DIA", fmt, ap);
+    va_end(ap);
 }
 
 void sr4_log_banner(const char *what, const char *version) {

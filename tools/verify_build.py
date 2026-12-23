@@ -316,6 +316,9 @@ def main():
         ("native_font_setup", 0xBF8AF0, "48 89 5c 24 10 48 89 6c 24 20 56 57 41 54 41 56 41 57 48 81 ec 50 04 00"),
         ("native_font_resolve_tex", 0xB7AC30, "4c 63 c1 85 c9 78 72 44 3b 05 8e a6 d9 05 7d 69 4c 8b 0d 91"),
         ("native_font_tex_op", 0xE2C9E0, "40 53 48 83 ec 20 0f b6 da 83 f9 ff 74 4f 0f ba e1 18 73 19 e8 37 c3 f6"),
+        # r136 startup display.ini reader detour target (src/sr4_display_fix.c):
+        # 17-byte RIP-free prologue, in-memory fullscreen resolution validation.
+        ("display_ini_reader", 0x9A5EC0, "4c 8b dc 55 57 48 8d 6c 24 88 48 81 ec 78 01 00 00"),
     ]
     for name, rva, hexpat in hook_checks:
         want = hx(hexpat)

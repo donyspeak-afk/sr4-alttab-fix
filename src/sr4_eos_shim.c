@@ -15,11 +15,33 @@
  * functions ignore RAX. The extra arguments are harmless: the real EOS
  * functions with fewer parameters simply ignore them, and the game always
  * passes the full set its call site provides. */
+static void eos_trace_line(int diag, const char *name, sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a4, sr4_u64 ret) {
+    /* sr4_log uses wvsprintfA: no 64-bit length modifiers, so print halves. */
+    if (diag) {
+        sr4_log_diag("eos %s(a1=%x:%x a2=%x:%x a3=%x:%x a4=%x:%x) -> %x:%x",
+                name,
+                (unsigned)(a1 >> 32), (unsigned)a1,
+                (unsigned)(a2 >> 32), (unsigned)a2,
+                (unsigned)(a3 >> 32), (unsigned)a3,
+                (unsigned)(a4 >> 32), (unsigned)a4,
+                (unsigned)(ret >> 32), (unsigned)ret);
+    } else {
+        sr4_log(SR4_LOG_DEBUG, "eos %s(a1=%x:%x a2=%x:%x a3=%x:%x a4=%x:%x) -> %x:%x",
+                name,
+                (unsigned)(a1 >> 32), (unsigned)a1,
+                (unsigned)(a2 >> 32), (unsigned)a2,
+                (unsigned)(a3 >> 32), (unsigned)a3,
+                (unsigned)(a4 >> 32), (unsigned)a4,
+                (unsigned)(ret >> 32), (unsigned)ret);
+    }
+}
+
 #define SR4_SHIM_WRAP(name, kind, rva) \
     static sr4_u64 wrap_##name(sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a4, \
                                sr4_u64 a5, sr4_u64 a6, sr4_u64 a7, sr4_u64 a8) { \
         sr4_u64 r = sh_##name(a1, a2, a3, a4, a5, a6, a7, a8); \
-        if (sr4_log_verbose()) sr4_eos_trace(#name, a1, a2, a3, a4, r); \
+        if (sr4_log_verbose()) eos_trace_line(0, #name, a1, a2, a3, a4, r); \
+        else if (sr4_log_diag_enabled()) eos_trace_line(1, #name, a1, a2, a3, a4, r); \
         return r; \
     }
 SR4_EOS_IMPORT_LIST(SR4_SHIM_WRAP)
@@ -47,14 +69,7 @@ static const int g_eos_count = (int)(sizeof(g_eos_iat) / sizeof(g_eos_iat[0]));
 static int g_eos_hooked = 0;
 
 void sr4_eos_trace(const char *name, sr4_u64 a1, sr4_u64 a2, sr4_u64 a3, sr4_u64 a4, sr4_u64 ret) {
-    /* sr4_log uses wvsprintfA: no 64-bit length modifiers, so print halves. */
-    sr4_log(SR4_LOG_DEBUG, "eos %s(a1=%x:%x a2=%x:%x a3=%x:%x a4=%x:%x) -> %x:%x",
-            name,
-            (unsigned)(a1 >> 32), (unsigned)a1,
-            (unsigned)(a2 >> 32), (unsigned)a2,
-            (unsigned)(a3 >> 32), (unsigned)a3,
-            (unsigned)(a4 >> 32), (unsigned)a4,
-            (unsigned)(ret >> 32), (unsigned)ret);
+    eos_trace_line(0, name, a1, a2, a3, a4, ret);
 }
 
 int sr4_eos_shim_install(void) {
