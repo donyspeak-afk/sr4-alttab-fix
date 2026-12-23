@@ -307,6 +307,13 @@ def main():
         ("font_setup_post_load", 0x233A00, "40 53 56 57 48 83 ec 50 0f 29 74 24 40 e8 4e 1f"),
         ("platform_detect", 0x999880, "b8 02 00 00 00 c3 cc cc cc cc cc cc cc cc cc cc 48 83 ec 48"),
         ("steam_lang_index", 0x9976C0, "48 83 ec 28 48 8d 0d d5 9e f7 00 ff 15 37 9f a6"),
+        # r134 native UK fonts (src/sr4_native_font.c): font loader detour
+        # target, VF3 setup (font pointer registry), texture handle resolver
+        # and D3D texture descriptor helper.
+        ("native_font_load", 0xBF8870, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20"),
+        ("native_font_setup", 0xBF8AF0, "48 89 5c 24 10 48 89 6c 24 20 56 57 41 54 41 56 41 57 48 81 ec 50 04 00"),
+        ("native_font_resolve_tex", 0xB7AC30, "4c 63 c1 85 c9 78 72 44 3b 05 8e a6 d9 05 7d 69 4c 8b 0d 91"),
+        ("native_font_tex_op", 0xE2C9E0, "40 53 48 83 ec 20 0f b6 da 83 f9 ff 74 4f 0f ba e1 18 73 19 e8 37 c3 f6"),
     ]
     for name, rva, hexpat in hook_checks:
         want = hx(hexpat)
@@ -395,7 +402,10 @@ def main():
     data_sections = [
         (".data", [0x1826368, 0x5F9FFFA, 0x71BD92B, 0x1824580, 0x1824570, 0x1824578,
                    0x1824590, 0x18245E8, 0x17D3744, 0x1826370, 0x1826378,
-                   0x19115A0, 0x1974A38, 0x1974A0C, 0x1976088, 0x71BE2C0]),
+                   0x19115A0, 0x1974A38, 0x1974A0C, 0x1976088, 0x71BE2C0,
+                   # r134 native UK fonts: font registry, registry count,
+                   # D3D11 device and immediate context globals.
+                   0x6AE7060, 0x6AE504C, 0x7667C70, 0x7667C78]),
         (".rdata", [0x1462CD8, 0x14614C0, 0x1462D30, 0x1462D2C, 0x1462D50, 0x1462CD0, 0x1462CF0]),
     ]
     for want_sec, rvas in data_sections:

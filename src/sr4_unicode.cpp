@@ -42,6 +42,9 @@
 #include "sr4_unicode.h"
 extern "C" {
 #include "sr4_hooks.h"
+#include "sr4_config.h"
+#include "sr4_uk_text.h"
+#include "sr4_native_font.h"
 }
 
 namespace {
@@ -366,6 +369,7 @@ bool g_d2d_tried = false;
 bool g_d2d_ready = false;
 volatile LONG g_draw_logged = 0;
 volatile LONG g_hook_logged = 0;
+volatile LONG g_uk_raw_overlay_logged = 0;
 volatile LONG g_blend_error_logged = 0;
 
 /* ------------------------------------------- ordered layer helpers (pure) */
@@ -649,6 +653,14 @@ static int stream_merge(const double *rec_keys, int nrec, const double *quad_key
 /* Engine language index (RVA 0x1826368): 0 = US (also used for uk/auto-US),
  * >0 = an official language whose le_strings are loaded in its own encoding
  * (Latin-1 for de/fr/es/it, VF3 glyph codes for ru/pl/jp). */
+/* True when the built-in Ukrainian localization is selected ([ui]
+ * language=uk). It swaps the engine's string tables to UK glyph-code strings
+ * drawn by the in-memory patched VF3 fonts (sr4_native_font.c) instead of raw
+ * Unicode, so UK runs in the closed glyph-code set are engine-native. */
+bool uk_mode() {
+    return g_sr4_cfg.ui_language == SR4_LANG_UK;
+}
+
 int engine_lang_index(void) {
     if (!g_base) return 0;
     return *(volatile int *)(g_base + kRvaLangIndex);
@@ -671,21 +683,42 @@ static bool font_index_valid(int font_idx) {
  * tables feed VF3 glyph codes through them, while mod/dynamic text can carry
  * real Unicode in the same styles, and the overlay's decode_glyph() maps
  * both to true Unicode for DirectWrite; a raw glyph lookup would treat a
- * Cyrillic code point as a JP glyph index. */
+ * Cyrillic code point as a JP glyph index.
+ * [ui] language=uk runs on engine index 0 (US base) with UK glyph-code strings
+ * handled by the patched fonts: a unit in the closed UK glyph-code set is
+ * native, any other non-ASCII unit (raw Unicode names etc.) needs the overlay. */
 bool char_is_native(unsigned int c, wchar_t next, int font_idx) {
     int adv = 0, cursor = 0;
     if (c < 0x80u) return true;
+    if (uk_mode()) return sr4_uk_is_glyph_code(c) != 0;
     if (font_idx < 0 || !g_glyph_lookup || !font_index_valid(font_idx)) return false;
     return g_glyph_lookup((wchar_t)c, next, &adv, &cursor, font_idx) >= 0;
 }
 
 /* Maps an engine glyph code back to its real Unicode character. Identity for
  * ASCII, for real Unicode (0x4B69E0 returns the input on a miss) and when no
- * official language is loaded. */
+ * official language is loaded. In UK mode the closed UK glyph-code set maps
+ * through sr4_uk_decode_code (new slots 0x80..0x85, ї slots, Cyrillic range,
+ * punctuation); other units pass through unchanged. */
 wchar_t decode_glyph(wchar_t c) {
     if ((unsigned int)c < 0x80u) return c;
+    if (uk_mode()) return (wchar_t)sr4_uk_decode_code((uint32_t)(unsigned short)c);
     if (engine_lang_index() != 0 && g_glyph_to_unicode) return g_glyph_to_unicode(c);
     return c;
+}
+
+/* True when every unit of a run is drawable natively by the patched UK
+ * fonts: printable ASCII/whitespace or a UK glyph code (sr4_uk_text.h).
+ * Units >= 0x80 outside that closed set (raw Unicode names, CJK, emoji) need
+ * the DirectWrite overlay. */
+bool uk_run_native(const wchar_t *s, int len) {
+    int i;
+    for (i = 0; i < len; i++) {
+        unsigned int c = (unsigned int)s[i];
+        if (c == 0) break;
+        if (c >= 0x80u && !sr4_uk_is_glyph_code(c)) return false;
+    }
+    return true;
 }
 
 /* Pure ASCII-check used by unit tests and the US/uk overlay path. */
@@ -700,15 +733,17 @@ bool needs_overlay(const wchar_t *s, int len) {
     return false;
 }
 
-/* Style-aware overlay decision. Under the US/uk base every run with a
- * non-ASCII unit is drawn by the overlay. When an official language is loaded,
+/* Style-aware overlay decision. Under the US base every run with a
+ * non-ASCII unit is drawn by the overlay; [ui] language=uk instead keeps runs
+ * whose non-ASCII units are all UK glyph codes native and only overlays runs
+ * with real Unicode outside that set. When an official language is loaded,
  * runs that the engine's VF3 font can draw natively stay with the engine;
  * only runs containing at least one non-native unit (real-Unicode nicknames,
  * emoji, CJK, symbols missing from the font) are overlaid. */
 bool needs_overlay_for_style(int style, const wchar_t *s, int len) {
     int i, font_idx;
     if (!needs_overlay(s, len)) return false;
-    if (engine_lang_index() == 0) return true;
+    if (engine_lang_index() == 0 && !uk_mode()) return true;
     if (!g_base || !g_style_to_font || !g_glyph_lookup) return true;
     font_idx = g_style_to_font(style);
     if (font_idx == -1) return true;
@@ -763,11 +798,17 @@ int prepare_text(const wchar_t *in, int in_len, wchar_t *out, int cap) {
 }
 
 /* prepare_text + glyph-code decoding for official-language runs that need the
- * overlay (e.g. a ru/pl/jp UI string with a real-Unicode nickname inside). */
+ * overlay (e.g. a ru/pl/jp UI string with a real-Unicode nickname inside) and
+ * for UK runs that fall back to the overlay. */
 int prepare_overlay_text(const wchar_t *in, int in_len, wchar_t *out, int cap) {
     wchar_t tmp[kMaxText];
     int n, i;
     if (!in || !out || in_len <= 0 || cap <= 1) return 0;
+    if (uk_mode()) {
+        n = in_len < kMaxText ? in_len : kMaxText;
+        for (i = 0; i < n; i++) tmp[i] = decode_glyph(in[i]);
+        return prepare_text(tmp, n, out, cap);
+    }
     if (engine_lang_index() != 0 && g_glyph_to_unicode) {
         n = in_len < kMaxText ? in_len : kMaxText;
         for (i = 0; i < n; i++) tmp[i] = g_glyph_to_unicode(in[i]);
@@ -1434,7 +1475,7 @@ static int unicode_advance_units(int style, unsigned int font_idx, wchar_t cur_i
 
     (void)style;
     if (!font_index_valid((int)font_idx)) return -1;
-    if (engine_lang_index() != 0) {
+    if (uk_mode() || engine_lang_index() != 0) {
         cur = decode_glyph(cur);
         next = decode_glyph(next);
     }
@@ -1510,7 +1551,8 @@ static bool __fastcall measure_pair_hook(int *out, wchar_t cur, wchar_t next, in
                 *out = 0;
                 return true;
             }
-            if (engine_lang_index() != 0 && char_is_native((unsigned int)cur, next, font_idx))
+            if ((engine_lang_index() != 0 || uk_mode()) &&
+                char_is_native((unsigned int)cur, next, font_idx))
                 return g_orig_measure_pair(out, cur, next, style);
             u = unicode_advance_units(style, (unsigned int)font_idx, cur, next);
             if (u >= 0) {
@@ -1546,10 +1588,18 @@ static bool __fastcall measure_string_hook(int *out, int style, const wchar_t *s
     if (font_idx == -1) return true;
     if (!font_index_valid(font_idx)) return true; /* font slot not loaded: zero width, no engine glyph lookup */
     if (engine_lang_index() == 0) {
-        /* US / custom-uk: the overlay draws the entire run with DirectWrite,
-         * so shape the same prepared run once at the run's font size/class.
-         * This matches draw_record's run shaping (kerning, fallback fonts,
-         * surrogate pairs) exactly. */
+        if (uk_mode()) {
+            /* Ukrainian over the US base: runs whose non-ASCII units are all
+             * UK glyph codes are drawn natively by the patched VF3 fonts, so
+             * the engine's own widths apply. Only runs with at least one
+             * non-native unit (real Unicode) use the DirectWrite path. */
+            if (uk_run_native(p, run_len))
+                return g_orig_measure_string(out, style, s, start, limit);
+        }
+        /* US / custom-uk overlay fallback: the overlay draws the entire run
+         * with DirectWrite, so shape the same prepared run once at the run's
+         * font size/class. This matches draw_record's run shaping (kerning,
+         * fallback fonts, surrogate pairs) exactly. */
         if (run_len > 0 && run_len < kMaxText) {
             wchar_t prep[kMaxText];
             int pn = prepare_overlay_text(p, run_len, prep, kMaxText);
@@ -2753,6 +2803,11 @@ HRESULT STDMETHODCALLTYPE present_hook(IDXGISwapChain *swap, UINT sync_interval,
     if (!orig && g_patched_vt_count > 0) orig = g_patched_vt[0].orig_present;
     ReleaseSRWLockShared(&g_vt_lock);
 
+    /* Native UK text path: ensure loaded UK fonts are patched (same-index
+     * live switch fallback) and their glyph atlas is uploaded once per font
+     * generation. No-op outside [ui] language=uk and never throws. */
+    sr4_native_font_present();
+
     __try {
         draw_overlay(swap);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -2875,6 +2930,20 @@ void ensure_present_hook(void) {
 
 /* ------------------------------------------------------------ text callback hook */
 
+/* Detects raw (not glyph-coded) Ukrainian-range text reaching the overlay
+ * while UK mode is active; such text would indicate a label/string that
+ * missed the native VF3 glyph-code path. Chooser names (CJK/French/Spanish)
+ * and other genuinely non-native scripts do not match. */
+static int uk_raw_overlay_text(const wchar_t *s, int n) {
+    int i;
+    for (i = 0; i < n; i++) {
+        unsigned int w = (unsigned int)(unsigned short)s[i];
+        if ((w >= 0x0400u && w <= 0x04FFu) || w == 0x2014u || w == 0x2192u ||
+            w == 0x00ABu || w == 0x00BBu || w == 0x2116u) return 1;
+    }
+    return 0;
+}
+
 void __fastcall text_cb_hook(int style, const wchar_t *text, int start, int count,
                              const void *blockA, const float *pos, unsigned char flag) {
     if (text && count > 0 && count <= 0x10000 && start >= 0 && start < 0x10000 &&
@@ -2882,7 +2951,14 @@ void __fastcall text_cb_hook(int style, const wchar_t *text, int start, int coun
         const wchar_t *s = text + start;
         if (needs_overlay_for_style(style, s, count)) {
             wchar_t buf[kMaxText];
-            int n = prepare_overlay_text(s, count, buf, kMaxText);
+            int n;
+            if (g_sr4_cfg.ui_language == SR4_LANG_UK && uk_raw_overlay_text(s, count) &&
+                InterlockedIncrement(&g_uk_raw_overlay_logged) <= 8) {
+                sr4_log(SR4_LOG_INFO,
+                        "unicode: raw UK text routed to overlay (style=%d len=%d first=0x%04x)",
+                        style, count, (unsigned)(unsigned short)s[0]);
+            }
+            n = prepare_overlay_text(s, count, buf, kMaxText);
             if (n > 0) {
                 float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
                 int cls = 0;
@@ -3210,6 +3286,23 @@ extern "C" int sr4_unicode_test_needs_overlay(const unsigned short *text, int le
 extern "C" int sr4_unicode_test_prepare_text(const unsigned short *in, int in_len,
                                              unsigned short *out, int cap) {
     return prepare_text((const wchar_t *)in, in_len, (wchar_t *)out, cap);
+}
+
+extern "C" int sr4_unicode_test_decode_glyph(unsigned int c) {
+    return (int)(unsigned int)decode_glyph((wchar_t)c);
+}
+
+extern "C" int sr4_unicode_test_char_is_native(unsigned int c, int font_idx) {
+    return char_is_native(c, 0, font_idx) ? 1 : 0;
+}
+
+extern "C" int sr4_unicode_test_prepare_overlay_text(const unsigned short *in, int in_len,
+                                                     unsigned short *out, int cap) {
+    return prepare_overlay_text((const wchar_t *)in, in_len, (wchar_t *)out, cap);
+}
+
+extern "C" int sr4_unicode_test_uk_run_native(const unsigned short *text, int len) {
+    return uk_run_native((const wchar_t *)text, len) ? 1 : 0;
 }
 
 extern "C" int sr4_unicode_test_search_match(const unsigned short *name, int name_len,

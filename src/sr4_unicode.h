@@ -61,6 +61,12 @@ int sr4_unicode_search_match_utf8(const char *name_utf8);
 int sr4_unicode_test_needs_overlay(const unsigned short *text, int len);
 int sr4_unicode_test_prepare_text(const unsigned short *in, int in_len,
                                   unsigned short *out, int cap);
+/* UK glyph-code decode / native predicate / overlay preparation hooks. */
+int sr4_unicode_test_decode_glyph(unsigned int c);
+int sr4_unicode_test_char_is_native(unsigned int c, int font_idx);
+int sr4_unicode_test_prepare_overlay_text(const unsigned short *in, int in_len,
+                                          unsigned short *out, int cap);
+int sr4_unicode_test_uk_run_native(const unsigned short *text, int len);
 /* Query state helpers and case-insensitive Unicode substring match. */
 int sr4_unicode_test_search_match(const unsigned short *name, int name_len,
                                   const unsigned short *query, int query_len);

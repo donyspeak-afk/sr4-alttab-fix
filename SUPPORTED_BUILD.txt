@@ -8,7 +8,7 @@ Saved  : 2026-12-21 (display fix 1.0.x test notes 2026-12-20; online shim + Lua 
          follow-up 1.1.1 2026-12-21; full-Unicode overlay + width hook + search +
          SR4 FIX settings + languages/subtitles/skip_boot 1.2.0 2026-12-21;
          live native language switching + full official-language UI + overlay
-         clip fix + live UI sweep suite 1.3.0 2026-12-22; r133 follow-up 1.3.0: full Ukrainian table of all PC-loadable game strings + captions, native LANGUAGE button + in-screen chooser, deferred relayout epoch, unified bottom descriptions, scaled/wrapped overlay, native subtitle policy 2026-12-22; r133 follow-up 2026-12-23: JP-mode encoded font-id crash fix + localized chooser Russian/Ukrainian labels)
+         clip fix + live UI sweep suite 1.3.0 2026-12-22; r133 follow-up 1.3.0: full Ukrainian table of all PC-loadable game strings + captions, native LANGUAGE button + in-screen chooser, deferred relayout epoch, unified bottom descriptions, scaled/wrapped overlay, native subtitle policy 2026-12-22; r133 follow-up 2026-12-23: JP-mode encoded font-id crash fix + localized chooser Russian/Ukrainian labels; r134 follow-up 2026-12-23: native Ukrainian VF3 bitmap fonts (glyph-code encoding + in-memory VF3/atlas patch), overlay only for non-native text/mod UI)
 
 IMPORTANT
 ---------
@@ -64,8 +64,8 @@ Original display.ini used during tests (3,541 bytes)
 Loader release 1.3.0
 --------------------
 DLL            : dinput8.dll (x64 proxy + loader + online shim + Lua UI/Unicode layer)
-  Size         : 4,376,064 bytes
-  SHA-256      : 348338034C2486EED948945753B9AC0671201C2DDE3BD797436147B1621EF31B
+  Size         : 4,446,208 bytes
+  SHA-256      : 549E0AF3200817959E04D24343910A3EC4501FB85DE0F6002E771F45974B5146
   Install path : <game folder>\dinput8.dll
   Config       : <game folder>\sr4fix.ini — auto-created on first launch with a
                  1,108-byte commented default template (never overwritten at
@@ -80,15 +80,20 @@ DLL            : dinput8.dll (x64 proxy + loader + online shim + Lua UI/Unicode 
                  <game folder>\sr4_fix.log (config, patch groups, localization, online
                                             backend, UI/Unicode events, appended)
   Build        : build.ps1 with MSVC x64, /W4 /O2 /MT /LD /link /Brepro
-                 (reproducible for the same compiler toolchain; compiles all 23
-                 src\*.c/.cpp files: sr4_display_fix.c, sr4_config.c, sr4_online.c,
-                 sr4_extra_patches.c, sr4_boot_skip.c, sr4_loc.c, sr4_iat.c, sr4_log.c,
-                 sr4_eos_shim.c, sr4_eos_ident.c, sr4_eos_core.c, sr4_eos_sessions.c,
-                 sr4_eos_social.c, sr4_eos_p2p.c, sr4_steam.c, sr4_hooks.c, sr4_ui.c,
+                 (reproducible for the same compiler toolchain; compiles all 25
+                 src\*.c + 1 src\*.cpp files: sr4_display_fix.c, sr4_config.c,
+                 sr4_online.c, sr4_extra_patches.c, sr4_boot_skip.c, sr4_loc.c,
+                 sr4_iat.c, sr4_log.c, sr4_eos_shim.c, sr4_eos_ident.c, sr4_eos_core.c,
+                 sr4_eos_sessions.c, sr4_eos_social.c, sr4_eos_p2p.c, sr4_steam.c,
+                 sr4_hooks.c, sr4_ui.c, sr4_uk_text.c (UK glyph-code codec),
+                 sr4_native_font.c (VF3 patch + D3D11 atlas clone/swap),
                  sr4_unicode.cpp, sr4_ui_lua_data.c (generated embedded patched Lua),
                  sr4_ui_i18n.c, sr4_ui_i18n_data.c (generated UI translations), sr4_loc_data.c
-                 (generated full Ukrainian table, 28,466 index entries + chunked blob),
-                 sr4_sub_data.c (generated English subtitle/caption table, 17,573 entries))
+                 (generated full Ukrainian table, 28,466 index entries + 449-chunk
+                 glyph-coded blob, 899,324 UTF-16 units), sr4_native_font_data.c
+                 (generated VF3 glyph/atlas patch data: body 8 slots + 7,056 B,
+                 header 6 slots + 44,800 B), sr4_sub_data.c (generated English
+                 subtitle/caption table, 17,573 entries))
   Package      : SR4_AltTab_Fix.zip (dinput8.dll, README.txt, SUPPORTED_BUILD.txt,
                  remove-fix.bat) — attached to GitHub Releases (the archive's size and
                  SHA-256 depend on these packaged text files and are listed on the
@@ -128,7 +133,12 @@ sr4_fix.log (lines prefixed with [HH:MM:SS.mmm][pid:tid][INF]):
   unicode: width hook active (measure_pair slot 0x63c0ea0 -> 0x4ed4a0, measure_string)
   unicode: layer hooks active (doc=0xce2070 quad=0x5044f0)
   unicode: text callback hook active at rva 0x63c0f40; full-Unicode overlay enabled
+  native font: loader 0xbf8870 hooked (stub ..., tramp ...); UK glyph patch data valid (8 + 6 slots)
   loader init complete
+  (with language=uk the first font load also logs:
+   native font: body VF3 patched in memory (<loader hook|registry scan>, 8 glyph slots, tex handle 0x..., gen N)
+   native font: body atlas patch / atlas cloned+views swapped (... src fmt=73 usage=1 -> DEFAULT, views=1/1, srv fmt=74/75 ...)
+   and the same two pairs for header: 6 glyph slots, sys fmt=76/77/78, 1024x1024 9 mips)
   (first launch with no sr4fix.ini: config: created default sr4fix.ini (1108 bytes);
    file_loaded=1 created=1 ...)
   After a live language change in Options -> SR4 FIX the log adds, for example:
@@ -232,8 +242,9 @@ Online / UI runtime offsets (memory-only; on-disk files are never modified):
                                         in-screen Vdo_mega_list TYPE_BUTTON chooser page)
   Localization table (r133)           : sr4_loc_data.c — sorted 8-byte {hash, offset}
                                         index (28,466 active entries) + 449-chunk
-                                        static const wchar_t blob (899,318 UTF-16 units,
-                                        20,439 unique strings) + 52 raw UI texts;
+                                        static const wchar_t blob (899,324 UTF-16 units,
+                                        20,439 unique strings, UK VF3 glyph codes) +
+                                        52 raw UI texts;
                                         canonical source tools/loc/uk_strings.tsv
                                         (28,476 PC-loadable hashes = 28,459 translated +
                                         7 resolved conflicts + 10 intentionally empty),
@@ -277,6 +288,42 @@ Online / UI runtime offsets (memory-only; on-disk files are never modified):
                                         0x5044F0 (AABB + colour); VINT clip stack
                                         [doc+0x5D0] (entry N at doc+16*N, max 8) replayed
                                         for text and quads
+  Native Ukrainian fonts (r134)       : memory-only VF3/atlas patch when [ui] language=uk.
+                                        Font loader hook RVA 0xBF8870 (prologue
+                                        48 89 5c 24 08 ...; trampoline replays 5 bytes then
+                                        jumps +5; 0xBF87A0 duplicate unused); calls original
+                                        then patches loaded body/header fonts. Registry scan
+                                        fallback [base+0x6AE7060] pointer to font object pointers,
+                                        count [base+0x6AE504C] (same-index us->uk live switch,
+                                        reload=0). VF3 runtime object: magic "TNFV", version 4,
+                                        count +8 (337), first +0xC (32), line_h +0x14, cell_h
+                                        +0x16 (body 33, header 93), spacing +0x1C (-2), kern +0x20
+                                        (body 1347, header 1780), off_ent = 0x250+kern*6 (body
+                                        0x21E2, header 0x2C08), off_sx = off_ent+count*16, off_sy =
+                                        off_sx+count*4; glyph entry 16 B {int cursor, int advance,
+                                        int unk, int16 kern_idx, int16 pad}; new entries (W,W,0,-1,0)
+                                        and uint32 atlas x/y. Glyph codes 0x80=Є 0x81=є 0x82=Ґ
+                                        0x83=ґ 0x84=— 0x85=→ 0xAB=« 0xBB=» (official charlist
+                                        0x124..0x170 reused). Header patches 6 slots (0x81/0x83
+                                        stay blank 1x1 adv=1 like official lowercase); body
+                                        patches all 8. Texture handle -> 0xB7AC30 -> entry+8 ->
+                                        texinfo+0x38 view record {ID3D11Texture2D*, SRV0, SRV1}
+                                        (observed live body base+0x78861C0 / header base+0x78861D8;
+                                        resolved dynamically). Engine atlases are IMMUTABLE
+                                        (body 512x512 1 mip BC2 fmt 73, 1 box 7,056 B; header
+                                        1024x1024 9 mips BC3 fmt 76, 9 boxes 44,800 B): cloned via
+                                        D3D11 device [base+0x7667C70] CreateTexture2D (vtable 5,
+                                        same TYPELESS desc, Usage=DEFAULT), context wrapper
+                                        [base+0x7667C78] CopyResource (ctx vtable 47) orig->clone,
+                                        UpdateSubresource (ctx 48) changed-block boxes,
+                                        CreateShaderResourceView (device 7) matching each original
+                                        SRV desc, then in-place SRV pointer swap (+8/+0x10) after
+                                        all calls succeed; failure leaves originals untouched.
+                                        Resolved fonts outside UK mode reload unpatched and clear
+                                        recorded state; re-patched on every UK font load/live
+                                        switch. Codec src/sr4_uk_text.c; patch data
+                                        src/sr4_native_font_data.c generated by
+                                        tools/loc/gen_native_font_data.py.
   EOSSDK-Win64-Shipping.dll           : stays installed and loaded; never deleted,
                                         renamed or replaced on disk
 
@@ -308,78 +355,92 @@ Tested 2026-12-20 (display fix 1.0.2, unchanged in 1.1.x-1.3.0):
     UNSUPPORTED and no patches;
   - installed display.ini remained byte-identical to the original after tests.
 
-Verified offline 2026-12-23 (release 1.3.0 r133; no live two-account co-op test was possible
+Verified offline 2026-12-23 (release 1.3.0 r134; no live two-account co-op test was possible
 in this environment):
-  - all 23 src\*.c/.cpp compile with MSVC x64 /W4 (build.ps1 -> dist\dinput8.dll
-    4,376,064 B SHA-256 348338034C2486EED948945753B9AC0671201C2DDE3BD797436147B1621EF31B;
-    the ZIP size/SHA-256 depend on this file and README.txt and are printed by build.ps1
-    and listed in README.md / the release notes);
+  - all 26 sources (25 src\*.c + 1 src\*.cpp) compile with MSVC x64 /W4 (build.ps1 ->
+    dist\dinput8.dll 4,446,208 B SHA-256
+    549E0AF3200817959E04D24343910A3EC4501FB85DE0F6002E771F45974B5146; the ZIP
+    size/SHA-256 depend on this file and README.txt and are printed by build.ps1 and
+    listed in README.md / the release notes);
   - tools\verify_build.py on the installed sr_hv.exe: PASS for SHA-256/size/PE fields and
     all 23 patch sites (9 display + 4 stability + 3 loading + 3 loading_async +
     4 boot_skip), no range overlaps, no overlap with the EOS IAT
     (0x1400110..0x14003E8); hook target checks pass (loc_get prologue, subtitles
-    flag setter, glyph->Unicode helper, engine language index initial -1) plus the
-    r131/r133 hook/data checks (load_language_code, unregister_name, load_table_by_name,
-    loc_get_or_default, engine lang index/code, text_refresh_all, platform_detect,
-    steam_lang_index, resource ctx open/close, main_sr4_game, font setup 0x233A00,
-    whitelist, code table, 11 table names, DLC names, generated i18n data); prints
-    loader 1.3.0 (23/23 patch sites verified);
+    flag setter, glyph->Unicode helper, engine language index initial -1, native-font
+    loader target 0xBF8870, VF3 setup 0xBF8AF0, texture resolver 0xB7AC30, texture
+    record helper 0xE2C9E0) plus the r131/r133 hook/data checks (load_language_code,
+    unregister_name, load_table_by_name, loc_get_or_default, engine lang index/code,
+    text_refresh_all, platform_detect, steam_lang_index, resource ctx open/close,
+    main_sr4_game, font setup 0x233A00, whitelist, code table, 11 table names, DLC
+    names, generated i18n data) and native-font data RVAs (font registry 0x6AE7060,
+    count 0x6AE504C, D3D11 device 0x7667C70, context 0x7667C78);
+    prints loader 1.3.0 (23/23 patch sites verified);
   - test_core.exe: RESULT: ALL OK - includes sr4fix.ini auto-create (1,108-byte default
     template with [ui], create-only-once), get/set/validation, in-place save preserving
     comments and unknown keys, duplicate removal, missing key splicing into existing
     sections, language table (10 entries, engine indices), full Ukrainian loc table
-    (28,466 index entries, sorted, every hash resolves to its blob string, 449 chunks,
-    out-of-range -> L"", conflicts), subtitle table (17,573 entries, strictly
-    ascending hashes, non-NULL texts), live-switch state helpers;
+    (28,466 index entries, sorted, every hash resolves to its glyph-coded blob string,
+    UK glyph-code decode checks, 449 chunks, out-of-range -> L"", conflicts), subtitle
+    table (17,573 entries, strictly ascending hashes, non-NULL texts), live-switch
+    state helpers;
   - test_shim.exe: RESULT: ALL OK (190 ok, 0 failed) - identity codec, callback queue,
     async auth/connect, sessions/search/invites, presence, friends/userinfo, P2P, Steam
     layer, callback layouts + ring-tail zeroing, Shutdown/Release/Platform_Create lifecycle;
-  - test_ui.exe: RESULT: ALL OK (405 ok, 0 failed) - chunkname matching, strict SteamID
-    decimal parsing, connect-string parsing, safe install-failure path, CGameID AppID
-    mask, VINT label encoder, Unicode overlay preprocessing, search matching, ordered
-    layer replay + VINT clip replay/culling/blending, UI refresh epoch, native subtitle
-    policy self-test (uk default ON, native Gameplay toggle respected, subtitles_en=1
-    forces ON, off restores remembered value, post-load origins, rollback);
+  - test_ui.exe: RESULT: ALL OK (552 ok, 0 failed) - all previous checks plus UK glyph
+    codec (strict raw and idempotent encoding, passthrough, rejection, all-or-nothing,
+    overlap, surrogates, № 1->2 expansion, acute drop, decode), UK native-path predicate
+    and overlay routing, UI label blob UK encoding/fallback/re-emit, native-font data
+    geometry validation (body 1 box 7,056 B, header 9 boxes 44,800 B), and raw-UK
+    overlay diagnostic;
   - tools\lua_ui\test_ui_mock.py (lupa Lua 5.1): ALL OK 56/56 scenarios, 2374 checks -
     all earlier co-op/UI scenarios plus the native LANGUAGE TYPE_BUTTON + in-screen
     Vdo_mega_list chooser page (no arrows, A/click apply, B/Esc cancel, 10 entries
-    in a native 7-row scrolling window with scrollbar, cache), deferred next-tick relayout epoch scenarios (SR4 FIX, main-menu top, pause
-    co-op, invite/lobby lists), description placement (logged_in_text, no text_crumb),
-    7-language sr4fix_trl bridge, ticker rebuild, live-switch success/failure/rollback
-    dialogs, repeated switches, localized Russian/Ukrainian chooser labels;
+    in a native 7-row scrolling window with scrollbar, cache), deferred next-tick
+    relayout epoch scenarios (SR4 FIX, main-menu top, pause co-op, invite/lobby
+    lists), description placement (logged_in_text, no text_crumb), 7-language
+    sr4fix_trl bridge, ticker rebuild, live-switch success/failure/rollback dialogs,
+    repeated switches, localized Russian/Ukrainian chooser labels;
   - tools\loc\build_loc.py --check: CHECK OK - canonical uk_strings.tsv covers all 28,476
     PC-loadable hashes (28,459 translated + 7 resolved conflicts + 10 intentionally
     empty), 52 raw texts, UI_I18N 52 x 7, 46 Lua UI pairs; generated sr4_loc_data.c
-    (28,466 index entries, 449 chunks) matches the generator;
-  - tools\loc\test_uk_table.py: RESULT ALL OK - corpus/TSV/generated-C/blob parity,
-    NFC/charset checks, 17,573 caption hashes all PC-loadable and translated (0 missing);
+    (28,466 index entries, 449 chunks, 899,324 units, glyph-coded via sr4_uk_text.c)
+    matches the generator; tools\loc\gen_native_font_data.py regenerates
+    sr4_native_font_data.c/.h byte-identically;
+  - tools\loc\test_uk_table.py: RESULT ALL OK - corpus/TSV/generated-C/blob parity
+    (including C1 octal escapes and adjacent-literal splits in the generated C),
+    glyph-code validity, strict encode/decode round-trip, NFC/charset checks,
+    17,573 caption hashes all PC-loadable and translated (0 missing);
   - tools\loc\check_r130.py: RESULT PASS (157/157 PC-loadable r130 required tags, 2
     console-only platform_nx64 tags excluded; 52 UI_I18N x 7, 0 problems; 0 Unicode
     problems; 46 Lua pairs, 0 warnings);
   - Live on a hardlink clone of the installed Steam copy (2026-12-23, real game folder
-    untouched; UI sweep suite tools\live_sweep; final build DLL 34833803...F31B, windowed
-    1280x720 clone, UK profile; evidence under D:\sr4-re\reports\r133_shots):
-    - EXP05c (JP-mode crash fix + chooser labels): 12/12 PASS, 11 shots, 14.8 s, 0 blank.
-      JP SR4 FIX page opens, Enter opens the 7-row chooser, game stays alive, Esc cancels,
-      jp->uk returns to the UK main menu; JP labels ロシア語 / ウクライナ語 readable;
-      zero unloaded-font/FAILED lines;
-    - SC19 (chooser + full language matrix): 105/105 PASS, 49 shots, 174.7 s, 0 blank.
-      Boot markers 28,466/17,573/10 scripts/34 functions; SR4 FIX UK page; chooser
-      open/tour/wrap/Esc cancel with zero config writes and INI identical; live matrix
-      uk<->fr/jp/de/es/it/pl: Enter->set 240-267 ms, engine 16-63 ms, exactly one config
-      set + one apply live_switch=1 per pick, localized pages and chooser labels in every
-      mode (FR RUSSE/UKRAINIEN, JP ロシア語/ウクライナ語, DE RUSSISCH/UKRAINISCH,
-      ES RUSO/UCRANIANO, IT RUSSO/UCRAINO, PL ROSYJSKI/UKRAIŃSKI, UK self-names), INI
-      restored byte-identical;
-    - SC20 (subtitles toggle): 9/9 PASS, 7 shots, 51.9 s, 0 blank. Right wrote exactly one
-      "config: set subtitles_en=1 changed=1 saved=1", only subtitles_en changed; Left
-      wrote one subtitles_en=0; INI identical after OFF->ON->OFF; no language writes;
-    - SC21 (full-UA pages): 3/3 PASS, 44 shots, 96.8 s, 0 blank. Ukrainian main menu,
-      Options root, Controls (6 rows), Gameplay (6), Display (14), Audio (6), SR4 FIX;
-      zero language writes; INI identical;
-    - SC22 (1280x720 / chooser layout): 4/4 PASS, 25 shots, 67.2 s, 0 blank. Client
-      1280x720; chooser rows 10/9/8 (УКРАЇНСЬКА / 日本語 / РУССКИЙ) inside the 7-row
-      window above the tooltip; Display (13 rows); zero language writes; INI identical.
+    untouched; UI sweep suite tools\live_sweep, SR4_SWEEP_GAME_DIR=D:\sr4-test\r131;
+    r134 final build DLL 549E0AF3...B5146, windowed 1280x720 clone, UK profile; evidence
+    under D:\sr4-re\reports\r134_shots):
+    - SC23 (r134 native fonts): 32/32 PASS, 35 shots, 91.2 s, 0 blank. US cold boot:
+      loader hook install + data valid; zero VF3 patches, zero atlas uploads, zero
+      overlay frames. Same-index us->uk live switch: body/header VF3 patched via registry
+      scan (8/6 slots), body 1 box/7,056 B and header 9 boxes/44,800 B atlases uploaded,
+      cloned to DEFAULT with SRVs fmt 74/75 (BC2_UNORM/SRGB) and 77/78 (BC3_UNORM/SRGB),
+      views 1/1 swapped into the engine view record; zero raw UK text routed to overlay
+      across options/Display/main menu. uk->fr cross-index reload: both fonts reloaded
+      unpatched, patch state cleared, FR SR4 FIX uses zero overlay frames. fr->uk reload:
+      VF3 patches via loader hook (8/6 slots), atlases uploaded/cloned/swapped again,
+      zero raw UK text routed to overlay. Zero native-font failure/exception lines in
+      the whole session; INI restored with language=uk and all other keys identical;
+    - SC19 (chooser + full language matrix): 105/105 PASS, 49 shots, 94.5 s, 0 blank;
+    - SC20 (subtitles toggle): 9/9 PASS, 7 shots, 33.5 s, 0 blank;
+    - SC21 (full-UA pages): 3/3 PASS, 44 shots, 88.4 s, 0 blank;
+    - SC22 (1280x720 / chooser layout): 4/4 PASS, 25 shots, 59.6 s, 0 blank.
+      Total r134 clone pass: 153 assertions, 160 screenshots, all non-blank; zero
+      native-font failure lines, zero raw UK text routed to overlay (the only overlay
+      draws are the 3 chooser non-native labels before switching). Visual review of
+      SC23/SC21 shots: native Ukrainian layout on SR4 FIX, options root, main menu,
+      Controls, Gameplay, Display (all 14 rows incl. scrolled VSync/brightness tooltips),
+      Audio; є/Ґ/—/→/« » glyphs render in body/header natively.
+    - r133 historical clone pass (DLL 34833803...F31B, evidence D:\sr4-re\reports\r133_shots):
+      EXP05c 12/12 PASS, 11 shots; SC19 105/105, 49 shots; SC20 9/9, 7 shots;
+      SC21 3/3, 44 shots; SC22 4/4, 25 shots (136 shots, 0 blank).
     - r133 part 1 (pre-fix build 86F5425B..., 2026-12-22 14:23:54-14:25:21, SC19 31 PASS /
       0 FAIL, 20 shots; SC19_r133_chooser_uk-r133a): boot markers and chooser open/tour/
       cancel; live uk->fr (engine 32 ms, Enter->set 240 ms), fr->uk (31 ms, 250 ms),
@@ -417,8 +478,9 @@ in this environment):
     restored the original value; invite overlays (Steam/Epic) verified in 1.1.1;
     mixed Unicode friend lists, search/filters/hints/colours and invite-list spacing
     verified in the 1.1.3 iteration.
-  - NOT YET DONE: installation into the user's real game folder and signed-in real-dir
-    checks (6-row main menu with Continue, Co-op Options capture/F1 probe), live
+  - NOT YET DONE: real-dir installation of r134 (real folder has r133 installed;
+    r134 awaits user approval) and signed-in real-dir checks (6-row main menu with
+    Continue, Co-op Options capture/F1 probe), live
     two-account testing of Steam<->Steam, Epic<->Epic, Steam mode=eos <-> Epic crossplay,
     actual invite delivery/accept and join, visible live cutscene/Gameplay subtitle
     rendering and native Gameplay Subtitles toggle, a second account's live friend list
@@ -426,5 +488,6 @@ in this environment):
     switching during active gameplay/loading, rollback after a real load failure, auto
     after an explicit boot, co-op screen deferred relayout and other signed-in screens,
     and full-Ukrainian HUD/missions beyond the options pages. uk<->fr/jp/de/es/it/pl live
-    switches, chooser open/tour/cancel, subtitles INI toggle and the full-UA options pages
-    were verified on the final build in the clone (SC19-SC22).
+    switches, chooser open/tour/cancel, subtitles INI toggle, the full-UA options pages
+    and native UK fonts (same-index and cross-index live switches, atlas clone/SRV swap)
+    were verified on the final build in the clone (SC19-SC23).

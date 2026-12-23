@@ -16,6 +16,9 @@
 #include "sr4_config.h"
 #include "sr4_loc.h"
 #include "sr4_unicode.h"
+#include "sr4_uk_text.h"
+#include "sr4_native_font.h"
+#include "sr4_native_font_data.h"
 #include "sr4_online.h"
 #include "sr4_log.h"
 
@@ -565,6 +568,377 @@ static void test_unicode_overlay_helpers(void) {
     n = sr4_unicode_test_prepare_text(cjk, 2, out, 2);
     CHECK(n == 1 && out[0] == 0x4E2D && out[1] == 0);
     CHECK(sr4_unicode_test_prepare_text(ascii, 5, out, 0) == 0);
+}
+
+static void test_uk_native_path(void) {
+    unsigned short wbuf[64], enc[80], dec[512];
+    unsigned char ubuf[1024], good[1024], in[2048];
+    int n, n2, i, len, glen;
+    int saved_lang = g_sr4_cfg.ui_language;
+
+    /* ---------------- UK glyph-code codec ---------------- */
+    CHECK(sr4_uk_encode_raw_cp(0x0404u, wbuf) == 1 && wbuf[0] == 0x80u); /* Є */
+    CHECK(sr4_uk_encode_raw_cp(0x0454u, wbuf) == 1 && wbuf[0] == 0x81u); /* є */
+    CHECK(sr4_uk_encode_raw_cp(0x0490u, wbuf) == 1 && wbuf[0] == 0x82u); /* Ґ */
+    CHECK(sr4_uk_encode_raw_cp(0x0491u, wbuf) == 1 && wbuf[0] == 0x83u); /* ґ */
+    CHECK(sr4_uk_encode_raw_cp(0x2014u, wbuf) == 1 && wbuf[0] == 0x84u); /* — */
+    CHECK(sr4_uk_encode_raw_cp(0x2192u, wbuf) == 1 && wbuf[0] == 0x85u); /* → */
+    CHECK(sr4_uk_encode_raw_cp(0x00ABu, wbuf) == 1 && wbuf[0] == 0xABu); /* « */
+    CHECK(sr4_uk_encode_raw_cp(0x00BBu, wbuf) == 1 && wbuf[0] == 0xBBu); /* » */
+    CHECK(sr4_uk_encode_raw_cp(0x0406u, wbuf) == 1 && wbuf[0] == 0x49u); /* І -> I */
+    CHECK(sr4_uk_encode_raw_cp(0x0456u, wbuf) == 1 && wbuf[0] == 0x69u); /* і -> i */
+    CHECK(sr4_uk_encode_raw_cp(0x0407u, wbuf) == 1 && wbuf[0] == 0xCFu); /* Ї */
+    CHECK(sr4_uk_encode_raw_cp(0x0457u, wbuf) == 1 && wbuf[0] == 0xEFu); /* ї */
+    CHECK(sr4_uk_encode_raw_cp(0x2116u, wbuf) == 2 && wbuf[0] == 'N' && wbuf[1] == 0xBAu); /* № */
+    CHECK(sr4_uk_encode_raw_cp(0x0410u, wbuf) == 1 && wbuf[0] == 0x125u); /* А */
+    CHECK(sr4_uk_encode_raw_cp(0x042Fu, wbuf) == 1 && wbuf[0] == 0x144u); /* Я */
+    CHECK(sr4_uk_encode_raw_cp(0x0430u, wbuf) == 1 && wbuf[0] == 0x145u); /* а */
+    CHECK(sr4_uk_encode_raw_cp(0x044Fu, wbuf) == 1 && wbuf[0] == 0x164u); /* я */
+    CHECK(sr4_uk_encode_raw_cp(0x0401u, wbuf) == 1 && wbuf[0] == 0x124u); /* Ё */
+    CHECK(sr4_uk_encode_raw_cp(0x0451u, wbuf) == 1 && wbuf[0] == 0x165u); /* ё */
+    CHECK(sr4_uk_encode_raw_cp(0x2013u, wbuf) == 1 && wbuf[0] == 0x166u);
+    CHECK(sr4_uk_encode_raw_cp(0x2019u, wbuf) == 1 && wbuf[0] == 0x168u);
+    CHECK(sr4_uk_encode_raw_cp(0x201Cu, wbuf) == 1 && wbuf[0] == 0x16Au);
+    CHECK(sr4_uk_encode_raw_cp(0x2026u, wbuf) == 1 && wbuf[0] == 0x16Du);
+    CHECK(sr4_uk_encode_raw_cp(0x20ACu, wbuf) == 1 && wbuf[0] == 0x16Eu);
+    CHECK(sr4_uk_encode_raw_cp(0x2122u, wbuf) == 1 && wbuf[0] == 0x16Fu);
+    CHECK(sr4_uk_encode_raw_cp(0x25AFu, wbuf) == 1 && wbuf[0] == 0x170u);
+    CHECK(sr4_uk_encode_raw_cp(0x0301u, wbuf) == 0); /* acute dropped */
+    CHECK(sr4_uk_encode_raw_cp('A', wbuf) == 1 && wbuf[0] == 'A');
+    CHECK(sr4_uk_encode_raw_cp('\n', wbuf) == 1 && wbuf[0] == '\n');
+    CHECK(sr4_uk_encode_raw_cp(0x7Fu, wbuf) == -1);
+    CHECK(sr4_uk_encode_raw_cp(0x0080u, wbuf) == -1); /* emitted codes are not raw */
+    CHECK(sr4_uk_encode_raw_cp(0x00CFu, wbuf) == -1);
+    CHECK(sr4_uk_encode_raw_cp(0x4E2Du, wbuf) == -1);
+    CHECK(sr4_uk_encode_raw_cp(0x1F600u, wbuf) == -1);
+    CHECK(sr4_uk_encode_raw_cp('A', NULL) == -1);
+
+    /* Idempotent variant passes already-emitted glyph codes through. */
+    CHECK(sr4_uk_encode_cp(0x80u, wbuf) == 1 && wbuf[0] == 0x80u);
+    CHECK(sr4_uk_encode_cp(0x85u, wbuf) == 1 && wbuf[0] == 0x85u);
+    CHECK(sr4_uk_encode_cp(0xCFu, wbuf) == 1 && wbuf[0] == 0xCFu);
+    CHECK(sr4_uk_encode_cp(0xEFu, wbuf) == 1 && wbuf[0] == 0xEFu);
+    CHECK(sr4_uk_encode_cp(0x126u, wbuf) == 1 && wbuf[0] == 0x126u);
+    CHECK(sr4_uk_encode_cp(0x0404u, wbuf) == 1 && wbuf[0] == 0x80u);
+    CHECK(sr4_uk_encode_cp(0x4E2Du, wbuf) == -1);
+
+    /* Closed native-glyph predicate. */
+    CHECK(sr4_uk_is_glyph_code(' ') && sr4_uk_is_glyph_code('~') &&
+          sr4_uk_is_glyph_code('\t') && sr4_uk_is_glyph_code('\r'));
+    CHECK(sr4_uk_is_glyph_code(0x80u) && sr4_uk_is_glyph_code(0x85u));
+    CHECK(sr4_uk_is_glyph_code(0xA9u) && sr4_uk_is_glyph_code(0xABu) &&
+          sr4_uk_is_glyph_code(0xAEu) && sr4_uk_is_glyph_code(0xBAu) &&
+          sr4_uk_is_glyph_code(0xBBu) && sr4_uk_is_glyph_code(0xCFu) &&
+          sr4_uk_is_glyph_code(0xEFu));
+    CHECK(sr4_uk_is_glyph_code(0x124u) && sr4_uk_is_glyph_code(0x125u) &&
+          sr4_uk_is_glyph_code(0x164u) && sr4_uk_is_glyph_code(0x170u));
+    CHECK(!sr4_uk_is_glyph_code(0x7Fu) && !sr4_uk_is_glyph_code(0x86u) &&
+          !sr4_uk_is_glyph_code(0xA8u) && !sr4_uk_is_glyph_code(0xCEu) &&
+          !sr4_uk_is_glyph_code(0x123u) && !sr4_uk_is_glyph_code(0x171u));
+    CHECK(!sr4_uk_is_glyph_code(0x0410u) && !sr4_uk_is_glyph_code(0x4E2Du) &&
+          !sr4_uk_is_glyph_code(0x1F600u));
+
+    /* Decode map. */
+    CHECK(sr4_uk_decode_code(0x80u) == 0x0404u && sr4_uk_decode_code(0x81u) == 0x0454u);
+    CHECK(sr4_uk_decode_code(0x82u) == 0x0490u && sr4_uk_decode_code(0x83u) == 0x0491u);
+    CHECK(sr4_uk_decode_code(0x84u) == 0x2014u && sr4_uk_decode_code(0x85u) == 0x2192u);
+    CHECK(sr4_uk_decode_code(0xABu) == 0x00ABu && sr4_uk_decode_code(0xBBu) == 0x00BBu);
+    CHECK(sr4_uk_decode_code(0xCFu) == 0x0407u && sr4_uk_decode_code(0xEFu) == 0x0457u);
+    CHECK(sr4_uk_decode_code(0x49u) == 0x49u && sr4_uk_decode_code(0x69u) == 0x69u);
+    CHECK(sr4_uk_decode_code(0x125u) == 0x0410u && sr4_uk_decode_code(0x13Cu) == 0x0427u);
+    CHECK(sr4_uk_decode_code(0x164u) == 0x044Fu && sr4_uk_decode_code(0x124u) == 0x0401u);
+    CHECK(sr4_uk_decode_code(0x165u) == 0x0451u && sr4_uk_decode_code(0x166u) == 0x2013u);
+    CHECK(sr4_uk_decode_code(0x168u) == 0x2019u && sr4_uk_decode_code(0x16Du) == 0x2026u);
+    CHECK(sr4_uk_decode_code(0x16Eu) == 0x20ACu && sr4_uk_decode_code(0x16Fu) == 0x2122u);
+    CHECK(sr4_uk_decode_code(0x170u) == 0x25AFu);
+    CHECK(sr4_uk_decode_code('A') == 'A' && sr4_uk_decode_code(0x0410u) == 0x0410u);
+
+    /* Decode -> raw encode round-trips the whole closed glyph set. */
+    {
+        static const uint16_t extra[] = { 0x09, 0x0A, 0x0D, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85,
+            0xA9, 0xAB, 0xAE, 0xBA, 0xBB, 0xCF, 0xEF, 0x124, 0x125, 0x144, 0x145, 0x164, 0x165,
+            0x166, 0x167, 0x168, 0x169, 0x16A, 0x16B, 0x16C, 0x16D, 0x16E, 0x16F, 0x170 };
+        int rt = 1;
+        for (i = 0x20; i <= 0x7E; i++) {
+            uint16_t t[2];
+            if (sr4_uk_encode_raw_cp(sr4_uk_decode_code((uint32_t)i), t) != 1 || t[0] != (uint16_t)i) rt = 0;
+        }
+        for (i = 0; i < (int)(sizeof(extra) / sizeof(extra[0])); i++) {
+            uint16_t t[2];
+            if (!sr4_uk_is_glyph_code(extra[i])) rt = 0;
+            if (sr4_uk_encode_raw_cp(sr4_uk_decode_code(extra[i]), t) != 1 || t[0] != extra[i]) rt = 0;
+        }
+        CHECK(rt);
+    }
+
+    /* String encoding: "Привіт" -> glyph codes + idempotence + strict raw. */
+    {
+        static const uint16_t raw[] = { 0x041F, 0x0440, 0x0438, 0x0432, 0x0456, 0x0442 };
+        static const uint16_t exp[] = { 0x134, 0x155, 0x14D, 0x147, 0x69, 0x157 };
+        CHECK(sr4_uk_encode_raw_units(raw, 6, enc, 64, &n) == 1 && n == 6 &&
+              memcmp(enc, exp, sizeof(exp)) == 0);
+        CHECK(sr4_uk_encode_units(enc, n, wbuf, 64, &n2) == 1 && n2 == 6 &&
+              memcmp(wbuf, exp, sizeof(exp)) == 0);
+        CHECK(sr4_uk_encode_raw_units(exp, 6, wbuf, 64, &n2) == 0 && n2 == 0);
+    }
+
+    /* Acute drop + № expansion, exact capacity, all-or-nothing. */
+    {
+        static const uint16_t raw[] = { 'A', 0x0301, 0x2116, 'B' };
+        static const uint16_t exp[] = { 'A', 'N', 0xBA, 'B' };
+        CHECK(sr4_uk_encode_raw_units(raw, 4, enc, 4, &n) == 1 && n == 4 &&
+              memcmp(enc, exp, sizeof(exp)) == 0);
+        CHECK(sr4_uk_encode_raw_units(raw, 4, enc, 3, &n) == 0 && n == 0);
+        CHECK(sr4_uk_encode_raw_units(raw, 4, NULL, 0, &n) == 0 && n == 0);
+        CHECK(sr4_uk_encode_raw_units(raw, 2, enc, 64, NULL) == 1);
+        CHECK(sr4_uk_encode_raw_units(raw, 0, NULL, 0, &n) == 1 && n == 0);
+        CHECK(sr4_uk_encode_raw_units(NULL, 0, NULL, 0, NULL) == 1);
+        CHECK(sr4_uk_encode_raw_units(NULL, 2, enc, 64, &n) == 0);
+        CHECK(sr4_uk_encode_raw_units(raw, -1, enc, 64, &n) == 0);
+        CHECK(sr4_uk_encode_raw_units(raw, 2, enc, -1, &n) == 0);
+    }
+
+    /* Failure leaves destination untouched. */
+    {
+        static const uint16_t bad[] = { 'A', 0x4E2D, 'B' };
+        for (i = 0; i < 8; i++) wbuf[i] = 0xAAAA;
+        CHECK(sr4_uk_encode_raw_units(bad, 3, wbuf, 8, &n) == 0 && n == 0);
+        for (i = 0; i < 8 && wbuf[i] == 0xAAAA; i++) { }
+        CHECK(i == 8);
+    }
+
+    /* Surrogates (lone and valid supplementary pair) are rejected. */
+    {
+        static const uint16_t lone_hi[] = { 'A', 0xD800, 'B' };
+        static const uint16_t lone_lo[] = { 0xDC00 };
+        static const uint16_t pair[] = { 0xD83D, 0xDE00 };
+        CHECK(sr4_uk_encode_raw_units(lone_hi, 3, enc, 64, &n) == 0);
+        CHECK(sr4_uk_encode_raw_units(lone_lo, 1, enc, 64, &n) == 0);
+        CHECK(sr4_uk_encode_raw_units(pair, 2, enc, 64, &n) == 0);
+    }
+
+    /* Overlapping in/out buffers are rejected (adjacent is fine). */
+    {
+        static const uint16_t raw[] = { 'A', 0x2116, 'B' };
+        unsigned short buf[16];
+        for (i = 0; i < 3; i++) buf[i] = raw[i];
+        CHECK(sr4_uk_encode_raw_units(buf, 3, buf, 8, &n) == 0);
+        CHECK(sr4_uk_encode_raw_units(buf, 3, buf + 1, 8, &n) == 0);
+        CHECK(sr4_uk_encode_raw_units(buf, 3, buf + 3, 8, &n) == 1 && n == 4);
+    }
+
+    /* ---------------- ui_label_build in [ui] language=uk ---------------- */
+    g_sr4_cfg.ui_language = SR4_LANG_UK;
+
+    /* Raw UTF-8 "Привіт" -> glyph-coded blob */
+    {
+        static const unsigned char utf8[] = {
+            0xD0, 0x9F, 0xD1, 0x80, 0xD0, 0xB8, 0xD0, 0xB2, 0xD1, 0x96, 0xD1, 0x82
+        };
+        static const unsigned short exp[] = { 0x134, 0x155, 0x14D, 0x147, 0x69, 0x157 };
+        n = sr4_ui_test_label((const char *)utf8, 12, NULL, ubuf, (int)sizeof(ubuf));
+        CHECK(n == 1 + 6 * 3 + 1 && ubuf[0] == 0x81 && ubuf[n - 1] == 0x80);
+        CHECK(test_blob_no_interior_nul(ubuf, n));
+        CHECK(test_blob_equals(ubuf, n, exp, 6));
+        /* Feed the encoded blob back through the builder: byte-identical. */
+        memcpy(good, ubuf, (size_t)n + 1);
+        glen = n;
+        n2 = sr4_ui_test_label((const char *)good, glen, NULL, ubuf, (int)sizeof(ubuf));
+        CHECK(n2 == glen && memcmp(ubuf, good, (size_t)glen) == 0);
+        /* Suffix round-trips with the encoded label. */
+        {
+            static const unsigned short exp_s[] = {
+                0x134, 0x155, 0x14D, 0x147, 0x69, 0x157,
+                ' ', '(', 'S', 't', 'e', 'a', 'm', ')'
+            };
+            n = sr4_ui_test_label((const char *)good, glen, " (Steam)", ubuf, (int)sizeof(ubuf));
+            CHECK(n > 0 && test_blob_equals(ubuf, n, exp_s, 14));
+        }
+        n = sr4_ui_test_label((const char *)utf8, 12, " (Steam)", ubuf, (int)sizeof(ubuf));
+        {
+            static const unsigned short exp_s[] = {
+                0x134, 0x155, 0x14D, 0x147, 0x69, 0x157,
+                ' ', '(', 'S', 't', 'e', 'a', 'm', ')'
+            };
+            CHECK(n > 0 && test_blob_equals(ubuf, n, exp_s, 14));
+        }
+    }
+
+    /* Special Ukrainian glyph slots + № expansion from raw UTF-8. */
+    {
+        static const unsigned int cps[] = {
+            0x0404, 0x0490, ' ', 0x2014, ' ', 0x2192, ' ', 0x00AB, 0x00BB, ' ', 0x2116
+        };
+        static const unsigned short exp[] = {
+            0x80, 0x82, ' ', 0x84, ' ', 0x85, ' ', 0xAB, 0xBB, ' ', 'N', 0xBA
+        };
+        len = 0;
+        for (i = 0; i < 11; i++) len += test_utf8_put(in + len, cps[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, ubuf, (int)sizeof(ubuf));
+        CHECK(n > 0 && test_blob_equals(ubuf, n, exp, 12));
+    }
+
+    /* Raw-Unicode wide blob input (legacy/no-suffix path) is encoded too. */
+    {
+        static const unsigned short raw[] = { 0x0414, 0x0456, 0x0407, 0x0457 };
+        static const unsigned short exp[] = { 0x129, 0x69, 0xCF, 0xEF };
+        glen = test_blob_raw(raw, 4, good);
+        n = sr4_ui_test_label((const char *)good, glen, NULL, ubuf, (int)sizeof(ubuf));
+        CHECK(n > 0 && test_blob_equals(ubuf, n, exp, 4));
+        /* Re-encoding that encoded blob (contains Ї/ї slots + 0x129) is idempotent. */
+        n2 = sr4_ui_test_label((const char *)ubuf, n, NULL, good, (int)sizeof(good));
+        CHECK(n2 == n && memcmp(good, ubuf, (size_t)n) == 0);
+    }
+
+    /* Acute dropped; emoji sanitized to '?' then natively encoded. */
+    {
+        static const unsigned int acute[] = { 'e', 0x0301, 'x' };
+        static const unsigned short exp_acute[] = { 'e', 'x' };
+        static const unsigned int emoji_mix[] = { 0x041F, 0x1F600 };
+        static const unsigned short exp_emoji[] = { 0x134, '?' };
+        len = 0;
+        for (i = 0; i < 3; i++) len += test_utf8_put(in + len, acute[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, ubuf, (int)sizeof(ubuf));
+        CHECK(n > 0 && test_blob_equals(ubuf, n, exp_acute, 2));
+        len = 0;
+        for (i = 0; i < 2; i++) len += test_utf8_put(in + len, emoji_mix[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, ubuf, (int)sizeof(ubuf));
+        CHECK(n > 0 && test_blob_equals(ubuf, n, exp_emoji, 2));
+    }
+
+    /* Unrepresentable labels fall back to raw UTF-16 blobs for the overlay. */
+    {
+        static const unsigned int cjk[] = { 0x4E2D, 0x6587 };
+        static const unsigned short exp_cjk[] = { 0x4E2D, 0x6587 };
+        static const unsigned int mixed[] = { 0x041F, 0x4E2D };
+        static const unsigned short exp_mixed[] = { 0x041F, 0x4E2D };
+        static const unsigned int lat[] = { 0x015E };
+        static const unsigned short exp_lat[] = { 0x015E };
+        static const unsigned int hiero[] = { 0x13000 };
+        static const unsigned short exp_hiero[] = { 0xD80C, 0xDC00 };
+        len = 0;
+        for (i = 0; i < 2; i++) len += test_utf8_put(in + len, cjk[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, ubuf, (int)sizeof(ubuf));
+        CHECK(n > 0 && test_blob_equals(ubuf, n, exp_cjk, 2));
+        len = 0;
+        for (i = 0; i < 2; i++) len += test_utf8_put(in + len, mixed[i]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, ubuf, (int)sizeof(ubuf));
+        CHECK(n > 0 && test_blob_equals(ubuf, n, exp_mixed, 2));
+        len = test_utf8_put(in, lat[0]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, ubuf, (int)sizeof(ubuf));
+        CHECK(n > 0 && test_blob_equals(ubuf, n, exp_lat, 1));
+        len = test_utf8_put(in, hiero[0]);
+        n = sr4_ui_test_label((const char *)in, len, NULL, ubuf, (int)sizeof(ubuf));
+        CHECK(n > 0 && test_blob_equals(ubuf, n, exp_hiero, 2));
+    }
+
+    /* № expansion bounds: 170 (340 units) fits, 171 falls back to raw. */
+    {
+        len = 0;
+        for (i = 0; i < 170; i++) len += test_utf8_put(in + len, 0x2116);
+        n = sr4_ui_test_label((const char *)in, len, NULL, ubuf, (int)sizeof(ubuf));
+        CHECK(n == 1 + 340 * 3 + 1 && ubuf[0] == 0x81);
+        n2 = test_blob_decode(ubuf, n + 1, dec, 512);
+        CHECK(n2 == 340 && dec[0] == 'N' && dec[1] == 0xBA &&
+              dec[338] == 'N' && dec[339] == 0xBA);
+        len = 0;
+        for (i = 0; i < 171; i++) len += test_utf8_put(in + len, 0x2116);
+        n = sr4_ui_test_label((const char *)in, len, NULL, ubuf, (int)sizeof(ubuf));
+        CHECK(n == 1 + 171 * 3 + 1);
+        n2 = test_blob_decode(ubuf, n + 1, dec, 512);
+        CHECK(n2 == 171 && dec[0] == 0x2116 && dec[170] == 0x2116);
+        /* Small output cap also falls back to raw UTF-16 instead of failing. */
+        len = 0;
+        for (i = 0; i < 20; i++) len += test_utf8_put(in + len, 0x2116);
+        n = sr4_ui_test_label((const char *)in, len, NULL, ubuf, 100);
+        n2 = test_blob_decode(ubuf, n + 1, dec, 512);
+        CHECK(n == 1 + 20 * 3 + 1 && n2 == 20 && dec[0] == 0x2116 && dec[19] == 0x2116);
+    }
+
+    /* ---------------- UK mode overlay/native unicode helpers ---------------- */
+    CHECK(sr4_unicode_test_decode_glyph(0x80u) == 0x0404u);
+    CHECK(sr4_unicode_test_decode_glyph(0x81u) == 0x0454u);
+    CHECK(sr4_unicode_test_decode_glyph(0x82u) == 0x0490u);
+    CHECK(sr4_unicode_test_decode_glyph(0x83u) == 0x0491u);
+    CHECK(sr4_unicode_test_decode_glyph(0x84u) == 0x2014u);
+    CHECK(sr4_unicode_test_decode_glyph(0x85u) == 0x2192u);
+    CHECK(sr4_unicode_test_decode_glyph(0xABu) == 0x00ABu);
+    CHECK(sr4_unicode_test_decode_glyph(0xBBu) == 0x00BBu);
+    CHECK(sr4_unicode_test_decode_glyph(0x126u) == 0x0411u);
+    CHECK(sr4_unicode_test_decode_glyph(0x13Cu) == 0x0427u);
+    CHECK(sr4_unicode_test_decode_glyph(0xCFu) == 0x0407u);
+    CHECK(sr4_unicode_test_decode_glyph(0xEFu) == 0x0457u);
+    CHECK(sr4_unicode_test_decode_glyph(0x166u) == 0x2013u);
+    CHECK(sr4_unicode_test_decode_glyph(0x16Du) == 0x2026u);
+    CHECK(sr4_unicode_test_decode_glyph(0x170u) == 0x25AFu);
+    CHECK(sr4_unicode_test_decode_glyph(0x49u) == 0x49u);
+    CHECK(sr4_unicode_test_decode_glyph(0x4E2Du) == 0x4E2Du);
+
+    CHECK(sr4_unicode_test_char_is_native('A', -1) == 1);
+    CHECK(sr4_unicode_test_char_is_native(' ', 7) == 1);
+    CHECK(sr4_unicode_test_char_is_native(0x80u, -1) == 1);
+    CHECK(sr4_unicode_test_char_is_native(0x85u, 3) == 1);
+    CHECK(sr4_unicode_test_char_is_native(0x13Cu, 5) == 1);
+    CHECK(sr4_unicode_test_char_is_native(0xABu, 5) == 1);
+    CHECK(sr4_unicode_test_char_is_native(0x0410u, 5) == 0);
+    CHECK(sr4_unicode_test_char_is_native(0x4E2Du, 5) == 0);
+    CHECK(sr4_unicode_test_char_is_native(0x86u, 5) == 0);
+
+    /* Run-level native decision: UK-glyph runs stay on the engine path. */
+    {
+        static const unsigned short ascii[] = { 'H', 'e', 'l', 'l', 'o' };
+        static const unsigned short uk_run[] = { 0x134, 0x155, 0x80, 0x84, 0xAB, ' ', 0xBB, 0x170 };
+        static const unsigned short raw_cyr[] = { 0x041F, 0x0440, 0x0438, 0x0432, 0x0435, 0x0442 };
+        static const unsigned short cjk[] = { 0x4E2D, 0x6587 };
+        static const unsigned short mixed[] = { 0x134, 0x4E2D };
+        CHECK(sr4_unicode_test_uk_run_native(ascii, 5) == 1);
+        CHECK(sr4_unicode_test_uk_run_native(uk_run, 8) == 1);
+        CHECK(sr4_unicode_test_uk_run_native(NULL, 0) == 1);
+        CHECK(sr4_unicode_test_uk_run_native(raw_cyr, 6) == 0);
+        CHECK(sr4_unicode_test_uk_run_native(cjk, 2) == 0);
+        CHECK(sr4_unicode_test_uk_run_native(mixed, 2) == 0);
+        /* No overlay required for a UK-glyph-only run; overlay predicate sees
+         * non-ASCII units (hook uses needs_overlay_for_style in-game). */
+        CHECK(sr4_unicode_test_needs_overlay(ascii, 5) == 0);
+        CHECK(sr4_unicode_test_needs_overlay(uk_run, 8) == 1);
+    }
+
+    /* Overlay preparation decodes UK glyph codes before prepare_text drops
+     * C1 controls; mixed raw Unicode passes through untouched. */
+    {
+        static const unsigned short src[] = { 0x126, 0x80, 0x4E2D, 0x041F };
+        static const unsigned short exp[] = { 0x0411, 0x0404, 0x4E2D, 0x041F };
+        static const unsigned short src2[] = { 0x80, 0x09, 'A', 0x01, 0x85 };
+        static const unsigned short exp2[] = { 0x0404, ' ', 'A', 0x2192 };
+        n = sr4_unicode_test_prepare_overlay_text(src, 4, dec, 64);
+        CHECK(n == 4 && memcmp(dec, exp, sizeof(exp)) == 0);
+        n = sr4_unicode_test_prepare_overlay_text(src2, 5, dec, 64);
+        CHECK(n == 4 && memcmp(dec, exp2, sizeof(exp2)) == 0);
+    }
+
+    /* ---------------- embedded native font patch data ---------------- */
+    CHECK(sr4_native_font_test_data_valid() == 1);
+    CHECK(sr4_native_font_test_ready() == 0); /* no game attached */
+    CHECK(g_sr4_nf_body.patch_count == 8 && g_sr4_nf_header.patch_count == 6);
+    CHECK(g_sr4_nf_body.tex_w == 512 && g_sr4_nf_body.tex_h == 512 &&
+          g_sr4_nf_body.tex_mips == 1 && g_sr4_nf_body.tex_bc == 2);
+    CHECK(g_sr4_nf_header.tex_w == 1024 && g_sr4_nf_header.tex_h == 1024 &&
+          g_sr4_nf_header.tex_mips == 9 && g_sr4_nf_header.tex_bc == 3);
+    CHECK(g_sr4_nf_body.blocks_len == 7056 && g_sr4_nf_header.blocks_len == 44800);
+    {
+        static const unsigned short body_codes[8] = { 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0xAB, 0xBB };
+        static const unsigned short head_codes[6] = { 0x80, 0x82, 0x84, 0x85, 0xAB, 0xBB };
+        int ok = 1;
+        for (i = 0; i < 8; i++) if (g_sr4_nf_body.patches[i].code != body_codes[i]) ok = 0;
+        for (i = 0; i < 6; i++) if (g_sr4_nf_header.patches[i].code != head_codes[i]) ok = 0;
+        CHECK(ok);
+    }
+
+    /* Outside UK mode decoding is identity and raw Cyrillic stays overlay. */
+    g_sr4_cfg.ui_language = saved_lang != SR4_LANG_UK ? saved_lang : SR4_LANG_AUTO;
+    CHECK(sr4_unicode_test_decode_glyph(0x80u) == 0x80u);
+    CHECK(sr4_unicode_test_decode_glyph(0x126u) == 0x126u);
+    g_sr4_cfg.ui_language = saved_lang;
 }
 
 static void test_unicode_search(void) {
@@ -1263,6 +1637,7 @@ int main(void) {
     test_label();
     test_label_coverage();
     test_unicode_overlay_helpers();
+    test_uk_native_path();
     test_unicode_search();
     test_unicode_layer();
     test_unicode_clip();

@@ -21,6 +21,7 @@
 #include "../src/sr4_loc.h"
 #include "../src/sr4_loc_data.h"
 #include "../src/sr4_sub_data.h"
+#include "../src/sr4_uk_text.h"
 
 /* sr4_loc.c asks the C++ Unicode overlay to drop cached width measurements
  * after an engine font/text table reload. test_core links sr4_loc.c without
@@ -38,6 +39,27 @@ static DWORD WINAPI my_GetCurrentProcessId(void) {
 
 static int g_fail = 0;
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s (line %d)\n", msg, __LINE__); g_fail++; } else { printf("ok: %s\n", msg); } } while (0)
+
+/* The generated UK blob stores native-engine VF3 glyph codes (sr4_uk_text.h),
+ * not raw Unicode. uk_text_matches encodes the expected raw UTF-16 text with
+ * the strict encoder and compares unit-by-unit against the stored string. */
+static int uk_text_matches(const wchar_t *glyph, const wchar_t *raw) {
+    int i;
+    if (!glyph || !raw) return 0;
+    for (i = 0; raw[i]; i++) {
+        uint16_t units[2];
+        uint32_t cp = (uint32_t)(unsigned short)raw[i];
+        int k, u;
+        if (cp >= 0xD800u && cp <= 0xDFFFu) return 0; /* fixtures are BMP */
+        k = sr4_uk_encode_raw_cp(cp, units);
+        if (k < 0) return 0;
+        for (u = 0; u < k; u++) {
+            if ((uint16_t)*glyph != units[u]) return 0;
+            glyph++;
+        }
+    }
+    return *glyph == 0;
+}
 
 static void ini_full_path(wchar_t *path) {
     wchar_t exe[MAX_PATH];
@@ -279,38 +301,42 @@ int main(void) {
         CHECK(all_lookup, "sr4_loc_lookup_uk resolves every index hash to its blob string");
         CHECK(chunks_ok, "blob chunks non-empty with strictly ascending unit bases");
         CHECK(sr4_loc_lookup_uk(0x0001e50au) != NULL &&
-              wcscmp(sr4_loc_lookup_uk(0x0001e50au),
-                     L"\u0411\u0423\u0412 \u0412\u0418\u041A\u0420\u0410\u0414\u0415\u041D\u0418\u0419") == 0,
+              uk_text_matches(sr4_loc_lookup_uk(0x0001e50au),
+                              L"\u0411\u0423\u0412 \u0412\u0418\u041A\u0420\u0410\u0414\u0415\u041D\u0418\u0419"),
               "first hash 0001e50a -> dlc2 BUV VYKRADENYI");
+        CHECK(sr4_loc_lookup_uk(0x0001e50au) != NULL &&
+              sr4_loc_lookup_uk(0x0001e50au)[0] == 0x126 &&
+              sr4_loc_lookup_uk(0x0001e50au)[1] == 0x138 &&
+              sr4_loc_lookup_uk(0x0001e50au)[2] == 0x127,
+              "first row is stored as VF3 glyph codes (БУВ = 0x126 0x138 0x127)");
         CHECK(wcscmp(sr4_loc_blob_ptr(0),
-                     L"\u0411\u0423\u0412 \u0412\u0418\u041A\u0420\u0410\u0414\u0415\u041D\u0418\u0419") == 0,
-              "blob offset 0 -> first string (dlc2 row)");
+                     L"\u0411\u0423\u0412 \u0412\u0418\u041A\u0420\u0410\u0414\u0415\u041D\u0418\u0419") != 0 &&
+              uk_text_matches(sr4_loc_blob_ptr(0),
+                              L"\u0411\u0423\u0412 \u0412\u0418\u041A\u0420\u0410\u0414\u0415\u041D\u0418\u0419"),
+              "blob offset 0 -> first string (dlc2 row) in glyph codes, not raw Unicode");
         uk = sr4_loc_lookup_uk(0x438825d7u);
-        CHECK(uk != NULL && wcscmp(uk, L"\u041D\u0410\u0417\u0410\u0414") == 0,
+        CHECK(uk_text_matches(uk, L"\u041D\u0410\u0417\u0410\u0414"),
               "sr4_loc_lookup_uk(CRC MENU_BACK=438825d7) -> НАЗАД");
         uk = sr4_loc_lookup_uk(0xf6159dcfu);
-        CHECK(uk != NULL &&
-              wcscmp(uk, L"\u0411\u0423\u0414\u042C [format][color:location]\u041A\u0420\u0423\u0422\u0418\u041C[/format]") == 0,
+        CHECK(uk_text_matches(uk,
+              L"\u0411\u0423\u0414\u042C [format][color:location]\u041A\u0420\u0423\u0422\u0418\u041C[/format]"),
               "conflict f6159dcf (new_sr35) -> БУДЬ [format][color:location]КРУТИМ[/format]");
         CHECK(sr4_loc_lookup_uk(0x0a4a8d18u) != NULL, "conflict 0a4a8d18 (hud/new_sr35) resolved");
         uk = sr4_loc_lookup_uk(0x00a9202au);
-        CHECK(uk != NULL &&
-              wcscmp(uk, L"\u041B\u043E\u0433\u0456\u0447\u043D\u043E. \u0422\u043E \u0449\u043E \u0431\u0443\u0434\u0435 \u0437\u0456 \u043C\u043D\u043E\u044E?") == 0,
-              "subtitle base 00a9202a -> Ukrainian caption");
+        CHECK(uk_text_matches(uk,
+              L"\u041B\u043E\u0433\u0456\u0447\u043D\u043E. \u0422\u043E \u0449\u043E \u0431\u0443\u0434\u0435 \u0437\u0456 \u043C\u043D\u043E\u044E?"),
+              "subtitle base 00a9202a -> Ukrainian caption (і encoded as 'i' slot)");
         uk = sr4_loc_lookup_uk(0x000dcfa6u);
-        CHECK(uk != NULL &&
-              wcscmp(uk, L"\u0414\u044F\u043A\u0443\u0454\u043C\u043E \u0437\u0430 \u0433\u0440\u0443.") == 0,
-              "voice base 000dcfa6 -> Ukrainian dialogue");
+        CHECK(uk_text_matches(uk, L"\u0414\u044F\u043A\u0443\u0454\u043C\u043E \u0437\u0430 \u0433\u0440\u0443."),
+              "voice base 000dcfa6 -> Ukrainian dialogue (є = 0x81)");
         uk = sr4_loc_lookup_uk(0x3893e529u);
-        CHECK(uk != NULL &&
-              wcscmp(uk, L"\u041C\u0435\u043D\u0456 \u0446\u0435 \u043F\u043E\u0442\u0440\u0456\u0431\u043D\u043E!") == 0,
+        CHECK(uk_text_matches(uk, L"\u041C\u0435\u043D\u0456 \u0446\u0435 \u043F\u043E\u0442\u0440\u0456\u0431\u043D\u043E!"),
               "voice_script 3893e529 -> Ukrainian script line");
         uk = sr4_loc_lookup_uk(0x012f8a2du);
-        CHECK(uk != NULL &&
-              wcscmp(uk, L"\u0417\u0410\u041C\u041E\u0420\u041E\u0416\u0415\u041D\u041D\u042F") == 0,
+        CHECK(uk_text_matches(uk, L"\u0417\u0410\u041C\u041E\u0420\u041E\u0416\u0415\u041D\u041D\u042F"),
               "new_sr35 012f8a2d -> ЗАМОРОЖЕННЯ");
-        CHECK(sr4_loc_lookup_uk(0xffff7c8au) != NULL && sr4_loc_lookup_uk(0xffff7c8au)[0] == 0x0427,
-              "last hash ffff7c8a -> Ukrainian voice line starting Ч");
+        CHECK(sr4_loc_lookup_uk(0xffff7c8au) != NULL && sr4_loc_lookup_uk(0xffff7c8au)[0] == 0x13C,
+              "last hash ffff7c8a -> Ukrainian voice line starting Ч (glyph code 0x13C)");
         CHECK(sr4_loc_lookup_uk(0xDEADBEEFu) == NULL, "unknown tag hash -> NULL");
         CHECK(sr4_loc_lookup_uk(0xFFFFFFFFu) == NULL, "0xFFFFFFFF tag hash -> NULL");
         CHECK(wcscmp(sr4_loc_blob_ptr(g_sr4_loc_blob_units), L"") == 0 &&
@@ -356,7 +382,8 @@ int main(void) {
         CHECK(sr4_lang_engine_index(6) == 10, "engine index pl=10");
         CHECK(sr4_lang_engine_index(7) == 12, "engine index ru=12");
         CHECK(sr4_lang_engine_index(8) == 3, "engine index jp=3");
-        CHECK(sr4_lang_engine_index(SR4_LANG_UK) == 0, "engine index uk=0 (US base + uk overlay)");
+        CHECK(sr4_lang_engine_index(SR4_LANG_UK) == 0,
+              "engine index uk=0 (US base + native uk font path)");
         write_ini("[ui]\nlanguage=en\n");
         sr4_config_load();
         CHECK(g_sr4_cfg.ui_language == 1, "alias en -> us");

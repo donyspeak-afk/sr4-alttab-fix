@@ -914,7 +914,7 @@ def print_uk_coverage(corpus: dict, val: dict) -> None:
 def c_wide_body(s: str) -> str:
     """Escape a string for inside a wide L"..." literal (no surrounding quotes)."""
     out: list[str] = []
-    for ch in s:
+    for idx, ch in enumerate(s):
         o = ord(ch)
         if ch == "\\":
             out.append("\\\\")
@@ -928,6 +928,14 @@ def c_wide_body(s: str) -> str:
             out.append("\\t")
         elif 0x20 <= o < 0x7F:
             out.append(ch)
+        elif 0x80 <= o <= 0x9F:
+            # C1 controls cannot be written as \uXXXX in C (MSVC C3850);
+            # emit a 3-digit octal escape (the UK glyph codes 0x80..0x85 land here).
+            out.append("\\%03o" % o)
+            # A decimal digit right after the escape warns under MSVC C4125;
+            # close/reopen the wide literal to keep the build warning-free.
+            if idx + 1 < len(s) and s[idx + 1].isdigit():
+                out.append('" L"')
         elif o <= 0xFFFF:
             if 0xD800 <= o <= 0xDFFF:
                 raise ValueError(f"lone surrogate U+{o:04X} in {s[:40]!r}")
@@ -938,39 +946,121 @@ def c_wide_body(s: str) -> str:
     return "".join(out)
 
 
+# ---- native-engine Ukrainian glyph-code codec (mirror of src/sr4_uk_text.c)
+# The runtime blob stores VF3 glyph-code units, not raw Unicode, so the game's
+# patched bitmap fonts render Ukrainian natively. Strict mode accepts only real
+# source Unicode characters (no passthrough of already-emitted glyph codes);
+# see sr4_uk_encode_cp for the idempotent variant.
+_UK_RAW_MAP: dict[int, tuple[int, ...]] = {
+    0x0404: (0x80,), 0x0454: (0x81,), 0x0490: (0x82,), 0x0491: (0x83,),
+    0x2014: (0x84,), 0x2192: (0x85,),
+    0x00A9: (0xA9,), 0x00AB: (0xAB,), 0x00AE: (0xAE,), 0x00BA: (0xBA,),
+    0x00BB: (0xBB,),
+    0x0406: (0x49,), 0x0456: (0x69,), 0x0407: (0xCF,), 0x0457: (0xEF,),
+    0x2116: (0x4E, 0xBA),  # № -> N + 0xBA
+    0x0401: (0x124,), 0x0451: (0x165,),
+    0x2013: (0x166,), 0x2018: (0x167,), 0x2019: (0x168,), 0x201A: (0x169,),
+    0x201C: (0x16A,), 0x201D: (0x16B,), 0x201E: (0x16C,), 0x2026: (0x16D,),
+    0x20AC: (0x16E,), 0x2122: (0x16F,), 0x25AF: (0x170,),
+}
+
+
+def uk_encode_cp_strict(cp: int) -> tuple[int, ...] | None:
+    """Maps one raw Unicode code point to UK glyph-code units (() when
+    dropped), or None when it has no native glyph mapping."""
+    if (0x20 <= cp <= 0x7E) or cp in (0x09, 0x0A, 0x0D):
+        return (cp,)
+    if cp == 0x0301:
+        return ()  # dropped (stress mark; verified not to affect layout)
+    mapped = _UK_RAW_MAP.get(cp)
+    if mapped is not None:
+        return mapped
+    if 0x0410 <= cp <= 0x044F:
+        return (cp - 0x2EB,)
+    return None
+
+
+def uk_encode_units_strict(s: str) -> list[int]:
+    """Encodes raw Unicode text to UK glyph-code units; raises ValueError on
+    any unmappable character (lone surrogates, emoji, CJK, ...)."""
+    out: list[int] = []
+    for ch in s:
+        cp = ord(ch)
+        units = uk_encode_cp_strict(cp)
+        if units is None:
+            raise ValueError(f"U+{cp:04X} has no UK glyph mapping")
+        out.extend(units)
+    return out
+
+
+def uk_decode_code(c: int) -> int:
+    """Maps one UK glyph-code unit back to the Unicode character it draws."""
+    if c < 0x80:
+        return c
+    special = {
+        0x80: 0x0404, 0x81: 0x0454, 0x82: 0x0490, 0x83: 0x0491,
+        0x84: 0x2014, 0x85: 0x2192,
+        0xA9: 0x00A9, 0xAB: 0x00AB, 0xAE: 0x00AE, 0xBA: 0x00BA, 0xBB: 0x00BB,
+        0xCF: 0x0407, 0xEF: 0x0457, 0x124: 0x0401, 0x165: 0x0451,
+        0x166: 0x2013, 0x167: 0x2018, 0x168: 0x2019, 0x169: 0x201A,
+        0x16A: 0x201C, 0x16B: 0x201D, 0x16C: 0x201E, 0x16D: 0x2026,
+        0x16E: 0x20AC, 0x16F: 0x2122, 0x170: 0x25AF,
+    }
+    hit = special.get(c)
+    if hit is not None:
+        return hit
+    if 0x125 <= c <= 0x164:
+        return c + 0x2EB
+    return c
+
+
+def uk_decode_units(units: list[int]) -> str:
+    return "".join(chr(uk_decode_code(u)) for u in units)
+
+
 def build_uk_data(rows: list[dict]) -> dict:
     """Pack translated rows into a sorted index + chunked NUL-terminated blob.
 
-    Identical uk_text values share one blob offset. Offsets are UTF-16 code
-    unit positions in the logical concatenation of the chunks (chunk base +
-    unit index inside that chunk); strings never straddle two chunks."""
+    Each active row's raw UTF-8 uk_text is strict-encoded to UK glyph-code
+    units (VF3 codes; sr4_uk_text.c). Identical encoded strings share one blob
+    offset. Offsets are UTF-16 code unit positions in the logical concatenation
+    of the chunks (chunk base + unit index inside that chunk); strings never
+    straddle two chunks. An unmappable row aborts the build."""
     entries = sorted(((r["hash"], r["uk_text"]) for r in rows
                       if r["status"] in ("ok", "conflict")), key=lambda x: x[0])
+    encoded_by_hash: dict[int, tuple[int, ...]] = {}
+    for h, uk in entries:
+        try:
+            encoded_by_hash[h] = tuple(uk_encode_units_strict(uk))
+        except ValueError as exc:
+            raise SystemExit(f"Ukrainian row {h:08x} has no native glyph mapping: {exc}")
     chunks: list[dict] = []
-    text_offset: dict[str, int] = {}
+    text_offset: dict[tuple[int, ...], int] = {}
     logical = 0
     cur: dict | None = None
-    for _h, uk in entries:
-        if uk in text_offset:
+    for h, _uk in entries:
+        enc = encoded_by_hash[h]
+        if enc in text_offset:
             continue
-        units = len(uk.encode("utf-16-le")) // 2 + 1  # incl. NUL
+        units = len(enc) + 1  # incl. NUL
         if cur is None or (cur["strings"] and cur["units"] + units > UK_BLOB_CHUNK_UNITS):
             cur = {"base": logical, "strings": [], "units": 0}
             chunks.append(cur)
-        text_offset[uk] = cur["base"] + cur["units"]
-        cur["strings"].append(uk)
+        text_offset[enc] = cur["base"] + cur["units"]
+        cur["strings"].append("".join(chr(u) for u in enc))
         cur["units"] += units
         logical += units
-    index = [(h, text_offset[uk]) for h, uk in entries]
+    index = [(h, text_offset[encoded_by_hash[h]]) for h, _uk in entries]
     if logical > 0xFFFFFFFF:
         raise SystemExit("Ukrainian blob exceeds 32-bit UTF-16 offsets")
-    return {"entries": entries, "index": index, "chunks": chunks,
+    return {"entries": entries, "encoded_by_hash": encoded_by_hash,
+            "index": index, "chunks": chunks,
             "total_units": logical, "unique_strings": len(text_offset)}
 
 
 def c_wide(s: str) -> str:
     out = ['L"']
-    for ch in s:
+    for idx, ch in enumerate(s):
         o = ord(ch)
         if ch == "\n":
             out.append('\\n')
@@ -980,6 +1070,10 @@ def c_wide(s: str) -> str:
             out.append("\\\\")
         elif 0x20 <= o < 0x7F:
             out.append(ch)
+        elif 0x80 <= o <= 0x9F:
+            out.append("\\%03o" % o)
+            if idx + 1 < len(s) and s[idx + 1].isdigit():
+                out.append('" L"')
         elif o <= 0xFFFF:
             out.append("\\u%04X" % o)
         else:
@@ -1158,6 +1252,8 @@ def main() -> int:
         "/* sr4_loc_data.h - GENERATED by tools/loc/build_loc.py; do not edit.",
         f" * Full Ukrainian localization for [ui] language=uk: {len(uk['index'])} tag hashes",
         f" * ({uk['unique_strings']} unique strings, {uk['total_units']} UTF-16 units, {nchunks} blob chunks)",
+        " * Blob strings are UK glyph-code units (VF3 charlist codes; see",
+        " * sr4_uk_text.h) rendered natively by the patched engine bitmap fonts.",
         f" * from tools/loc/uk_strings.tsv ({len(rows)} rows). */",
         "#ifndef SR4_LOC_DATA_H",
         "#define SR4_LOC_DATA_H",
@@ -1166,7 +1262,8 @@ def main() -> int:
         "",
         "/* Sorted (strictly ascending) hash -> UTF-16 unit offset into the logical",
         " * NUL-terminated blob formed by concatenating g_sr4_loc_blob_chunks[].",
-        " * Strings never straddle chunks; resolve an offset with sr4_loc_blob_ptr(). */",
+        " * Strings are UK glyph-code units (VF3 charlist codes) and never",
+        " * straddle chunks; resolve an offset with sr4_loc_blob_ptr(). */",
         "typedef struct Sr4LocHashEntry { unsigned int hash; unsigned int offset; } Sr4LocHashEntry;",
         "/* Raw mod-UI strings (UA_TEXT; sr4_loc_lookup_uk_text), not the engine tags. */",
         "typedef struct Sr4LocTextEntry { const char *en; const char *uk; } Sr4LocTextEntry;",
@@ -1190,7 +1287,7 @@ def main() -> int:
         "/* sr4_loc_data.c - GENERATED by tools/loc/build_loc.py; do not edit.",
         f" * Source: tools/loc/uk_strings.tsv ({len(rows)} rows: "
         f"{st['ok']} ok, {st['conflict']} conflict, {st['empty']} empty).",
-        f" * Index: {len(uk['index'])} entries; blob: {uk['unique_strings']} unique NUL-terminated strings,",
+        f" * Index: {len(uk['index'])} entries; glyph-coded blob: {uk['unique_strings']} unique NUL-terminated strings,",
         f" * {uk['total_units']} UTF-16 units in {nchunks} chunks. */",
         "#include \"sr4_loc_data.h\"",
         "",
@@ -1204,7 +1301,17 @@ def main() -> int:
         "",
     ]
     for i, ch in enumerate(chunks):
-        body = "\\000".join(c_wide_body(s) for s in ch["strings"]) + "\\000"
+        fixed = []
+        bodies = [c_wide_body(s) for s in ch["strings"]]
+        for j, b in enumerate(bodies):
+            if j:
+                fixed.append("\\000")
+                # A literal decimal digit right after the \000 separator
+                # triggers MSVC C4125; close/reopen the literal.
+                if b and b[0].isdigit():
+                    fixed.append('" L"')
+            fixed.append(b)
+        body = "".join(fixed) + "\\000"
         c_lines.append('static const wchar_t g_sr4_loc_blob_%03d[] = L"%s";' % (i, body))
     c_lines.append("")
     c_lines += [

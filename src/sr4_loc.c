@@ -68,6 +68,7 @@
 #include <string.h>
 
 #include "sr4_loc.h"
+#include "sr4_native_font.h"
 #include "sr4_loc_data.h"
 #include "sr4_sub_data.h"
 #include "sr4_config.h"
@@ -706,6 +707,7 @@ static int loc_font_setup(void) {
         return 0;
     }
     sr4_unicode_reset_metrics();
+    sr4_native_font_on_font_setup();
     return 1;
 }
 
@@ -827,6 +829,9 @@ static int loc_post_load(unsigned char *base, int engine_index) {
      * != 0); the native Gameplay Subtitles toggle still turns them off while
      * [ui] subtitles_en=0. */
     loc_set_subtitle_engine_origin(loc_subtitle_origin_on(engine_index));
+    /* [ui] language=uk on a same-index us<->uk switch does not reload fonts:
+     * patch the already-loaded VF3 fonts before the engine re-measures text. */
+    sr4_native_font_on_font_setup();
     __try {
         g_fn_text_refresh_all();
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1121,7 +1126,12 @@ static const wchar_t *__fastcall sr4_loc_get_hook(unsigned int hash) {
     }
     if (g_sr4_cfg.ui_language == SR4_LANG_UK) {
         const wchar_t *uk = sr4_loc_lookup_uk(hash);
-        if (uk) return uk;
+        if (uk) {
+            /* Ensure the patched fonts' atlases are uploaded even if the
+             * overlay Present hook is unavailable (fast no-op once done). */
+            sr4_native_font_present();
+            return uk;
+        }
     }
     return g_loc_tramp(hash);
 }
@@ -1382,5 +1392,8 @@ int sr4_loc_install(void) {
             "loc: loc_get hook active at rva 0x%x (stub %p, tramp %p; %d Ukrainian tags, %d English subtitle entries)",
             SR4_LOC_RVA_GET, (void *)stub, (void *)tramp, g_sr4_loc_hash_count, g_sr4_sub_hash_count);
     loc_install_sub_hook(base);
+    /* In-memory VF3 font patch + atlas upload for [ui] language=uk (fail
+     * closed; hooks only the build-locked loader before engine boot). */
+    (void)sr4_native_font_install();
     return 1;
 }

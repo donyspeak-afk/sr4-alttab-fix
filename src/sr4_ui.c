@@ -110,6 +110,7 @@
 #include "sr4_config.h"
 #include "sr4_loc.h"
 #include "sr4_unicode.h"
+#include "sr4_uk_text.h"
 #include "sr4_log.h"
 
 #pragma warning(push)
@@ -1786,33 +1787,74 @@ static int ui_label_encode_blob(const uint16_t *wide, int n, char *out, int cap)
     return (int)o;
 }
 
+/* True when a decoded VINT blob already carries UK glyph-code units (as
+ * produced in [ui] language=uk): every unit is in the closed UK glyph-code
+ * set and at least one is a glyph-only code (so legacy raw-Unicode blobs with
+ * latin/© chars are still normalized/encoded via the raw path). Such blobs
+ * skip unmoojibake/sanitize (which would drop C1 codes 0x80..0x85) and are
+ * re-emitted as-is. */
+static int ui_uk_label_encoded(const uint16_t *wide, int n) {
+    int i, has_glyph_only = 0;
+    if (n <= 0) return 0;
+    for (i = 0; i < n; i++) {
+        unsigned int c = wide[i];
+        if (!sr4_uk_is_glyph_code(c)) return 0;
+        if ((c >= 0x80u && c < 0xA0u) || c == 0xCFu || c == 0xEFu ||
+            (c >= 0x124u && c <= 0x170u))
+            has_glyph_only = 1;
+    }
+    return has_glyph_only;
+}
+
 /* Normalizes an input name into a displayable VINT wide blob:
  *   - valid 0x81 blob input is decoded to UTF-16 first
  *   - anything else is widened byte-for-byte (Latin-1 style), which turns both
  *     raw UTF-8 and already-mojibaked wide text into a valid UTF-8 byte string
  *     that ui_label_unmojibake() repairs (up to two passes)
- *   - optional ASCII suffix (e.g. " (Steam)") is appended before encoding. */
+ *   - optional ASCII suffix (e.g. " (Steam)") is appended before encoding
+ *   - in [ui] language=uk the normalized text is encoded all-or-nothing into
+ *     UK glyph-code units (sr4_uk_text.h) so the engine's patched VF3 fonts
+ *     draw it natively; labels with any unmappable character (CJK, emoji,
+ *     Latin Extended, ...) keep raw UTF-16 for the DirectWrite overlay. */
 static int ui_label_build(const char *in, size_t in_len, const char *suffix, char *out, int cap) {
     uint16_t wide[UI_LABEL_WORK_MAX];
+    uint16_t enc[UI_LABEL_MAX_WCHARS * 2];
     int n = 0, i, pass;
+    int uk = (g_sr4_cfg.ui_language == SR4_LANG_UK);
+    int already_encoded = 0;
     if (in && in_len > 0) {
         int blob_n = 0;
         if (ui_label_decode_blob((const unsigned char *)in, in_len, wide, UI_LABEL_WORK_MAX, &blob_n)) {
             n = blob_n;
+            if (uk) already_encoded = ui_uk_label_encoded(wide, n);
         } else {
             for (i = 0; i < (int)in_len && n < UI_LABEL_WORK_MAX; i++)
                 wide[n++] = (uint16_t)(unsigned char)in[i];
         }
     }
-    for (pass = 0; pass < 2; pass++) {
-        if (!ui_label_unmojibake(wide, &n, UI_LABEL_WORK_MAX)) break;
+    if (!already_encoded) {
+        for (pass = 0; pass < 2; pass++) {
+            if (!ui_label_unmojibake(wide, &n, UI_LABEL_WORK_MAX)) break;
+        }
+        ui_label_sanitize(wide, &n);
     }
-    ui_label_sanitize(wide, &n);
     if (suffix && suffix[0]) {
         size_t sl = strlen(suffix);
         size_t k;
         for (k = 0; k < sl && n < UI_LABEL_MAX_WCHARS; k++)
             wide[n++] = (uint16_t)(unsigned char)suffix[k];
+    }
+    if (uk) {
+        int enc_n = 0;
+        int max_enc;
+        if (already_encoded) return ui_label_encode_blob(wide, n, out, cap);
+        max_enc = (cap - 3) / 3; /* 1 marker + 3 bytes/unit + 2 terminator */
+        if (max_enc > (int)(sizeof(enc) / sizeof(enc[0])))
+            max_enc = (int)(sizeof(enc) / sizeof(enc[0]));
+        if (max_enc > 0 && sr4_uk_encode_raw_units(wide, n, enc, max_enc, &enc_n)) {
+            return ui_label_encode_blob(enc, enc_n, out, cap);
+        }
+        /* Unrepresentable natively: keep raw UTF-16 (overlay path). */
     }
     return ui_label_encode_blob(wide, n, out, cap);
 }
