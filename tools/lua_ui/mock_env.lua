@@ -142,8 +142,7 @@ function ENV.default_conf()
 		coop_starting = false,
 		coop_active = false,
 		cfg_save_ok = true,
-		mode_switch_status = 0,
-		lang_live_ok = true,
+			lang_live_ok = true,
 		syslink = false,
 		online_privilege = true,
 		native_responder = false,
@@ -688,9 +687,6 @@ function sr4fix_cfg_set(key, value)
 	if CONF.cfg_save_ok == false then return false end
 	CFG[key] = _tostring(value)
 	return true
-end
-function sr4fix_mode_switch_status()
-	return CONF.mode_switch_status or 0
 end
 function sr4fix_lang_live_ok()
 	H.lang_live_calls = (H.lang_live_calls or 0) + 1

@@ -10,6 +10,9 @@
  *     auto  - Steam-native shim when launched through Steam, real EOS otherwise
  *     steam - force Steam-native shim (Steam lobbies + Steam P2P; no Epic cross-play)
  *     eos   - force real EOS (original Re-Elected online; required for Steam<->Epic cross-play)
+ *     Applied at the next launch only: changing this in-game writes sr4fix.ini
+ *     and shows a restart notice; the running online session is never
+ *     shut down or reinitialized mid-session.
  * [patches]
  *   stability = 1 | 0     (default 1; low-risk co-op/mission stability patches)
  *   loading   = 1 | 0     (default see SR4_DEFAULT_LOADING_PATCHES; low-risk scheduler/join polling)
@@ -33,10 +36,9 @@
  *   skip_boot    = 0 | 1 (default 0; 1 = skip the startup loading screen)
  *
  * stability, loading, loading_async, diagnostics, verbose and subtitles_en are
- * applied immediately from the in-game settings screen; mode is also switched
- * live through the native online shutdown/reinit (the saved value still
- * applies at the next launch if a live switch is refused during an active
- * co-op session); only skip_boot takes effect solely on the next launch.
+ * applied immediately from the in-game settings screen; [online] mode and
+ * skip_boot take effect solely on the next launch (mode is saved to
+ * sr4fix.ini with a restart notice instead of a live backend switch).
  * diagnostics enables the extra [DIA] network/loading log lines live.
  * Language changes switch the loaded engine tables live via
  * sr4_loc_switch_engine_language(); if the build-locked signatures/data do not
@@ -91,10 +93,6 @@ int sr4_lang_engine_index(int lang);
 /* Updates g_sr4_cfg and rewrites sr4fix.ini. Returns 1 when the value was
  * accepted and the file was saved, 0 on unknown key/invalid value/save error. */
 int sr4_config_set(const char *key, const char *value);
-/* Result of the last live [online] mode switch attempted by sr4_config_set:
- * SR4_ONLINE_APPLY_NA (0: no live layer / mode unchanged), OK (1), BLOCKED
- * (-1) or FAILED (-2). Used by the settings UI to show the right warning. */
-int sr4_config_last_mode_apply(void);
 /* Persists the current g_sr4_cfg values to sr4fix.ini (preserving unrelated
  * lines/comments). Returns 1 on success. */
 int sr4_config_save(void);

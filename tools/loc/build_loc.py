@@ -75,8 +75,6 @@ UA_TEXT: dict[str, str] = {
     'Could not join the Epic friend. Make sure the friend is hosting a joinable co-op game and try again.': 'Не вдалося приєднатися до друга в Epic. Переконайтеся, що друг проводить гру в кооперативі й до неї можна приєднатися, і спробуйте ще раз.',
     'Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.': 'Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри.',
     'Could not save the SR4 Fix defaults to sr4fix.ini. Check that the game folder is writable.': 'Не вдалося зберегти типові налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри.',
-    'Online mode cannot be changed during a co-op session. Leave the session and try again.': 'Мережевий режим не можна змінити під час кооперативної сесії. Вийдіть із сесії та спробуйте ще раз.',
-    'Could not switch the online mode. The previous mode was kept.': 'Не вдалося перемкнути мережевий режим. Залишено попередній режим.',
     # --- r130: neutral, accurate tooltips (issue 8); old tooltip keys kept above ---
     'Language: switches the game\'s native menus and text immediately.': 'Мова: одразу перемикає рідні меню та тексти гри.',
     'Language: if native menus do not change, restart the game.': 'Мова: якщо рідні меню не змінилися, перезапустіть гру.',
@@ -84,7 +82,8 @@ UA_TEXT: dict[str, str] = {
     'Skip startup loading: no logos; menu sooner after a restart.': 'Пропуск стартового завантаження: без логотипів; меню швидше після перезапуску.',
     'No online service is available. Start Steam or Epic Games and launch the game, or change Online Mode in CO-OP Options.': 'Онлайн-сервіс недоступний. Запустіть Steam чи Epic Games і гру або змініть мережевий режим у налаштуваннях кооперативу.',
     'Online co-op: Steam and Epic friends in one list (F1 all, F2 Steam, F3 Epic).': 'Мережевий кооператив: друзі Steam і Epic в одному списку (F1 — усі, F2 — Steam, F3 — Epic).',
-    'Online mode: auto, Steam or EOS.': 'Мережевий режим: auto, Steam чи EOS.',
+    'Online mode: auto, Steam or EOS. Applies after a restart.': 'Мережевий режим: auto, Steam чи EOS. Діє після перезапуску гри.',
+    'Online mode saved. Restart the game to apply it.': 'Мережевий режим збережено. Перезапустіть гру, щоб застосувати.',
     'Stability patches: crashes, disconnects, loading.': 'Стабільність: збої, розриви, завантаження.',
     'Loading patches: mods and cross-play missions.': 'Патчі завантаження: моди й крос-плей.',
     'Async loading: experimental background missions.': 'Асинхронне завантаження: фонові місії.',
@@ -327,17 +326,23 @@ UI_I18N: dict[str, dict[str, str]] = {
         'fr': 'Coop en ligne : amis Steam et Epic dans une seule liste (F1 tous, F2 Steam, F3 Epic).', 'de': 'Online-Koop: Steam- und Epic-Freunde in einer Liste (F1 alle, F2 Steam, F3 Epic).', 'it': "Coop online: amici Steam ed Epic in un'unica lista (F1 tutti, F2 Steam, F3 Epic).", 'es': 'Coop en línea: amigos de Steam y Epic en una sola lista (F1 todos, F2 Steam, F3 Epic).',
         'pl': 'Kooperacja online: znajomi ze Steam i Epic na jednej liście (F1 wszyscy, F2 Steam, F3 Epic).', 'ru': 'Сетевой кооператив: друзья Steam и Epic в одном списке (F1 — все, F2 — Steam, F3 — Epic).', 'jp': 'オンライン協力プレイ：SteamとEpicのフレンドを1つのリストに表示（F1 すべて、F2 Steam、F3 Epic）。',
     },
-    'Online mode: auto, Steam or EOS.': {
-        'fr': 'Mode en ligne : auto, Steam ou EOS.', 'de': 'Online-Modus: Auto, Steam oder EOS.', 'it': 'Modalità online: auto, Steam o EOS.', 'es': 'Modo en línea: auto, Steam o EOS.',
-        'pl': 'Tryb online: auto, Steam lub EOS.', 'ru': 'Сетевой режим: auto, Steam или EOS.', 'jp': 'オンラインモード: auto、Steam、EOS。',
+    'Online mode: auto, Steam or EOS. Applies after a restart.': {
+        'fr': 'Mode en ligne : auto, Steam ou EOS. Prend effet après un redémarrage.',
+        'de': 'Online-Modus: Auto, Steam oder EOS. Gilt nach einem Neustart.',
+        'it': 'Modalità online: auto, Steam o EOS. Ha effetto dopo un riavvio.',
+        'es': 'Modo en línea: auto, Steam o EOS. Se aplica tras reiniciar.',
+        'pl': 'Tryb online: auto, Steam lub EOS. Działa po ponownym uruchomieniu.',
+        'ru': 'Сетевой режим: auto, Steam или EOS. Действует после перезапуска.',
+        'jp': 'オンラインモード: auto、Steam、EOS。再起動後に適用されます。',
     },
-    'Online mode cannot be changed during a co-op session. Leave the session and try again.': {
-        'fr': 'Le mode en ligne ne peut pas être changé pendant une session coop. Quittez la session et réessayez.', 'de': 'Der Online-Modus kann während einer Koop-Sitzung nicht geändert werden. Verlasse die Sitzung und versuche es erneut.', 'it': 'La modalità online non può essere cambiata durante una sessione coop. Esci dalla sessione e riprova.', 'es': 'El modo en línea no se puede cambiar durante una sesión coop. Sal de la sesión e inténtalo de nuevo.',
-        'pl': 'Nie można zmienić trybu online podczas sesji kooperacji. Opuść sesję i spróbuj ponownie.', 'ru': 'Сетевой режим нельзя изменить во время кооперативной сессии. Выйдите из сессии и попробуйте снова.', 'jp': '協力プレイ中はオンラインモードを変更できません。セッションを退出してからやり直してください。',
-    },
-    'Could not switch the online mode. The previous mode was kept.': {
-        'fr': 'Impossible de changer le mode en ligne. Le mode précédent a été conservé.', 'de': 'Der Online-Modus konnte nicht umgeschaltet werden. Der vorherige Modus bleibt aktiv.', 'it': 'Impossibile cambiare la modalità online. È stata mantenuta la modalità precedente.', 'es': 'No se pudo cambiar el modo en línea. Se mantuvo el modo anterior.',
-        'pl': 'Nie udało się przełączyć trybu online. Pozostawiono poprzedni tryb.', 'ru': 'Не удалось переключить сетевой режим. Оставлен предыдущий режим.', 'jp': 'オンラインモードを切り替えられませんでした。前のモードのままです。',
+    'Online mode saved. Restart the game to apply it.': {
+        'fr': "Mode en ligne enregistré. Redémarrez le jeu pour l'appliquer.",
+        'de': 'Online-Modus gespeichert. Starte das Spiel neu, um ihn anzuwenden.',
+        'it': 'Modalità online salvata. Riavvia il gioco per applicarla.',
+        'es': 'Modo en línea guardado. Reinicia el juego para aplicarlo.',
+        'pl': 'Zapisano tryb online. Uruchom grę ponownie, aby go zastosować.',
+        'ru': 'Сетевой режим сохранён. Перезапустите игру, чтобы применить его.',
+        'jp': 'オンラインモードを保存しました。適用するにはゲームを再起動してください。',
     },
     'Stability patches: crashes, disconnects, loading.': {
         'fr': 'Correctifs de stabilité : plantages, déconnexions, chargement.', 'de': 'Stabilitäts-Patches: Abstürze, Trennungen, Laden.', 'it': 'Patch di stabilità: crash, disconnessioni, caricamento.', 'es': 'Parches de estabilidad: cierres, desconexiones, carga.',

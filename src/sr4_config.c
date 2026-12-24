@@ -161,7 +161,7 @@ static int cfg_format_default(char *buf, int cap) {
         ";   auto  = Steam-native shim when launched through Steam, EOS otherwise\r\n"
         ";   steam = force Steam-native (Steam friends/lobbies; no Epic cross-play)\r\n"
         ";   eos   = force Epic Online Services (original online; Steam<->Epic cross-play)\r\n"
-        "; skip_boot takes effect on the next launch; the other switches apply live.\r\n"
+        "; online mode and skip_boot take effect on the next launch; the other switches apply live.\r\n"
         "[online]\r\n"
         "mode=auto\r\n"
         "[patches]\r\n"
@@ -587,48 +587,26 @@ int sr4_config_save(void) {
     return ok;
 }
 
-static volatile LONG g_last_mode_apply = SR4_ONLINE_APPLY_NA;
-
-int sr4_config_last_mode_apply(void) {
-    return (int)InterlockedCompareExchange(&g_last_mode_apply, 0, 0);
-}
-
 int sr4_config_set(const char *key, const char *value) {
     int changed = 0, save_ok;
     int lang_live = -1, lang_index = -1;
-    int mode_key = 0, mode_apply = SR4_ONLINE_APPLY_NA;
+    int mode_key = 0;
     const char *lang_code = "";
     if (!key || !value) return 0;
     if (str_ieq(key, "mode") || str_ieq(key, "online_mode")) {
-        int m, prev_mode;
+        int m;
         if (str_ieq(value, "auto")) m = SR4_ONLINE_AUTO;
         else if (str_ieq(value, "steam") || str_ieq(value, "steam-native") || str_ieq(value, "steam_native")) m = SR4_ONLINE_STEAM;
         else if (str_ieq(value, "eos") || str_ieq(value, "epic") || str_ieq(value, "crossplay")) m = SR4_ONLINE_EOS;
         else return 0;
-        prev_mode = g_sr4_cfg.online_mode;
-        changed = (prev_mode != m);
+        changed = (g_sr4_cfg.online_mode != m);
         g_sr4_cfg.online_mode = m;
         mode_key = 1;
-        /* Live mid-session backend switch (native online shutdown/reinit).
-         * Returns NA when the live layer is not registered (startup/offline),
-         * OK when the target backend is active, or BLOCKED/FAILED when the
-         * switch could not be performed. A refused switch leaves the previous
-         * mode in memory and on disk untouched. */
-        if (changed) {
-            mode_apply = sr4_online_apply_mode(m);
-            if (mode_apply == SR4_ONLINE_APPLY_BLOCKED || mode_apply == SR4_ONLINE_APPLY_FAILED) {
-                g_sr4_cfg.online_mode = prev_mode;
-                InterlockedExchange(&g_last_mode_apply, mode_apply);
-                sr4_log(SR4_LOG_INFO, "config: mode=%s refused live (%s); previous mode=%s kept (not saved)",
-                        sr4_config_online_mode_name(m),
-                        mode_apply == SR4_ONLINE_APPLY_BLOCKED ? "blocked (active session)" : "FAILED",
-                        sr4_config_online_mode_name(prev_mode));
-                return 0;
-            }
-            InterlockedExchange(&g_last_mode_apply, mode_apply);
-        } else {
-            InterlockedExchange(&g_last_mode_apply, SR4_ONLINE_APPLY_NA);
-        }
+        /* [online] mode is next-launch only: the running online session is
+         * never torn down/reinitialized mid-session (the native online
+         * shutdown 0x5384D0 + reinit 0x538430 pair is startup/exit-only and
+         * exited the game with real signed-in Steam/EOS). The value is saved
+         * below and applied by sr4_online_select_backend() at the next launch. */
     } else if (str_ieq(key, "stability") || str_ieq(key, "loading") || str_ieq(key, "loading_async") ||
                str_ieq(key, "diagnostics") || str_ieq(key, "verbose") ||
                str_ieq(key, "subtitles_en") || str_ieq(key, "skip_boot")) {
@@ -703,17 +681,9 @@ int sr4_config_set(const char *key, const char *value) {
                     sr4_config_language_name(g_sr4_cfg.ui_language));
     }
     if (mode_key) {
-        if (mode_apply == SR4_ONLINE_APPLY_NA)
-            sr4_log(SR4_LOG_INFO, "config: mode=%s saved=%d live_apply=n/a (no live online layer; applies at next launch)",
-                    sr4_config_online_mode_name(g_sr4_cfg.online_mode), save_ok);
-        else if (mode_apply == SR4_ONLINE_APPLY_OK)
-            sr4_log(SR4_LOG_INFO, "config: mode=%s saved=%d live_apply=ok (backend=%s)",
-                    sr4_config_online_mode_name(g_sr4_cfg.online_mode), save_ok,
-                    sr4_online_backend_name((int)g_sr4_backend));
-        else
-            sr4_log(SR4_LOG_INFO, "config: mode=%s saved=%d live_apply=%s",
-                    sr4_config_online_mode_name(g_sr4_cfg.online_mode), save_ok,
-                    mode_apply == SR4_ONLINE_APPLY_BLOCKED ? "blocked (active session)" : "FAILED");
+        sr4_log(SR4_LOG_INFO,
+                "config: mode=%s saved=%d changed=%d (next launch only; running online session unchanged)",
+                sr4_config_online_mode_name(g_sr4_cfg.online_mode), save_ok, changed);
         sr4_log(SR4_LOG_INFO, "config: set %s=%s changed=%d saved=%d", key, value, changed, save_ok);
         return save_ok;
     }

@@ -10,7 +10,7 @@ Steam-native online shim needs a small, mode-aware UI layer:
     online-join refresh;
   * game_lobby.lua: merged invite sub-view with F1/F2/F3 filters;
   * pause_co_op_menu.lua: one native Invite row opening the merged invite list
-    plus live sr4fix.ini settings rows (no restart required);
+    plus staged sr4fix.ini settings rows (F2 Apply; online mode applies next launch);
   * pause_options_menu.lua / pause_options_difficulty.lua: "SR4 FIX" submenu
     (LANGUAGE is a native TYPE_BUTTON row opening a native Vdo_dialog window
     with 10 language options via dialog_box_open_many; subtitle/startup toggles,
@@ -2343,8 +2343,8 @@ end
 -- Kept short so the description and key hints fit on the bottom info line.
 local function Sr4_cfg_description(id)
 	if id == ID_CFG_MODE then
-		return Sr4_L("Online mode: auto, Steam or EOS.",
-			"Мережевий режим: auto, Steam чи EOS.")
+		return Sr4_L("Online mode: auto, Steam or EOS. Applies after a restart.",
+			"Мережевий режим: auto, Steam чи EOS. Діє після перезапуску гри.")
 	elseif id == ID_CFG_STABILITY then
 		return Sr4_L("Stability patches: crashes, disconnects, loading.",
 			"Стабільність: збої, розриви, завантаження.")
@@ -2678,25 +2678,6 @@ local function Sr4_coop_stage_cfg_option(id)
 	if value == nil then
 		return
 	end
-	if key == "mode" and coop_is_active ~= nil and coop_is_active() then
-		-- Native online shutdown/reinit cannot run inside an active co-op
-		-- session; keep the saved mode and tell the player instead.
-		local saved = nil
-		if sr4fix_cfg_get ~= nil then
-			saved = sr4fix_cfg_get("mode")
-		end
-		if saved ~= nil then
-			saved = tostring(saved)
-		end
-		if saved == nil or value ~= saved then
-			Sr4_coop_rebuild_keep()
-			dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
-				"Online mode cannot be changed during a co-op session. Leave the session and try again.",
-				"Мережевий режим не можна змінити під час кооперативної сесії. Вийдіть із сесії та спробуйте ще раз."),
-				nil, nil, "Sr4_coop_dialog_closed")
-			return
-		end
-	end
 	if Sr4_state.coop_pending == nil then
 		Sr4_state.coop_pending = {}
 	end
@@ -2709,23 +2690,8 @@ local function Sr4_coop_stage_cfg_option(id)
 end
 
 -- F1/X restore defaults: stage every sr4fix.ini default without writing
--- (mirrors options_display_revert). Blocked while an active co-op session
--- would need an online mode change.
+-- (mirrors options_display_revert).
 local function Sr4_coop_stage_defaults()
-	if coop_is_active ~= nil and coop_is_active() and sr4fix_cfg_get ~= nil then
-		local cur = sr4fix_cfg_get("mode")
-		if cur ~= nil then
-			cur = tostring(cur)
-		end
-		if cur ~= "auto" then
-			Sr4_coop_rebuild_keep()
-			dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
-				"Online mode cannot be changed during a co-op session. Leave the session and try again.",
-				"Мережевий режим не можна змінити під час кооперативної сесії. Вийдіть із сесії та спробуйте ще раз."),
-				nil, nil, "Sr4_coop_dialog_closed")
-			return
-		end
-	end
 	Sr4_state.coop_pending = {
 		mode = "auto",
 		stability = "1",
@@ -2753,28 +2719,10 @@ local function Sr4_coop_apply_pending()
 	local was_defaults = Sr4_state.coop_pending_defaults == true
 	local keys = { "mode", "stability", "loading", "loading_async", "diagnostics", "verbose" }
 	local any_fail = false
-	local mode_failed = false
-	local mode_blocked = false
-	local pending_mode = pending["mode"]
-	if pending_mode ~= nil and coop_is_active ~= nil and coop_is_active() then
-		local saved = nil
-		if sr4fix_cfg_get ~= nil then
-			saved = sr4fix_cfg_get("mode")
-		end
-		if saved ~= nil then
-			saved = tostring(saved)
-		end
-		if saved == nil or pending_mode ~= saved then
-			mode_blocked = true
-			pending_mode = nil
-		end
-	end
+	local mode_saved = false
 	for i = 1, #keys do
 		local key = keys[i]
 		local value = pending[key]
-		if key == "mode" then
-			value = pending_mode
-		end
 		if value ~= nil then
 			local saved = nil
 			if sr4fix_cfg_get ~= nil then
@@ -2792,15 +2740,8 @@ local function Sr4_coop_apply_pending()
 				end
 				if not ok then
 					any_fail = true
-					if key == "mode" then
-						local st = nil
-						if sr4fix_mode_switch_status ~= nil then
-							st = sr4fix_mode_switch_status()
-						end
-						if type(st) == "number" and st < 0 then
-							mode_failed = true
-						end
-					end
+				elseif key == "mode" then
+					mode_saved = true
 				end
 			end
 		end
@@ -2809,17 +2750,7 @@ local function Sr4_coop_apply_pending()
 	Sr4_state.coop_pending_defaults = false
 	Sr4_state.coop_dirty = false
 	Sr4_coop_rebuild_keep()
-	if mode_blocked then
-		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
-			"Online mode cannot be changed during a co-op session. Leave the session and try again.",
-			"Мережевий режим не можна змінити під час кооперативної сесії. Вийдіть із сесії та спробуйте ще раз."),
-			nil, nil, "Sr4_coop_dialog_closed")
-	elseif mode_failed then
-		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
-			"Could not switch the online mode. The previous mode was kept.",
-			"Не вдалося перемкнути мережевий режим. Залишено попередній режим."),
-			nil, nil, "Sr4_coop_dialog_closed")
-	elseif any_fail then
+	if any_fail then
 		if was_defaults then
 			dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
 				"Could not save the SR4 Fix defaults to sr4fix.ini. Check that the game folder is writable.",
@@ -2831,8 +2762,15 @@ local function Sr4_coop_apply_pending()
 				"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."),
 				nil, nil, "Sr4_coop_dialog_closed")
 		end
+	elseif mode_saved then
+		-- [online] mode is next-launch only: the running online session is
+		-- never reinitialized mid-session; tell the player a restart applies it.
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Online mode saved. Restart the game to apply it.",
+			"Мережевий режим збережено. Перезапустіть гру, щоб застосувати."),
+			nil, nil, "Sr4_coop_dialog_closed")
 	end
-	return not (any_fail or mode_blocked)
+	return not any_fail
 end
 
 -- Leave the co-op screen after cleanup (native Display accept/cancel/back
@@ -2956,7 +2894,7 @@ PAUSE_COOP_BUILD_DATA_NEW = r'''function pause_co_op_build_data()
 	-- END DSFL
 
 	-- BEGIN SR4 Fix: sr4fix.ini settings editable in-game (native Settings style:
-	-- saved immediately and applied live).
+	-- staged; F2 Apply saves; online mode applies on the next launch).
 	if game_get_platform() == "PC" then
 		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_MODE, "ONLINE MODE", "МЕРЕЖЕВИЙ РЕЖИМ", "mode")
 		Data[#Data + 1] = Sr4_make_cfg_row(ID_CFG_STABILITY, "STABILITY PATCHES", "ПАТЧІ СТАБІЛЬНОСТІ", "stability")

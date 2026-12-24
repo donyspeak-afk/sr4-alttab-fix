@@ -2,7 +2,7 @@
  * sr4_ui.h - runtime Lua UI layer for the combined Steam/Epic online fix.
  *
  * sr4_ui_install() detours the in-memory luaL_loadbuffer of sr_hv.exe so the
- * ten patched interface scripts (tools/lua_ui/patch_lua.py,
+ * eleven patched interface scripts (tools/lua_ui/patch_lua.py,
  * embedded in sr4_ui_lua_data.c) replace the shipped copies at load time, and
  * registers the native sr4fix_* bridge functions the patched scripts call.
  * In STEAM mode it also patches game_is_pc_epicstore() (RVA 0x4F0830) to push
@@ -15,12 +15,6 @@
  */
 #ifndef SR4_UI_H
 #define SR4_UI_H
-
-/* Live backend update after a runtime online mode switch (r136): re-resolves
- * the cached EOS ProductUserId function pointers from the EOS IAT slots and
- * rewrites the game_is_pc_epicstore immediate (false for STEAM, true for EOS).
- * Returns 1 when the Epic-store immediate is in the requested state. */
-int sr4_ui_apply_backend(int steam_mode);
 
 /* Installs the Lua UI layer. Call once from DllMain after the online backend
  * has been selected (g_sr4_backend is final). Idempotent.

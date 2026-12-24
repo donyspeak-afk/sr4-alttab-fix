@@ -9,17 +9,6 @@
 #include "sr4_log.h"
 
 volatile LONG g_sr4_backend = SR4_BACKEND_NONE;
-static Sr4OnlineModeSwitchFn g_mode_switch = NULL;
-
-void sr4_online_set_mode_switch(Sr4OnlineModeSwitchFn fn) {
-    InterlockedExchangePointer((PVOID volatile *)&g_mode_switch, (PVOID)fn);
-}
-
-int sr4_online_apply_mode(int mode) {
-    Sr4OnlineModeSwitchFn fn = (Sr4OnlineModeSwitchFn)InterlockedCompareExchangePointer((PVOID volatile *)&g_mode_switch, NULL, NULL);
-    if (!fn) return SR4_ONLINE_APPLY_NA;
-    return fn(mode);
-}
 
 const char *sr4_online_backend_name(int backend) {
     switch (backend) {
@@ -124,10 +113,6 @@ static int compute_backend(const char **why_out) {
     }
     if (why_out) *why_out = why;
     return backend;
-}
-
-int sr4_online_resolve_backend(void) {
-    return compute_backend(NULL);
 }
 
 int sr4_online_select_backend(void) {

@@ -37,16 +37,6 @@ static DWORD WINAPI my_GetCurrentProcessId(void) {
     return g_orig_pid ? g_orig_pid() : 0xDEADBEEF;
 }
 
-/* Fake live online-mode switch callback for the config tests (r136). */
-static int g_switch_result = SR4_ONLINE_APPLY_OK;
-static int g_switch_calls = 0;
-static int g_switch_last = -1;
-static int fake_mode_switch(int mode) {
-    g_switch_calls++;
-    g_switch_last = mode;
-    return g_switch_result;
-}
-
 static int g_fail = 0;
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s (line %d)\n", msg, __LINE__); g_fail++; } else { printf("ok: %s\n", msg); } } while (0)
 
@@ -179,8 +169,8 @@ int main(void) {
               "auto-created ini uses defaults");
         CHECK(read_ini(buf, (int)sizeof(buf)) && strstr(buf, "[online]") && strstr(buf, "mode=auto") &&
               strstr(buf, "stability=1"), "created ini file has default template");
-        CHECK(strstr(buf, "skip_boot takes effect on the next launch; the other switches apply live."),
-              "template notes skip_boot next-launch + live switches");
+        CHECK(strstr(buf, "online mode and skip_boot take effect on the next launch; the other switches apply live."),
+              "template notes online mode + skip_boot next-launch + live switches");
         CHECK(strstr(buf, "pause menu -> CO-OP (online mode, patches, diagnostics, verbose log)."),
               "template points to the pause CO-OP screen for live co-op settings");
         sr4_config_load();
@@ -223,7 +213,7 @@ int main(void) {
     sr4_config_load();
     CHECK(g_sr4_cfg.online_mode == SR4_ONLINE_STEAM, "mode=steam-native alias");
 
-    /* ---- 2b. r136 live switches + live online mode switch semantics ---- */
+    /* ---- 2b. live switches + next-launch [online] mode semantics ---- */
     {
         char buf[1024];
         delete_ini();
@@ -237,51 +227,20 @@ int main(void) {
               "diagnostics=0 applies live");
         CHECK(sr4_config_set("verbose", "1") == 1 && sr4_log_verbose() == 1, "verbose=1 applies live");
         CHECK(sr4_config_set("verbose", "0") == 1 && sr4_log_verbose() == 0, "verbose=0 applies live");
-        /* No live layer registered: mode is saved for next launch, status NA. */
+        /* [online] mode is next-launch only: always saved to sr4fix.ini and
+         * never switches the running session (g_sr4_backend stays untouched). */
+        g_sr4_backend = SR4_BACKEND_STEAM;
         CHECK(sr4_config_set("mode", "eos") == 1 && g_sr4_cfg.online_mode == SR4_ONLINE_EOS &&
-              sr4_config_last_mode_apply() == SR4_ONLINE_APPLY_NA, "mode without live layer saved, status NA");
-        /* Registered live switch callback: OK calls it, saves and returns 1. */
-        sr4_online_set_mode_switch(fake_mode_switch);
-        g_switch_result = SR4_ONLINE_APPLY_OK;
-        g_switch_calls = 0;
-        g_switch_last = -1;
+              g_sr4_backend == SR4_BACKEND_STEAM, "mode=eos saved for next launch, running backend unchanged");
+        CHECK(read_ini(buf, (int)sizeof(buf)) && strstr(buf, "mode=eos"), "mode=eos persisted");
         CHECK(sr4_config_set("mode", "steam") == 1 && g_sr4_cfg.online_mode == SR4_ONLINE_STEAM &&
-              g_switch_calls == 1 && g_switch_last == SR4_ONLINE_STEAM &&
-              sr4_config_last_mode_apply() == SR4_ONLINE_APPLY_OK,
-              "mode switch OK calls live callback, saves, status OK");
-        CHECK(read_ini(buf, (int)sizeof(buf)) && strstr(buf, "mode=steam"), "mode switch OK persisted");
-        /* Same mode again: no callback, status NA, saved. */
-        g_switch_calls = 0;
-        CHECK(sr4_config_set("mode", "steam") == 1 && g_switch_calls == 0 &&
-              sr4_config_last_mode_apply() == SR4_ONLINE_APPLY_NA, "unchanged mode skips live callback");
-        /* BLOCKED: previous mode kept in memory and on disk, returns 0. */
-        g_switch_result = SR4_ONLINE_APPLY_BLOCKED;
-        g_switch_calls = 0;
-        CHECK(sr4_config_set("mode", "eos") == 0 && g_sr4_cfg.online_mode == SR4_ONLINE_STEAM &&
-              g_switch_calls == 1 && sr4_config_last_mode_apply() == SR4_ONLINE_APPLY_BLOCKED,
-              "mode switch BLOCKED reverts mode and returns 0");
+              g_sr4_backend == SR4_BACKEND_STEAM, "mode=steam saved for next launch");
         CHECK(read_ini(buf, (int)sizeof(buf)) && strstr(buf, "mode=steam") && !strstr(buf, "mode=eos"),
-              "mode switch BLOCKED does not save new mode");
-        /* FAILED: previous mode kept in memory and on disk, status FAILED. */
-        g_switch_result = SR4_ONLINE_APPLY_FAILED;
-        g_switch_calls = 0;
-        CHECK(sr4_config_set("mode", "eos") == 0 && g_sr4_cfg.online_mode == SR4_ONLINE_STEAM &&
-              g_switch_calls == 1 && sr4_config_last_mode_apply() == SR4_ONLINE_APPLY_FAILED,
-              "mode switch FAILED reverts mode and reports FAILED");
-        CHECK(read_ini(buf, (int)sizeof(buf)) && strstr(buf, "mode=steam") && !strstr(buf, "mode=eos"),
-              "mode switch FAILED does not save new mode");
-        /* Non-mode keys still save/apply while the live callback is registered. */
-        CHECK(sr4_config_set("stability", "0") == 1 && g_sr4_cfg.stability == 0,
-              "non-mode key unaffected by live mode callback");
-        /* Unregister: mode falls back to save-only with NA status. */
-        sr4_online_set_mode_switch(NULL);
-        g_switch_result = SR4_ONLINE_APPLY_OK;
-        g_switch_calls = 0;
-        CHECK(sr4_config_set("mode", "eos") == 1 && g_sr4_cfg.online_mode == SR4_ONLINE_EOS &&
-              g_switch_calls == 0 && sr4_config_last_mode_apply() == SR4_ONLINE_APPLY_NA,
-              "unregistered live callback -> save-only NA");
+              "mode=steam persisted over eos");
         CHECK(sr4_config_set("mode", "steam") == 1 && g_sr4_cfg.online_mode == SR4_ONLINE_STEAM,
-              "mode restored to steam for later online selection tests");
+              "unchanged mode still saved cleanly");
+        CHECK(sr4_config_set("stability", "0") == 1 && g_sr4_cfg.stability == 0,
+              "non-mode key unaffected");
         sr4_log_set_diag(0);
         sr4_log_set_verbose(0);
     }

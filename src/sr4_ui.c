@@ -48,7 +48,7 @@
  *                                    language (uk/official/auto->engine; en
  *                                    fallback)
  *   sr4fix_cfg_set(key, value)    -> boolean (update + save sr4fix.ini;
- *                                    mode also applies live or is refused)
+ *                                    [online] mode is saved for the next launch)
  *   sr4fix_lang_live_ok()         -> boolean: last [ui] language live engine
  *                                    switch succeeded (0 = restart required
  *                                    for native menus; value still saved)
@@ -248,9 +248,9 @@ typedef struct Sr4UiState {
 static Sr4UiState g_ui;
 static volatile LONG g_patch_loaded_mask = 0;
 
-/* Live backend read: a mid-session [online] mode switch updates g_sr4_backend
- * (sr4_display_fix.c live_mode_switch), so every branch below must read it
- * instead of a value latched at install time. */
+/* Backend read: [online] mode is selected once at startup (g_sr4_backend is
+ * final before sr4_ui_install), and mode changes in-game are next-launch only,
+ * so every branch below reads the same backend atomically. */
 static int ui_steam_mode_live(void) {
     return InterlockedCompareExchange(&g_sr4_backend, 0, 0) == SR4_BACKEND_STEAM ? 1 : 0;
 }
@@ -1218,7 +1218,7 @@ static int __cdecl ui_lua_sr4fix_epic_available(void *L) {
 
 /* Live EOS backend availability for the in-game settings (mode=eos option):
  * real EOS passthrough, loaded EOSSDK, or EOSSDK-Win64-Shipping.dll present
- * next to the exe (Steam-shim mode can switch to mode=eos on the next launch). */
+ * next to the exe (Steam-shim mode can pick mode=eos for the next launch). */
 static int __cdecl ui_lua_sr4fix_eos_available(void *L) {
     return ui_push_bool(L, sr4_online_eos_available());
 }
@@ -1557,12 +1557,6 @@ static int __cdecl ui_lua_sr4fix_cfg_set(void *L) {
         ok = sr4_config_set(key, val);
     }
     return ui_push_bool(L, ok);
-}
-
-static int __cdecl ui_lua_sr4fix_mode_switch_status(void *L) {
-    if (!g_ui.pushinteger) return 0;
-    g_ui.pushinteger(L, (ptrdiff_t)sr4_config_last_mode_apply());
-    return 1;
 }
 
 /* sr4fix_lang_live_ok() -> boolean: result of the live engine language switch
@@ -1991,7 +1985,6 @@ static const struct {
     { "sr4fix_open_epic_overlay",  ui_lua_sr4fix_open_epic_overlay },
     { "sr4fix_cfg_get",            ui_lua_sr4fix_cfg_get },
     { "sr4fix_cfg_set",            ui_lua_sr4fix_cfg_set },
-    { "sr4fix_mode_switch_status", ui_lua_sr4fix_mode_switch_status },
     { "sr4fix_lang_live_ok",       ui_lua_sr4fix_lang_live_ok },
     { "sr4fix_loc_epoch",          ui_lua_sr4fix_loc_epoch },
     { "sr4fix_trl",                ui_lua_sr4fix_trl },
@@ -2190,34 +2183,6 @@ static int ui_set_epicstore(unsigned char *base, int eos_value) {
             eos_value ? "EOS passthrough" : "STEAM",
             (unsigned)(SR4_UI_RVA_EPICSTORE + 0xFu));
     return 1;
-}
-
-/* r136: live backend update after a runtime online mode switch. Re-resolves
- * the cached EOS ProductUserId function pointers from the main module's EOS
- * IAT slots (our shim wrappers in STEAM mode, real EOSSDK exports in EOS
- * passthrough) and flips the game_is_pc_epicstore immediate to match. */
-int sr4_ui_apply_backend(int steam_mode) {
-    int ok;
-    if (!g_ui.installed || !g_ui.base) return 0;
-    ui_resolve_eos_id_api();
-    ok = ui_set_epicstore(g_ui.base, steam_mode ? 0 : 1);
-    if (!steam_mode) {
-        /* EOS bridge export cache: retry resolution if it previously failed. */
-        AcquireSRWLockExclusive(&g_ui_eos_lock);
-        if (g_ui_eos.state == 2) g_ui_eos.state = 0;
-        ReleaseSRWLockExclusive(&g_ui_eos_lock);
-    }
-    /* Steam export cache holds the steam_api64.dll module handle and resolved
-     * function table; reset it so the next call re-resolves for the new
-     * backend (a lazy-loaded Steam DLL is picked up after EOS -> Steam). */
-    AcquireSRWLockExclusive(&g_ui_steam_lock);
-    memset(&g_ui_steam, 0, sizeof(g_ui_steam));
-    ReleaseSRWLockExclusive(&g_ui_steam_lock);
-    sr4_log(SR4_LOG_INFO, "ui: live backend update to %s (%s; EOS id api refreshed=%d)",
-            steam_mode ? "STEAM" : "EOS passthrough",
-            steam_mode ? "game_is_pc_epicstore=false" : "game_is_pc_epicstore=true",
-            (g_ui.puid_from_string && g_ui.puid_to_string && g_ui.puid_is_valid) ? 1 : 0);
-    return ok;
 }
 
 int sr4_ui_installed(void) {

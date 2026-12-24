@@ -28,20 +28,4 @@ int sr4_online_steam_live(void);
 int sr4_online_eos_available(void);
 int sr4_online_has_eos_sdk(void);
 
-/* Backend the current [online] mode + launch markers select (no logging, no
- * side effects, ignores the previously latched g_sr4_backend). Used by the
- * live mid-session mode switch. Returns SR4_BACKEND_STEAM/PASSTHROUGH. */
-int sr4_online_resolve_backend(void);
-
-/* Live mid-session mode switching (r136). The loader registers a callback
- * that performs the native online shutdown/reinit; sr4_config_set("mode")
- * calls sr4_online_apply_mode() after updating g_sr4_cfg.online_mode. */
-#define SR4_ONLINE_APPLY_NA      0   /* no live layer registered (offline/startup): saved only */
-#define SR4_ONLINE_APPLY_OK      1
-#define SR4_ONLINE_APPLY_BLOCKED (-1) /* refused (active co-op session / safe guard) */
-#define SR4_ONLINE_APPLY_FAILED  (-2) /* attempted, native switch failed */
-typedef int (*Sr4OnlineModeSwitchFn)(int mode);
-void sr4_online_set_mode_switch(Sr4OnlineModeSwitchFn fn);
-int sr4_online_apply_mode(int mode);
-
 #endif /* SR4_ONLINE_H */

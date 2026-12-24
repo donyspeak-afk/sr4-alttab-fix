@@ -1114,7 +1114,7 @@ function TESTS.pause_coop_config_rows()
 	ENV.eq(ENV.HINTBAR.hints[3][2], "PLT_MENU_APPLY", "apply hint tag")
 	ENV.eq(ENV.HINTBAR.hints[3][3], "F2", "apply hint key F2")
 	ENV.contains(tip_text(), "Online mode", "EN mode description shown in pause tooltip")
-	ENV.eq(tip_text(), "Online mode: auto, Steam or EOS.", "mode description exact (staged apply)")
+	ENV.eq(tip_text(), "Online mode: auto, Steam or EOS. Applies after a restart.", "mode description exact (staged apply, next launch)")
 	ENV.eq(string.find(tip_text(), "Applies immediately", 1, true), nil, "mode description no longer promises immediate apply")
 	ENV.truthy(tip_visible(), "pause tooltip visible on cfg row")
 	ENV.eq(string.find(tip_text(), "[Esc]", 1, true), nil, "EN tooltip has no custom Back legend")
@@ -1158,8 +1158,9 @@ function TESTS.pause_coop_config_rows()
 	ENV.LIST:set_selection(find_row_index(10) - 1)
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.contains(tip_text(), "Мережевий режим", "uk mode description shown")
-	ENV.eq(tip_text(), "Мережевий режим: auto, Steam чи EOS.", "uk mode description exact (staged apply)")
+	ENV.eq(tip_text(), "Мережевий режим: auto, Steam чи EOS. Діє після перезапуску гри.", "uk mode description exact (staged apply, next launch)")
 	ENV.eq(string.find(tip_text(), "Діє одразу", 1, true), nil, "uk mode description no longer promises immediate apply")
+	ENV.contains(tip_text(), "після перезапуску", "uk mode description mentions restart")
 	ENV.eq(string.find(tip_text(), "[Esc]", 1, true), nil, "uk tooltip has no custom Back legend")
 	ENV.eq(string.find(tip_text(), "[X]", 1, true), nil, "uk tooltip has no custom Reset legend")
 	-- Save failure in Ukrainian (staged stability OFF applied with F2)
@@ -1680,7 +1681,7 @@ function TESTS.pause_coop_reset_defaults()
 	ENV.eq(#H.dialogs, nd, "non-PC X ignored")
 end
 
-function TESTS.pause_coop_live_mode_guards()
+function TESTS.pause_coop_mode_next_launch()
 	load_pause()
 	pause_reset_widgets()
 	CONF.steam_mode = false
@@ -1696,73 +1697,86 @@ function TESTS.pause_coop_live_mode_guards()
 	CFG.verbose = "0"
 	CFG.language = "auto"
 	CONF.cfg_save_ok = true
-	CONF.mode_switch_status = 0
 	ENV.call("pause_co_op_menu_init")
 	local S = ENV.getg("Sr4_state")
 	local function row(id)
 		return ENV.LIST.drawn[find_row_index(id)]
 	end
-	-- Active co-op session: changing mode is blocked before any cfg_set (at staging)
+	-- [online] mode is next-launch only: changes stage normally and F2 writes
+	-- sr4fix.ini with a restart notice (no live switch, allowed in co-op).
 	local before = #H.cfg_sets
 	ENV.LIST:set_selection(find_row_index(10))
 	ENV.call("pause_co_op_menu_nav_right")
-	ENV.eq(#H.cfg_sets, before, "mode change blocked during active co-op (no cfg_set)")
-	ENV.eq(CFG.mode, "steam", "mode value kept during active co-op")
-	ENV.eq(row(10).current_value, 2, "mode row snapped back to saved value")
-	ENV.eq(S.coop_dirty, false, "blocked mode change does not dirty screen")
-	ENV.eq(S.coop_pending, nil, "blocked mode change leaves no pending mode")
-	ENV.eq(ENV.LIST:get_id(), 10, "selection kept on mode row after blocked toggle")
-	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "blocked mode change warning")
-	ENV.contains(last_dialog().body, "co-op session", "blocked mode warning explains co-op session")
-	ENV.eq(last_dialog().args[3], "Sr4_coop_dialog_closed", "blocked mode dialog callback")
-	-- Left on the mode row is blocked the same way
+	ENV.eq(#H.cfg_sets, before, "mode stage does not write")
+	ENV.eq(S.coop_pending.mode, "eos", "mode eos staged during active co-op")
+	ENV.eq(CFG.mode, "steam", "saved mode unchanged before apply")
+	ENV.eq(S.coop_dirty, true, "mode stage marks screen dirty")
+	ENV.eq(#H.dialogs, 0, "mode stage shows no dialog")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, before + 1, "apply writes mode once")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "mode", "applied key mode")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].value, "eos", "applied value eos")
+	ENV.eq(CFG.mode, "eos", "mode saved to eos")
+	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "restart notice title")
+	ENV.eq(last_dialog().body, "Online mode saved. Restart the game to apply it.", "restart notice body EN")
+	ENV.eq(last_dialog().args[3], "Sr4_coop_dialog_closed", "restart notice callback")
+	ENV.eq(S.coop_dirty, false, "apply clears dirty")
+	ENV.eq(S.coop_pending, nil, "apply clears pending")
+	ENV.eq(row(10).current_value, 3, "mode row rebuilt saved eos")
+	-- Left on the mode row also stages/applies during an active co-op session.
+	ENV.LIST:set_selection(find_row_index(10))
 	ENV.call("pause_co_op_menu_nav_left")
-	ENV.eq(#H.cfg_sets, before, "left on mode row also blocked")
-	ENV.eq(S.coop_pending, nil, "blocked left leaves no pending mode")
-	-- Other settings stage during active co-op and apply with F2 without touching mode
+	ENV.eq(S.coop_pending.mode, "steam", "left stages steam during active co-op")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(CFG.mode, "steam", "left-applied mode saved to steam")
+	ENV.eq(last_dialog().body, "Online mode saved. Restart the game to apply it.", "restart notice after left apply")
+	-- Non-mode settings still apply without a restart notice.
+	local dialogs_before = #H.dialogs
 	ENV.LIST:set_selection(find_row_index(11))
 	ENV.call("pause_co_op_menu_nav_left")
-	ENV.eq(#H.cfg_sets, before, "stability stages in co-op without immediate write")
+	ENV.eq(#H.cfg_sets, before + 2, "stability stages without immediate write")
 	ENV.eq(S.coop_pending.stability, "0", "stability staged off in co-op")
-	ENV.eq(CFG.stability, "1", "saved stability kept until apply")
 	ENV.call("pause_co_op_menu_apply")
-	ENV.eq(#H.cfg_sets, before + 1, "stability applies with F2 in co-op")
+	ENV.eq(#H.cfg_sets, before + 3, "stability applies with F2 in co-op")
 	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "stability", "applied key stability")
-	ENV.eq(H.cfg_sets[#H.cfg_sets].value, "0", "stability toggled off in co-op")
 	ENV.eq(CFG.stability, "0", "saved stability now off")
+	ENV.eq(#H.dialogs, dialogs_before, "non-mode apply shows no restart notice")
 	ENV.eq(S.coop_dirty, false, "stability apply clears dirty")
-	-- Reset defaults is blocked while mode ~= auto during an active co-op session
+	-- Reset defaults during an active co-op session is allowed even when mode
+	-- is not auto: confirm stages defaults, F2 writes changed keys + notices.
+	CFG.mode = "steam"
+	CFG.stability = "1"
+	CFG.loading = "1"
+	ENV.call("pause_co_op_menu_init")
 	before = #H.cfg_sets
 	ENV.LIST:set_selection(find_row_index(11))
 	ENV.call("pause_co_op_menu_button_x")
 	ENV.eq(last_dialog().cb, "pause_co_op_menu_revert", "reset confirmation opens")
 	ENV.call("pause_co_op_menu_revert", 0, 1)
-	ENV.eq(#H.cfg_sets, before, "reset defaults blocked during active co-op (mode change)")
-	ENV.eq(CFG.mode, "steam", "reset blocked keeps mode")
-	ENV.eq(CFG.stability, "0", "reset blocked keeps other saved values")
-	ENV.eq(S.coop_dirty, false, "blocked reset leaves no pending edits")
-	ENV.eq(S.coop_pending, nil, "blocked reset leaves no pending table")
-	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "reset blocked warning title")
-	ENV.contains(last_dialog().body, "co-op session", "reset blocked warning explains co-op session")
-	-- Reset defaults is allowed in co-op when mode is already auto: confirm
-	-- stages defaults, F2 writes only changed keys
-	CFG.mode = "auto"
+	ENV.eq(#H.cfg_sets, before, "reset defaults stages without writing")
+	ENV.eq(S.coop_pending.mode, "auto", "reset stages mode auto in co-op")
+	ENV.eq(S.coop_pending.loading, "0", "reset stages loading default in co-op")
+	ENV.eq(S.coop_dirty, true, "reset defaults marks dirty")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, before + 2, "reset apply writes only changed keys")
+	ENV.eq(CFG.mode, "auto", "reset applied mode auto")
+	ENV.eq(CFG.loading, "0", "reset applied loading back OFF")
+	ENV.eq(last_dialog().body, "Online mode saved. Restart the game to apply it.", "reset with mode change shows restart notice")
+	ENV.eq(S.coop_dirty, false, "reset apply clears dirty")
+	-- Reset defaults when mode is already auto: no mode write, no restart notice.
 	CFG.loading = "1"
 	ENV.call("pause_co_op_menu_init")
 	before = #H.cfg_sets
 	ENV.LIST:set_selection(find_row_index(12))
 	ENV.call("pause_co_op_menu_button_x")
+	dialogs_before = #H.dialogs
 	ENV.call("pause_co_op_menu_revert", 0, 1)
-	ENV.eq(#H.cfg_sets, before, "reset staging allowed in co-op when mode already auto")
-	ENV.eq(S.coop_pending.loading, "0", "loading default staged in co-op")
-	ENV.eq(CFG.loading, "1", "saved loading unchanged before apply")
 	ENV.call("pause_co_op_menu_apply")
-	ENV.eq(#H.cfg_sets, before + 2, "co-op reset apply writes only changed default keys")
-	ENV.eq(CFG.loading, "0", "reset loading back OFF")
-	ENV.eq(CFG.stability, "1", "reset stability back ON")
-	ENV.eq(S.coop_dirty, false, "reset apply clears dirty")
+	ENV.eq(#H.cfg_sets, before + 1, "reset with mode already auto writes only loading")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "loading", "only loading written")
+	ENV.eq(#H.dialogs, dialogs_before, "no restart notice when mode unchanged by reset")
 	-- Mode staged outside co-op, then co-op becomes active before F2: mode is
-	-- blocked at apply while other staged keys still apply
+	-- saved normally with the restart notice (no co-op guard).
 	CONF.coop_active = false
 	CFG.mode = "auto"
 	CFG.stability = "1"
@@ -1777,22 +1791,16 @@ function TESTS.pause_coop_live_mode_guards()
 	ENV.LIST:set_selection(find_row_index(12))
 	ENV.call("pause_co_op_menu_nav_right")
 	ENV.eq(#H.cfg_sets, before, "mode + loading staged outside co-op")
-	ENV.eq(S.coop_pending.mode, "steam", "mode steam staged")
-	ENV.eq(S.coop_pending.loading, "1", "loading 1 staged")
 	CONF.coop_active = true
 	ENV.call("pause_co_op_menu_apply")
-	ENV.eq(#H.cfg_sets, before + 1, "apply during co-op skips blocked mode, writes loading")
-	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "loading", "only non-mode staged key written")
-	ENV.eq(CFG.mode, "auto", "mode kept auto (blocked at apply)")
-	ENV.eq(CFG.loading, "1", "non-mode staged key still applied during co-op")
-	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "apply blocked mode warning title")
-	ENV.eq(last_dialog().args[3], "Sr4_coop_dialog_closed", "blocked apply warning callback")
-	ENV.contains(last_dialog().body, "co-op session", "blocked apply warning explains co-op session")
-	ENV.eq(S.coop_dirty, false, "apply clears dirty after blocked mode")
-	ENV.eq(S.coop_pending, nil, "apply clears pending after blocked mode")
-	ENV.eq(row(10).current_value, 1, "mode row rebuilt saved auto")
-	ENV.eq(row(12).current_value, 2, "loading row rebuilt applied ON")
-	-- Outside co-op: failed live mode switch shows the switch warning, not the save warning
+	ENV.eq(#H.cfg_sets, before + 2, "apply during co-op writes mode and loading")
+	ENV.eq(CFG.mode, "steam", "mode saved steam after co-op became active")
+	ENV.eq(CFG.loading, "1", "loading saved 1")
+	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "restart notice title after co-op apply")
+	ENV.eq(last_dialog().body, "Online mode saved. Restart the game to apply it.", "restart notice after co-op apply")
+	ENV.eq(string.find(last_dialog().body, "co-op", 1, true), nil, "no co-op block message in restart notice")
+	ENV.eq(S.coop_dirty, false, "apply clears dirty after staged co-op change")
+	-- Save failure on a mode write shows the generic ini warning, no restart notice.
 	CONF.coop_active = false
 	CFG.mode = "auto"
 	CFG.stability = "1"
@@ -1803,41 +1811,35 @@ function TESTS.pause_coop_live_mode_guards()
 	ENV.call("pause_co_op_menu_init")
 	before = #H.cfg_sets
 	CONF.cfg_save_ok = false
-	CONF.mode_switch_status = -2
 	ENV.LIST:set_selection(find_row_index(10))
 	ENV.call("pause_co_op_menu_nav_right")
-	ENV.eq(#H.cfg_sets, before, "failed mode switch stage does not write yet")
-	ENV.eq(S.coop_pending.mode, "steam", "mode steam staged before failed apply")
 	ENV.call("pause_co_op_menu_apply")
-	ENV.eq(#H.cfg_sets, before + 1, "mode change attempted with F2 outside co-op")
+	ENV.eq(#H.cfg_sets, before + 1, "failed mode apply attempts one write")
 	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "mode", "attempted key mode")
-	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "mode switch failure warning title")
-	ENV.contains(last_dialog().body, "switch the online mode", "mode switch failure text")
-	ENV.eq(string.find(last_dialog().body, "sr4fix.ini", 1, true), nil, "mode switch failure is not the generic ini warning")
-	ENV.eq(row(10).current_value, 1, "failed mode switch row rebuilt to saved auto")
+	ENV.eq(CFG.mode, "auto", "failed save keeps saved mode auto")
+	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "failed mode save warning title")
+	ENV.contains(last_dialog().body, "sr4fix.ini", "failed mode save mentions ini")
+	ENV.eq(string.find(last_dialog().body, "Restart the game", 1, true), nil, "failed mode save shows no restart notice")
+	ENV.eq(row(10).current_value, 1, "failed mode save rebuilds saved auto")
 	ENV.eq(S.coop_dirty, false, "failed apply clears dirty")
-	-- Generic save failure on a non-mode key still mentions sr4fix.ini
-	CONF.mode_switch_status = 0
-	ENV.LIST:set_selection(find_row_index(11))
-	ENV.call("pause_co_op_menu_nav_left")
-	ENV.eq(#H.cfg_sets, before + 1, "stability stage does not write")
-	ENV.call("pause_co_op_menu_apply")
-	ENV.eq(#H.cfg_sets, before + 2, "failed stability apply attempts one write")
-	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "non-mode save failure title")
-	ENV.contains(last_dialog().body, "sr4fix.ini", "non-mode save failure mentions ini")
-	-- Successful live mode switch (status 1, save ok) rebuilds the row live after F2
+	-- Successful save (cfg_save_ok true) writes mode and shows the restart notice.
 	CONF.cfg_save_ok = true
-	CONF.mode_switch_status = 1
 	ENV.LIST:set_selection(find_row_index(10))
 	ENV.call("pause_co_op_menu_nav_right")
-	ENV.eq(#H.cfg_sets, before + 2, "successful mode stage does not write yet")
-	ENV.eq(S.coop_pending.mode, "steam", "mode steam staged")
 	ENV.call("pause_co_op_menu_apply")
-	ENV.eq(#H.cfg_sets, before + 3, "F2 attempts mode switch once")
-	ENV.eq(CFG.mode, "steam", "mode saved to steam on live switch OK")
-	ENV.eq(row(10).current_value, 2, "mode row shows steam after live switch")
-	ENV.eq(S.coop_dirty, false, "dirty cleared after live switch")
-	CONF.mode_switch_status = 0
+	ENV.eq(CFG.mode, "steam", "mode saved to steam with save ok")
+	ENV.eq(row(10).current_value, 2, "mode row shows steam after apply")
+	ENV.eq(last_dialog().body, "Online mode saved. Restart the game to apply it.", "restart notice after successful save")
+	-- Staging a mode and returning to the saved value writes nothing and shows no notice.
+	before = #H.cfg_sets
+	dialogs_before = #H.dialogs
+	ENV.LIST:set_selection(find_row_index(10))
+	ENV.call("pause_co_op_menu_nav_right")
+	ENV.call("pause_co_op_menu_nav_left")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, before, "net-unchanged mode performs no write")
+	ENV.eq(#H.dialogs, dialogs_before, "net-unchanged mode shows no restart notice")
+	ENV.eq(CFG.mode, "steam", "mode stays steam")
 end
 
 function TESTS.pause_coop_staged_inputs_esc()
@@ -2355,7 +2357,7 @@ function TESTS.pause_coop_main_menu_unaffected()
 	ENV.call("pause_co_op_menu_nav_up")
 	ENV.eq(ENV.LIST:get_id(), 10, "main-menu nav_up to mode row")
 	ENV.eq(prop1("logged_in_text", "visible"), true, "mode cfg row shows native description")
-	ENV.eq(ENV.obj_prop("logged_in_text", "text_tag")[1], "Online mode: auto, Steam or EOS.",
+	ENV.eq(ENV.obj_prop("logged_in_text", "text_tag")[1], "Online mode: auto, Steam or EOS. Applies after a restart.",
 		"mode description written into native slot")
 	ENV.call("pause_co_op_menu_nav_up")
 	ENV.eq(ENV.LIST:get_id(), 7, "main-menu nav_up to non-setting disable-xplay row")
@@ -4788,7 +4790,7 @@ function TESTS.pause_coop_dialog_info()
 	ENV.eq(ENV.LIST:get_id(), 10, "mode row selected")
 	ENV.truthy(tip_visible(), "mode row shows native tooltip")
 	local mode_info = tip_text()
-	ENV.eq(mode_info, "Online mode: auto, Steam or EOS.", "coop mode description EN")
+	ENV.eq(mode_info, "Online mode: auto, Steam or EOS. Applies after a restart.", "coop mode description EN")
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 11, "stability row selected")
 	ENV.truthy(tip_visible(), "stability row shows native tooltip")
