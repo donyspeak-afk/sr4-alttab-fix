@@ -3560,7 +3560,7 @@ hash	base	us_text	uk_text	status
 202b12ef	voice	DELETE	DELETE	ok
 202bfb79	hud	Attach this explosive charge to anything you throw it at.  Just be sure you're clear before you hit the detonator.	Цей вибуховий заряд прилипає до всього, у що ви ним жбурнете.  Тільки відбіжте подалі, перш ніж натиснути детонатор.	ok
 202c4956	voice	Whatever you say, CID.	Як скажеш, СІД.	ok
-202dcd60	platform_pc	PRIMARY	ОСНОВНЕ	ok
+202dcd60	platform_pc	PRIMARY	ОСНОВНИЙ	ok
 20311a02	voice	That so-called puckish rogue didn't even shed a tear when their best friend's girl was beheaded right in front of them.	Той так званий пустотливий шибеник і сльози не зронив, коли дівчину його найкращого друга обезголовили просто в нього на очах.	ok
 20313e2b	dlc1	Bring in Nyteblayde to fight with you, and rule the night!	Виклич Найтблейда битися разом із тобою й володарюй уночі!	ok
 203195b7	voice	Do my thing to the gimp?	Зробити свою штуку з ґімпом?	ok
@@ -5853,7 +5853,7 @@ hash	base	us_text	uk_text	status
 34ab20d2	voice	Oh god...what...woo...	О боже... що... ооо...	ok
 34b66ed4	voice	There's a group of Zin to kill.  Would love to do it myself, but you doing it will be quicker.	Там група Зінів, яких треба вбити. Із задоволенням зробив би це сам, але з тобою буде швидше.	ok
 34b7b507	voice	You've grown soft on your throne, no?	Ти розм'як на своєму троні, еге ж?	ok
-34ba840b	platform_pc	STANDARD	СТАНДАРТНА	ok
+34ba840b	platform_pc	STANDARD	СТАНДАРТНЕ	ok
 34ba8661	voice	The one that's about to crash?	Той, що ось-ось розіб'ється?	ok
 34bac4cf	voice	Yeah, I'll uh... catch ya later, Josh.	Так, я, е-е... побачимося пізніше, Джоше.	ok
 34c255d6	voice	You think you can come here and fuck with MY country?	Ти думаєш, що можеш прийти сюди й вийобуватися з МОЄЮ країною?	ok
@@ -8861,7 +8861,7 @@ hash	base	us_text	uk_text	status
 503da424	voice	No problem...	Без проблем...	ok
 50427dfb	mission	One does not get "promoted" to Emperor.	Нікого не "підвищують" до Імператора.	ok
 504451bc	new_sr35	[format][color:use]GENERATORS[/format] DISABLED	[format][color:use]ГЕНЕРАТОРИ[/format] ВИМКНЕНО	ok
-504739ef	platform_pc	QUATERNARY	ЧЕТВЕРТЕ	ok
+504739ef	platform_pc	QUATERNARY	ЧЕТВЕРТИЙ	ok
 5048e760	voice	DELETE	DELETE	ok
 504984ca	voice	You require what?	Тобі потрібно що?	ok
 504a8d43	customize	CHEER CAPTAIN	КАПІТАН ЧИРЛІДИНГУ	ok
@@ -20480,7 +20480,7 @@ b9210e05	menu	AUDIO LOGS	АУДІОЗАПИСИ	ok
 b921d8ce	mission	Indeed! No longer was I a simple passenger on our interplanetary death vessels, I now had my hand firm upon the rudder. Metaphorically speaking, of course, interplanetary death vessels are steered by complicated navigation systems.	Справді! Я вже не був простим пасажиром на наших міжпланетних кораблях смерті — тепер моя рука твердо лежала на кермі. Звісно, метафорично: міжпланетні кораблі смерті керуються складними навігаційними системами.	ok
 b922f8b6	mission	[format][color:defend]DEFEND[/format] CID	[format][color:defend]ЗАХИЩАТИ[/format] СІД	ok
 b9233eaa	customize	DIRT	БРУД	ok
-b9249cda	platform_pc	SECONDARY	ДРУГОРЯДНЕ	ok
+b9249cda	platform_pc	SECONDARY	ДРУГОРЯДНИЙ	ok
 b92a3bff	customize	GREY 6	СІРИЙ 6	ok
 b92b58c2	voice	I have to get down there.	Я маю спуститися туди.	ok
 b92bcec1	voice	Wait a minute. Your handler is-- was that Matt Miller?	Стривай-но. Твій куратор — це... це був Метт Міллер?	ok
@@ -21335,7 +21335,7 @@ c0eabc84	voice	You wanna get run over, that's your business...	Хочеш, що�
 c0ee9998	voice	Fine.  I'll try it.  But if you tell me I gotta break dance...	Гаразд.  Я спробую.  Але якщо скажеш мені танцювати брейк-данс...	ok
 c0f031cc	voice	All right, this spot looks good.	Гаразд, це місце виглядає добре.	ok
 c0f04c63	hud	NOTORIETY HACK	ЗЛОМ ВОРОЖОСТІ	ok
-c0f32d43	platform_pc	WIDESCREEN	ШИРОКОЕКРАННИЙ	ok
+c0f32d43	platform_pc	WIDESCREEN	ШИРОКОЕКРАННЕ	ok
 c0f372e8	voice	I'm not doing shit until you tell me how you can help my friends.	Я нічого не робитиму, доки ти не скажеш, як можеш допомогти моїм друзям.	ok
 c0f4ac90	voice	Yes, because I speak perfect Zin-ese.	Так, бо я ж досконало розмовляю по-зінськи.	ok
 c0f590d2	customize	SEXY COWGIRL	СЕКСУАЛЬНА КОВГЕРЛ	ok
@@ -22863,7 +22863,7 @@ ce1dd583	platform_pc	WEATHER	ПОГОДА	ok
 ce1e7f88	voice	This place...has an energy. Hm. Ben, meet me by the backstage door. I...have to do something.	У цьому місці... є якась енергетика. Хм. Бен, зустрінься зі мною біля дверей за кулісами. Я... маю дещо зробити.	ok
 ce1f84ab	mission	GO TO [format][color:location]MISSION START[/format]	ЙТИ ДО [format][color:location]ПОЧАТКУ МІСІЇ[/format]	ok
 ce1fcac1	voice	That's good at least. Okay, I need to get out of here.	Це вже добре. Гаразд, мені треба звідси вибратися.	ok
-ce23ac4c	platform_pc	TERTIARY	ТРЕТИННЄ	ok
+ce23ac4c	platform_pc	TERTIARY	ТРЕТІЙ	ok
 ce26e858	mission	Now a celebrated member of the Zin Army, with a seasoned crew at my command, I:	Тепер, коли я прославлений член армії Зінів і під моїм командуванням досвідчений екіпаж, я:	ok
 ce2a1ade	voice	That felt good.  Now I go to ground. 	Це було приємно. Тепер я залягаю на дно. 	ok
 ce2b1daf	subtitle	In our experience we are the most advanced culture in the known universe.	За нашим досвідом, ми найрозвиненіша цивілізація у відомому Всесвіті.	ok
