@@ -202,6 +202,7 @@ function ENV.clear_events()
 		menu_calls = {},
 		search_begin = {}, search_show = {}, search_end = {},
 		search = { active = false, x = 0, y = 0, w = 0, placeholder = "", query = "", revision = 0 },
+		dialog_open_many = {}, dialog_creates = {},
 		events = {},
 	}
 end
@@ -1033,6 +1034,56 @@ function dialog_box_open(title, body, options, cb, default_result, priority, ...
 		open = { title, body, options, cb, default_result, priority, ... },
 	}
 	H.events[#H.events + 1] = { name = "dialog_open", title = title, body = body, cb = cb }
+end
+-- Native binding stub: the real dialog_box_create_internal reads exactly four
+-- option strings at arguments 7..10 and returns a dialog handle. Record the
+-- call so integration tests can inspect the labels/header/body/default.
+function dialog_box_create_internal(header, body, callback, priority, is_confirmation, is_spinner, opt0, opt1, opt2, opt3, default, is_close_on_death, is_close_on_damage, is_close_on_mission_end, back_option)
+	local handle = ENV.next_handle
+	ENV.next_handle = ENV.next_handle + 1
+	local options = {}
+	if opt0 ~= nil then options[#options + 1] = opt0 end
+	if opt1 ~= nil then options[#options + 1] = opt1 end
+	if opt2 ~= nil then options[#options + 1] = opt2 end
+	if opt3 ~= nil then options[#options + 1] = opt3 end
+	local rec = {
+		handle = handle,
+		header = header, body = body, callback = callback, priority = priority,
+		is_confirmation = is_confirmation, is_spinner = is_spinner,
+		options = options, option_count = #options,
+		default = default,
+		is_close_on_death = is_close_on_death,
+		is_close_on_damage = is_close_on_damage,
+		is_close_on_mission_end = is_close_on_mission_end,
+		back_option = back_option,
+	}
+	H.dialog_creates[#H.dialog_creates + 1] = rec
+	H.dialogs[#H.dialogs + 1] = { create = rec }
+	H.events[#H.events + 1] = { name = "dialog_create", handle = handle }
+	return handle
+end
+-- Plan B opener stub for SR4 FIX integration tests. The real implementation
+-- lives in patched dialog.lua and is exercised by the isolated dialog harness
+-- tests; here we record the arguments and route the first four labels through
+-- the native binding stub (so one dialog open = one dialog_create entry).
+function dialog_box_open_many(header, body, labels, callback, default, priority)
+	local rec = {
+		header = header, body = body, labels = labels,
+		callback = callback, default = default, priority = priority,
+	}
+	H.dialog_open_many[#H.dialog_open_many + 1] = rec
+	if labels == nil or #labels < 1 then
+		H.events[#H.events + 1] = { name = "dialog_open_many", handle = nil }
+		return nil
+	end
+	local handle = dialog_box_create_internal(header, body,
+		callback or "dialog_box_do_nothing",
+		priority or DIALOG_PRIORITY_ACTION, false, false,
+		labels[1], labels[2], labels[3], labels[4],
+		default or 0, true, false, true, -1)
+	rec.handle = handle
+	H.events[#H.events + 1] = { name = "dialog_open_many", handle = handle }
+	return handle
 end
 -- Simulates the engine formatter.  The value is concatenated verbatim, so a
 -- compact-wide 0x81 blob passed by Sr4_make_label() stays intact byte-for-byte.

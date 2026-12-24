@@ -7,7 +7,7 @@
  *    absolute jmp fallback if the DLL is ever mapped >2 GiB away). The detour
  *    re-implements the original 36-byte wrapper (lua_load 0xD02200 + LoadS
  *    reader 0xD03240) and, when the chunkname basename matches one of the
- *    ten embedded interface scripts (case-insensitive, optional ".lua"
+ *    eleven embedded interface scripts (case-insensitive, optional ".lua"
  *    suffix, path prefixes ignored), feeds Lua the patched source from
  *    sr4_ui_lua_data.c while preserving the original chunkname pointer. The
  *    chunkname is what _PrepareForDynamicGlobals()/_DynamicGlobalsLoadComplete()
@@ -196,6 +196,7 @@ static const Sr4UiScript g_ui_scripts[] = {
     { "game_lobby",                sr4_lua_game_lobby_lua,                &sr4_lua_game_lobby_lua_len },
     { "pause_options_menu",        sr4_lua_pause_options_menu_lua,        &sr4_lua_pause_options_menu_lua_len },
     { "pause_options_difficulty",  sr4_lua_pause_options_difficulty_lua,  &sr4_lua_pause_options_difficulty_lua_len },
+    { "dialog",                    sr4_lua_dialog_lua,                    &sr4_lua_dialog_lua_len },
 };
 #define SR4_UI_SCRIPT_COUNT ((int)(sizeof(g_ui_scripts) / sizeof(g_ui_scripts[0])))
 

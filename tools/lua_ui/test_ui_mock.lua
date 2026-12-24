@@ -3696,7 +3696,7 @@ function TESTS.options_fix_screen()
 	-- wrap around: right on last option returns to first (OFF)
 	ENV.call("options_difficulty_nav_right")
 	ENV.eq(H.cfg_sets[#H.cfg_sets].value, "0", "skip boot toggled off again")
-	-- nav up twice to language row: arrows never cycle, write or open chooser
+	-- nav up twice to language row: arrows never cycle, write or open dialog
 	ENV.call("options_difficulty_nav_up")
 	ENV.call("options_difficulty_nav_up")
 	ENV.eq(ENV.LIST:get_selection(), 1, "back on language row")
@@ -3710,7 +3710,8 @@ function TESTS.options_fix_screen()
 	ENV.eq(CFG.language, "auto", "language row arrows do not change cfg")
 	ENV.eq(ENV.LIST.drawn[1].type, TYPE_BUTTON, "language row stays TYPE_BUTTON")
 	ENV.eq(ENV.LIST.drawn[1].options, nil, "language row still has no options")
-	ENV.eq(S.fix_lang_page, false, "arrows do not open language chooser")
+	ENV.eq(S.fix_lang_dialog_open, false, "arrows do not open language dialog")
+	ENV.eq(#H.dialog_open_many, 0, "arrows never call dialog_box_open_many")
 	ENV.eq(H.list_button_a, nil, "arrows never call List:button_a")
 	ENV.eq(#H.draws, draws_before, "arrows on language row do not redraw")
 	ENV.eq(ENV.LIST:get_selection(), 1, "arrows keep cursor on language row")
@@ -3718,7 +3719,8 @@ function TESTS.options_fix_screen()
 	ENV.arrow_targets[901] = "left"
 	ENV.call("pause_options_difficulty_mouse_click", 0, 901)
 	ENV.eq(#H.cfg_sets, lang_sets, "mouse left arrow on language row never writes")
-	ENV.eq(S.fix_lang_page, false, "mouse left arrow does not open chooser")
+	ENV.eq(S.fix_lang_dialog_open, false, "mouse left arrow does not open dialog")
+	ENV.eq(#H.dialog_open_many, 0, "mouse left arrow never calls dialog_box_open_many")
 	ENV.eq(#H.draws, draws_before, "mouse left arrow does not redraw")
 	ENV.eq(ENV.LIST:get_selection(), 1, "mouse left arrow keeps cursor on language row")
 	ENV.arrow_targets[901] = nil
@@ -3732,38 +3734,50 @@ function TESTS.options_fix_screen()
 	ENV.eq(last_dialog().cb, "options_difficulty_revert", "F1 confirmation callback is revert")
 	ENV.call("options_difficulty_revert", 1, 0)
 	ENV.eq(CFG.language, "uk", "cancel revert keeps values")
+	S.fix_lang_dialog_open = true
 	ENV.call("options_difficulty_revert", 0, 0)
 	ENV.eq(CFG.language, "auto", "revert resets language")
 	ENV.eq(CFG.subtitles_en, "0", "revert resets subtitles")
 	ENV.eq(CFG.skip_boot, "0", "revert resets skip boot")
+	ENV.eq(S.fix_lang_dialog_open, false, "revert clears dialog guard")
 	ENV.eq(ENV.LIST:get_selection(), 1, "revert puts cursor on language row")
 	ENV.eq(H.draws[#H.draws].animate_list, false, "revert redraw disables intro animation")
 	ENV.eq(ENV.LIST.drawn[1].type, TYPE_BUTTON, "revert redraw keeps language row button")
-	-- Start pops four screens normally without touching gameplay options
+	-- Start pops four screens normally and resets SR4 FIX state (guard + cache)
 	ENV.clear_events()
+	ENV.call("options_difficulty_button_a")
+	ENV.eq(S.fix_lang_dialog_open, true, "language dialog open before Start")
+	ENV.eq(H.lang_count_calls, 1, "opening dialog built language cache once")
 	ENV.call("options_difficulty_button_start")
 	ENV.truthy(ENV.has_transition("pop", 4), "Start pops four screens")
 	ENV.eq(#H.misc, 0, "Start never touches pause gameplay options")
-	ENV.eq(S.fix_lang_page, false, "Start leaves chooser page flag clear")
+	ENV.eq(S.fix_lang_dialog_open, false, "Start clears language dialog guard")
 	ENV.eq(S.options_fix_mode, false, "Start clears SR4 FIX mode")
-	-- re-enter SR4 FIX: enter resets page guard / selection / entry cache
+	ENV.eq(S.fix_active, false, "Start clears SR4 FIX active flag")
+	-- re-enter SR4 FIX: enter resets dialog guard / cache but builds no entries
 	S.options_fix_mode = true
-	S.fix_lang_page = true
-	S.fix_last_sel = 5
+	S.fix_lang_dialog_open = true
 	H.lang_count_calls = 3
 	ENV.call("pause_options_difficulty_init")
-	ENV.eq(S.fix_lang_page, false, "re-enter resets chooser page guard")
-	ENV.eq(S.fix_last_sel, 1, "re-enter resets saved selection")
+	ENV.eq(S.fix_lang_dialog_open, false, "re-enter resets language dialog guard")
+	ENV.eq(S.fix_active, true, "re-enter sets fix_active")
 	ENV.eq(H.lang_count_calls, 3, "re-enter itself does not build language entries")
 	ENV.eq(#ENV.LIST.drawn, 3, "re-enter shows 3 main rows")
 	ENV.eq(ENV.HEADER.text, "SR4 FIX", "re-enter restores header")
-	-- Esc (B) leaves with single pop and List:button_b
+	ENV.clear_events()
+	ENV.call("options_difficulty_button_a")
+	ENV.eq(S.fix_lang_dialog_open, true, "dialog opens after re-enter")
+	ENV.eq(H.lang_count_calls, 1, "re-enter cleared language cache (rebuilt on open)")
+	ENV.eq(H.lang_code_calls, 10, "rebuild asks 10 language codes")
+	ENV.eq(H.lang_name_calls, 10, "rebuild asks 10 native language names")
+	-- Esc (B) leaves with single pop and List:button_b while clearing dialog guard
 	ENV.clear_events()
 	ENV.call("options_difficulty_button_b")
 	ENV.truthy(ENV.has_transition("pop", 1), "Esc pops one screen")
 	ENV.eq(H.list_button_b, 1, "Esc calls native List:button_b")
 	ENV.eq(#H.misc, 0, "fix mode Esc never touches pause gameplay options")
-	ENV.eq(S.fix_lang_page, false, "B screen leave keeps chooser page guard clear")
+	ENV.eq(S.fix_active, false, "Esc screen leave clears fix_active")
+	ENV.eq(S.fix_lang_dialog_open, false, "B screen leave clears dialog guard")
 end
 
 function TESTS.options_gameplay_unaffected()
@@ -3805,10 +3819,11 @@ function TESTS.options_fix_language_dialog()
 	ENV.eq(ENV.HINTBAR.hints[1][1], CTRL_MENU_BUTTON_B, "main first hint B")
 	ENV.eq(ENV.HINTBAR.hints[2][1], CTRL_BUTTON_X, "main second hint X")
 	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], LANG_TIP_EN, "main language tooltip")
-	ENV.eq(S.fix_lang_page, false, "chooser page guard initially false")
+	ENV.eq(S.fix_lang_dialog_open, false, "language dialog guard initially false")
 	local ticker = ENV.make_mock_ticker()
 	ENV.set_dynamic_global("vdo_newsticker.lua", "Current_ticker", ticker)
-	-- arrows on LANGUAGE row are no-ops and never open the chooser
+	local en_names = { "AUTO (GAME)", "ENGLISH", "FRENCH", "GERMAN", "ITALIAN", "SPANISH", "POLISH", "RUSSIAN", "JAPANESE", "UKRAINIAN" }
+	-- arrows on LANGUAGE row are no-ops and never open the dialog
 	ENV.clear_events()
 	for i = 1, 5 do
 		ENV.call("options_difficulty_nav_right")
@@ -3816,7 +3831,8 @@ function TESTS.options_fix_language_dialog()
 	end
 	ENV.eq(#H.cfg_sets, 0, "language row arrows never write")
 	ENV.eq(CFG.language, "fr", "language row arrows never change cfg")
-	ENV.eq(S.fix_lang_page, false, "arrows never open chooser page")
+	ENV.eq(S.fix_lang_dialog_open, false, "arrows never open language dialog")
+	ENV.eq(#H.dialog_open_many, 0, "arrows never call dialog_box_open_many")
 	ENV.eq(H.list_button_a, nil, "arrows never call List:button_a")
 	ENV.eq(ENV.LIST:get_selection(), 1, "arrows keep cursor on language row")
 	ENV.eq(#H.draws, 0, "arrows on language row do not redraw")
@@ -3824,394 +3840,402 @@ function TESTS.options_fix_language_dialog()
 	ENV.arrow_targets[901] = "left"
 	ENV.call("pause_options_difficulty_mouse_click", 0, 901)
 	ENV.eq(#H.cfg_sets, 0, "mouse left arrow on language row never writes")
-	ENV.eq(S.fix_lang_page, false, "mouse left arrow does not open chooser")
-	ENV.eq(#H.draws, 0, "mouse left arrow does not redraw")
+	ENV.eq(S.fix_lang_dialog_open, false, "mouse left arrow does not open dialog")
+	ENV.eq(#H.dialog_open_many, 0, "mouse left arrow never calls dialog_box_open_many")
 	ENV.eq(ENV.LIST:get_selection(), 1, "mouse left arrow keeps cursor on language row")
 	ENV.arrow_targets[901] = nil
 
-	-- Enter/A opens the in-screen native Vdo_mega_list chooser page
+	-- Enter/A opens the native Vdo_dialog window with all 10 localized
+	-- language labels as compact-wide 0x81 blobs
+	ENV.simulate_label_blob = true
+	local blob_header = ENV.make_label_blob("LANGUAGE")
+	local blob_body = ENV.make_label_blob("Choose the interface language.")
 	ENV.clear_events()
 	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, true, "Enter opens in-screen chooser page guard")
-	ENV.eq(S.fix_last_sel, 1, "chooser remembers list selection")
-	ENV.eq(H.list_button_a, 1, "Enter calls List:button_a once")
-	ENV.eq(#H.cfg_sets, 0, "opening chooser writes nothing")
-	ENV.eq(#H.transitions, 0, "chooser stays in same document (no push/pop)")
-	ENV.eq(#H.stack, 0, "chooser does not touch menu stack")
-	ENV.eq(#H.dialogs, 0, "chooser opens no dialog box")
-	ENV.eq(H.dialog_open_many, nil, "dialog_box_open_many is gone from the flow")
-	ENV.eq(H.lang_count_calls, 1, "chooser builds language entries once")
-	ENV.eq(H.lang_code_calls, 10, "chooser asks code for 10 entries")
-	ENV.eq(H.lang_name_calls, 10, "chooser asks name for 10 entries")
-	d = ENV.LIST.drawn
-	ENV.eq(#d, 10, "chooser page shows 10 language rows")
-	local pd = H.draws[#H.draws]
-	ENV.eq(pd.max_buttons, 7, "chooser draw passes max_buttons=7 (7-row scrolling window in the PC Gameplay doc clip)")
-	ENV.eq(pd.animate_list, false, "chooser draw disables intro animation")
-	ENV.eq(pd.extra[3], false, "chooser draw_items 7th arg false")
-	ENV.eq(pd.selection, 3, "chooser starts on configured fr (row 3)")
+	ENV.eq(S.fix_lang_dialog_open, true, "Enter opens language dialog guard")
+	ENV.eq(#H.dialog_open_many, 1, "Enter calls dialog_box_open_many once")
+	ENV.eq(H.list_button_a, 1, "Enter calls native List:button_a once")
+	ENV.eq(#H.transitions, 0, "language dialog stays in same document (no push/pop)")
+	ENV.eq(#H.stack, 0, "language dialog does not touch menu stack")
+	ENV.eq(#H.cfg_sets, 0, "opening language dialog writes nothing")
+	ENV.eq(#H.draws, 0, "opening language dialog does not redraw main list")
+	ENV.eq(H.lang_count_calls, 1, "opening dialog builds language entries once")
+	ENV.eq(H.lang_code_calls, 10, "opening dialog asks 10 language codes")
+	ENV.eq(H.lang_name_calls, 10, "opening dialog asks 10 native names (localized before use)")
+	local rec = H.dialog_open_many[1]
+	ENV.eq(rec.header, blob_header, "dialog header is localized LANGUAGE blob")
+	ENV.eq(rec.body, blob_body, "dialog body is localized instruction blob")
+	ENV.eq(rec.callback, "Sr4_fix_lang_dialog_cb", "dialog callback name")
+	ENV.eq(rec.default, 2, "dialog default is configured fr index-1")
+	ENV.eq(rec.priority, DIALOG_PRIORITY_ACTION, "dialog priority ACTION")
+	ENV.eq(#rec.labels, 10, "dialog receives 10 language labels")
 	for i = 1, 10 do
-		ENV.eq(d[i].type, TYPE_BUTTON, "chooser row " .. i .. " is TYPE_BUTTON")
-		ENV.eq(d[i].options, nil, "chooser row " .. i .. " has no options")
-		ENV.eq(d[i].id, i, "chooser row " .. i .. " id")
+		ENV.eq(rec.labels[i], ENV.make_label_blob(en_names[i]), "dialog label " .. i .. " compact-wide blob")
 	end
-	ENV.eq(d[1].label, "AUTO (GAME)", "chooser row 1 auto label")
-	ENV.eq(d[2].label, "ENGLISH", "chooser row 2 English endonym")
-	ENV.eq(d[3].label, "FRANÇAIS", "chooser row 3 French endonym")
-	ENV.eq(d[8].label, "RUSSIAN", "chooser row 8 Russian name via Sr4_L (no bridge -> EN)")
-	ENV.eq(d[10].label, "UKRAINIAN", "chooser row 10 Ukrainian name via Sr4_L (no bridge -> EN)")
-	ENV.eq(d[3].tool_tip_text, "Choose the interface language.", "chooser row tooltip")
-	ENV.eq(ENV.HEADER.text, "LANGUAGE", "chooser header is localized LANGUAGE")
-	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], "Choose the interface language.", "chooser tooltip displayed")
-	ENV.eq(#ENV.HINTBAR.hints, 1, "chooser hints are B only")
-	ENV.eq(ENV.HINTBAR.hints[1][1], CTRL_MENU_BUTTON_B, "chooser hint B")
-	ENV.eq(ENV.HINTBAR.hints[1][2], "MENU_BACK", "chooser hint back label")
-	ENV.eq(ENV.HINTBAR.highlight, 0, "chooser resets hint highlight")
-	-- nav up/down move within the page; left/right and X are no-ops on the page
-	ENV.call("options_difficulty_nav_down")
-	ENV.eq(ENV.LIST:get_selection(), 4, "page nav down moves cursor")
-	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], "Choose the interface language.", "page row keeps chooser tooltip")
-	ENV.call("options_difficulty_nav_up")
-	ENV.eq(ENV.LIST:get_selection(), 3, "page nav up moves cursor back")
-	local page_draws = #H.draws
-	ENV.call("options_difficulty_nav_left")
-	ENV.call("options_difficulty_nav_right")
-	ENV.eq(#H.draws, page_draws, "page left/right arrows do not redraw")
-	ENV.eq(#H.cfg_sets, 0, "page left/right arrows do not write")
-	ENV.eq(S.fix_lang_page, true, "page left/right arrows keep chooser open")
-	ENV.eq(ENV.LIST:get_selection(), 3, "page left/right arrows keep page cursor")
-	ENV.call("options_difficulty_button_x")
-	ENV.eq(#H.confirm_calls, 0, "X on chooser page does not open restore-defaults")
-	ENV.eq(#H.dialogs, 0, "X on chooser page opens no dialog")
-	ENV.eq(S.fix_lang_page, true, "X on chooser page keeps chooser open")
-	-- calling open helper while already on the page is a no-op
-	ENV.call("Sr4_fix_open_lang_dialog")
-	ENV.eq(#H.draws, page_draws, "re-open on page is a no-op")
-	ENV.eq(S.fix_lang_page, true, "re-open on page keeps guard")
-	-- B returns to SR4 FIX without writing and keeps the entry cache
-	ENV.clear_events()
-	ENV.call("options_difficulty_button_b")
-	ENV.eq(S.fix_lang_page, false, "B returns from chooser to list")
-	ENV.eq(H.list_button_b, 1, "B on chooser calls List:button_b once")
-	ENV.eq(#H.cfg_sets, 0, "B from chooser writes nothing")
-	ENV.eq(#H.transitions, 0, "B from chooser stays on SR4 FIX")
-	ENV.eq(H.lang_count_calls, nil, "B from chooser reuses language cache")
-	ENV.eq(H.lang_code_calls, nil, "B reuses cached language codes")
-	ENV.eq(H.lang_name_calls, nil, "B reuses cached language names")
-	ENV.eq(#H.draws, 1, "B redraws main list once")
-	ENV.eq(H.draws[1].animate_list, false, "B redraw disables intro animation")
-	ENV.eq(#ENV.LIST.drawn, 3, "B restores 3 main rows")
-	ENV.eq(ENV.LIST.drawn[1].type, TYPE_BUTTON, "main language row stays TYPE_BUTTON")
-	ENV.eq(ENV.HEADER.text, "SR4 FIX", "B restores SR4 FIX header")
-	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], LANG_TIP_EN, "B restores language tooltip")
-	ENV.eq(#ENV.HINTBAR.hints, 2, "B restores main hints B + X")
-	ENV.eq(ENV.HINTBAR.hints[1][1], CTRL_MENU_BUTTON_B, "B restored hint 1 B")
-	ENV.eq(ENV.HINTBAR.hints[2][1], CTRL_BUTTON_X, "B restored hint 2 X")
-	ENV.eq(ENV.LIST:get_selection(), 1, "B restores selection to language row")
-	-- direct helper calls off-page are no-ops
-	local draws_off = #H.draws
-	ENV.call("Sr4_fix_lang_page_apply")
-	ENV.call("Sr4_fix_lang_page_back")
-	ENV.eq(#H.draws, draws_off, "apply/back helpers no-op when chooser not open")
-	ENV.eq(#H.cfg_sets, 0, "apply helper off-page writes nothing")
-	-- cache hit: re-open without cfg change does not rebuild entries
-	ENV.clear_events()
+	ENV.eq(#H.dialog_creates, 1, "open_many routes one native dialog create")
+	local cre = H.dialog_creates[1]
+	ENV.eq(cre.handle, rec.handle, "open_many returns native handle")
+	ENV.eq(cre.header, blob_header, "native create header blob")
+	ENV.eq(cre.body, blob_body, "native create body blob")
+	ENV.eq(cre.callback, "Sr4_fix_lang_dialog_cb", "native create callback")
+	ENV.eq(cre.priority, DIALOG_PRIORITY_ACTION, "native create priority")
+	ENV.eq(cre.is_confirmation, false, "native create not confirmation")
+	ENV.eq(cre.is_spinner, false, "native create not spinner")
+	ENV.eq(cre.option_count, 4, "native create receives first four labels")
+	for i = 1, 4 do
+		ENV.eq(cre.options[i], ENV.make_label_blob(en_names[i]), "native option " .. i .. " blob")
+	end
+	ENV.eq(cre.default, 2, "native create default index")
+	ENV.eq(cre.is_close_on_death, true, "native create close on death")
+	ENV.eq(cre.is_close_on_damage, false, "native create not close on damage")
+	ENV.eq(cre.is_close_on_mission_end, true, "native create close on mission end")
+	ENV.eq(cre.back_option, -1, "native create back option -1")
+	ENV.eq(#H.dialogs, 1, "native create recorded as one dialog")
+	ENV.eq(ENV.HEADER.text, "SR4 FIX", "screen header unchanged by opening dialog")
+	ENV.eq(#ENV.LIST.drawn, 3, "main list unchanged by opening dialog")
+	-- double Enter / row click while dialog guard is up is ignored
 	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, true, "chooser re-opened")
-	ENV.eq(H.list_button_a, 1, "re-open calls List:button_a")
-	ENV.eq(H.lang_count_calls, nil, "re-open hits language entry cache")
-	ENV.eq(ENV.LIST:get_selection(), 3, "re-open selects configured fr again")
-	-- unchanged selection: A closes the chooser, redraws, writes nothing
 	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, false, "unchanged selection closes chooser")
-	ENV.eq(H.list_button_a, 2, "apply calls List:button_a once")
-	ENV.eq(#H.cfg_sets, 0, "unchanged selection skips sr4fix_cfg_set")
-	ENV.eq(CFG.language, "fr", "unchanged selection keeps cfg")
-	ENV.eq(#H.draws, 2, "unchanged selection draws chooser then redraws main list once")
-	ENV.eq(H.draws[2].animate_list, false, "unchanged redraw disables intro animation")
-	ENV.eq(#H.draws[2].data, 3, "unchanged redraw draws the 3 main rows")
-	ENV.eq(#ENV.LIST.drawn, 3, "unchanged selection shows main rows")
-	ENV.eq(ENV.HEADER.text, "SR4 FIX", "unchanged selection restores header")
-	ENV.eq(ENV.LIST:get_selection(), 1, "unchanged selection returns to language row")
-	ENV.eq(ticker.build_calls, 0, "unchanged selection skips ticker rebuild")
-	ENV.eq(#H.dialogs, 0, "unchanged selection shows no warning")
-	ENV.eq(H.lang_live_calls, nil, "unchanged selection skips live-switch probe")
-	ENV.call("Sr4_fix_open_lang_dialog")
-	ENV.eq(H.lang_count_calls, nil, "cache still valid after unchanged apply")
-	ENV.call("Sr4_fix_lang_page_back")
-	ENV.eq(S.fix_lang_page, false, "helper back closes chooser")
-	-- mouse click on a chooser row applies that language immediately
-	ENV.clear_events()
-	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, true, "chooser open before row click")
-	ENV.button_targets[910] = 5
-	ENV.call("pause_options_difficulty_mouse_click", 0, 910)
-	ENV.eq(S.fix_lang_page, false, "mouse click on chooser row applies and closes chooser")
-	ENV.eq(#H.cfg_sets, 1, "mouse click apply writes once")
-	ENV.eq(H.cfg_sets[1].key, "language", "mouse apply key")
-	ENV.eq(H.cfg_sets[1].value, "it", "mouse apply picks clicked row it")
-	ENV.eq(CFG.language, "it", "mouse apply updates cfg")
-	ENV.eq(H.list_button_a, 2, "mouse apply routes through options_difficulty_button_a (open + apply)")
-	ENV.eq(#H.draws, 2, "mouse apply draws chooser then main redraw")
-	ENV.eq(ENV.HEADER.text, "SR4 FIX", "mouse apply restores header")
-	ENV.eq(ENV.LIST:get_selection(), 1, "mouse apply restores selection")
-	ENV.eq(ticker.build_calls, 1, "mouse apply rebuilds ticker once")
-	ENV.eq(H.lang_live_calls, 1, "mouse apply probes live switch once")
-	ENV.eq(#H.dialogs, 0, "successful live switch shows no warning")
-	ENV.button_targets[910] = nil
-	-- actual change invalidates the entry cache (rebuilt on next open)
-	ENV.clear_events()
-	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, true, "re-open after change")
-	ENV.eq(H.lang_count_calls, 1, "change invalidated language cache (rebuilds entries)")
-	ENV.eq(H.lang_code_calls, 10, "rebuilt codes count")
-	ENV.eq(H.lang_name_calls, 10, "rebuilt names count")
-	ENV.eq(ENV.LIST:get_selection(), 5, "rebuilt page selects new configured it")
-	ENV.call("options_difficulty_button_b")
-	ENV.eq(S.fix_lang_page, false, "back after cache rebuild")
-	ENV.eq(#H.cfg_sets, 0, "back after cache rebuild writes nothing")
+	ENV.eq(#H.dialog_open_many, 1, "double Enter guarded while language dialog open")
+	ENV.eq(#H.dialog_creates, 1, "double Enter creates no second native dialog")
+	ENV.eq(S.fix_lang_dialog_open, true, "guard stays set after double Enter")
+	ENV.button_targets[905] = 1
+	ENV.call("pause_options_difficulty_mouse_click", 0, 905)
+	ENV.eq(#H.dialog_open_many, 1, "mouse row click guarded while language dialog open")
+	ENV.eq(S.fix_lang_dialog_open, true, "guard stays set after guarded row click")
+	ENV.button_targets[905] = nil
+	ENV.simulate_label_blob = false
 
-	-- localized apply: selecting fr redraws SR4 FIX in French via bridge
+	-- cancel callback (-1) clears the guard, writes nothing, allows reopen
+	ENV.clear_events()
+	ENV.call("Sr4_fix_lang_dialog_cb", -1, 1)
+	ENV.eq(S.fix_lang_dialog_open, false, "cancel clears language dialog guard")
+	ENV.eq(#H.cfg_sets, 0, "cancel writes nothing")
+	ENV.eq(CFG.language, "fr", "cancel leaves cfg language untouched")
+	ENV.eq(#H.draws, 0, "cancel does not redraw")
+	ENV.eq(#H.transitions, 0, "cancel stays on SR4 FIX")
+	ENV.eq(#H.dialogs, 0, "cancel shows no dialog")
+	ENV.eq(#H.threads, 0, "cancel schedules nothing")
+	-- reopen after cancel; cache hit does not rebuild entries
+	ENV.call("options_difficulty_button_a")
+	ENV.eq(S.fix_lang_dialog_open, true, "reopened language dialog after cancel")
+	ENV.eq(#H.dialog_open_many, 1, "reopen calls dialog_box_open_many once")
+	ENV.eq(H.lang_count_calls, nil, "reopen hits cached language entries")
+	ENV.eq(H.lang_code_calls, nil, "reopen reuses cached language codes")
+	ENV.eq(H.lang_name_calls, nil, "reopen reuses cached language names")
+	local rec2 = H.dialog_open_many[1]
+	ENV.eq(rec2.header, "LANGUAGE", "reopened dialog header")
+	ENV.eq(rec2.body, "Choose the interface language.", "reopened dialog body")
+	ENV.eq(rec2.default, 2, "reopened dialog default still configured fr")
+	ENV.eq(#rec2.labels, 10, "reopened dialog keeps 10 labels")
+	ENV.eq(rec2.labels[1], ENV.make_label_blob("AUTO (GAME)"), "reopened dialog auto label (cached blob)")
+	ENV.eq(rec2.labels[3], ENV.make_label_blob("FRENCH"), "reopened dialog fr label localized (not FRANÇAIS)")
+	ENV.eq(rec2.labels[3], rec.labels[3], "reopened dialog reuses cached encoded label")
+	ENV.eq(rec2.labels[8], ENV.make_label_blob("RUSSIAN"), "reopened dialog ru label localized")
+	ENV.eq(rec2.labels[10], ENV.make_label_blob("UKRAINIAN"), "reopened dialog uk label localized")
+	ENV.eq(ENV.HEADER.text, "SR4 FIX", "reopen keeps SR4 FIX screen header")
+	ENV.eq(#H.cfg_sets, 0, "reopen writes nothing")
+	ENV.call("Sr4_fix_lang_dialog_cb", 10, 0)
+	ENV.eq(S.fix_lang_dialog_open, false, "out-of-range result clears guard")
+	ENV.eq(#H.cfg_sets, 0, "out-of-range result writes nothing")
+	ENV.eq(#H.draws, 0, "out-of-range result does not redraw")
+	ENV.call("options_difficulty_button_a")
+	ENV.eq(S.fix_lang_dialog_open, true, "reopened after out-of-range result")
+	ENV.call("Sr4_fix_lang_dialog_cb", nil, 0)
+	ENV.eq(S.fix_lang_dialog_open, false, "nil result clears guard")
+	ENV.eq(#H.cfg_sets, 0, "nil result writes nothing")
+	-- unchanged selection (fr -> fr): closes guard, skips write/redraw/ticker/probe
+	ENV.clear_events()
+	ENV.call("options_difficulty_button_a")
+	ENV.eq(S.fix_lang_dialog_open, true, "dialog open before unchanged confirm")
+	ENV.eq(H.lang_count_calls, nil, "unchanged reopen still uses cache")
+	ENV.clear_events()
+	ENV.call("Sr4_fix_lang_dialog_cb", 2, 0)
+	ENV.eq(S.fix_lang_dialog_open, false, "unchanged confirm clears guard")
+	ENV.eq(#H.cfg_sets, 0, "unchanged confirm skips sr4fix_cfg_set")
+	ENV.eq(CFG.language, "fr", "unchanged confirm keeps cfg")
+	ENV.eq(#H.draws, 0, "unchanged confirm skips redraw")
+	ENV.eq(ticker.build_calls, 0, "unchanged confirm skips ticker rebuild")
+	ENV.eq(H.lang_live_calls, nil, "unchanged confirm skips live-switch probe")
+	ENV.eq(#H.dialogs, 0, "unchanged confirm shows no warning")
+	ENV.eq(#H.threads, 0, "unchanged confirm schedules no relayout")
+	ENV.eq(#H.transitions, 0, "unchanged confirm stays on SR4 FIX")
+
+	-- localized dialog + live change via sr4fix_trl bridge: the entry cache is
+	-- cleared on screen enter, so re-enter after installing the bridge table
 	ENV.trl = {
-		["SR4 FIX"] = { fr = "SR4 FIX FR" },
-		["LANGUAGE"] = { fr = "LANGUE" },
-		["Choose the interface language."] = { fr = "Choisissez la langue de l'interface." },
-		["DEFAULT SUBTITLES"] = { fr = "SOUS-TITRES" },
-		["SKIP STARTUP LOADING"] = { fr = "CHARGEMENT" },
-		["OFF"] = { fr = "NON" },
-		["ON"] = { fr = "OUI" },
-		["AUTO (GAME)"] = { fr = "AUTO (JEU)" },
-		["UKRAINIAN"] = { fr = "UKRAINIEN" },
-		["RUSSIAN"] = { fr = "RUSSE" },
-		[LANG_TIP_EN] = { fr = "Langue : change immédiatement les menus et textes natifs du jeu." },
-		[WARN_LANG_EN] = { fr = "Langue : si les menus natifs ne changent pas, redémarrez le jeu." },
-		[SUBS_TIP_EN] = { fr = "Sous-titres : force l'anglais." },
-		[SKIP_TIP_EN] = { fr = "Démarrage : saute les logos." },
-		["Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable."] = { fr = "Échec d'enregistrement du réglage SR4 Fix dans sr4fix.ini." },
+		["SR4 FIX"] = { fr = "SR4 FIX FR", de = "SR4 FIX DE" },
+		["LANGUAGE"] = { fr = "LANGUE", de = "SPRACHE" },
+		["Choose the interface language."] = { fr = "Choisissez la langue de l'interface.", de = "Wählen Sie die Sprache der Oberfläche." },
+		["DEFAULT SUBTITLES"] = { fr = "SOUS-TITRES", de = "UNTERTITEL" },
+		["SKIP STARTUP LOADING"] = { fr = "CHARGEMENT", de = "LADEVORGANG" },
+		["OFF"] = { fr = "NON", de = "AUS" },
+		["ON"] = { fr = "OUI", de = "EIN" },
+		["AUTO (GAME)"] = { fr = "AUTO (JEU)", de = "AUTO (SPIEL)" },
+		["ENGLISH"] = { fr = "ANGLAIS", de = "ENGLISCH" },
+		["FRENCH"] = { fr = "FRANÇAIS", de = "FRANZÖSISCH" },
+		["GERMAN"] = { fr = "ALLEMAND", de = "DEUTSCH" },
+		["ITALIAN"] = { fr = "ITALIEN", de = "ITALIENISCH" },
+		["SPANISH"] = { fr = "ESPAGNOL", de = "SPANISCH" },
+		["POLISH"] = { fr = "POLONAIS", de = "POLNISCH" },
+		["RUSSIAN"] = { fr = "RUSSE", de = "RUSSISCH" },
+		["JAPANESE"] = { fr = "JAPONAIS", de = "JAPANISCH" },
+		["UKRAINIAN"] = { fr = "UKRAINIEN", de = "UKRAINISCH" },
+		[LANG_TIP_EN] = { fr = "Langue : change immédiatement les menus et textes natifs du jeu.", de = "Sprache: schaltet die nativen Menüs und Texte der Sprache sofort um." },
+		[WARN_LANG_EN] = { fr = "Langue : si les menus natifs ne changent pas, redémarrez le jeu.", de = "Sprache: Falls sich die nativen Menüs nicht ändern, starten Sie das Spiel neu." },
+		[SUBS_TIP_EN] = { fr = "Sous-titres : force l'anglais.", de = "Untertitel: EIN = Englisch erzwingen." },
+		[SKIP_TIP_EN] = { fr = "Démarrage : saute les logos.", de = "Startladevorgang: keine Logos." },
+		["Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable."] = { fr = "Échec d'enregistrement du réglage SR4 Fix dans sr4fix.ini.", de = "SR4 Fix-Einstellung konnte nicht in sr4fix.ini gespeichert werden." },
+		["Could not save the SR4 Fix defaults to sr4fix.ini. Check that the game folder is writable."] = { fr = "Échec d'enregistrement des valeurs par défaut SR4 Fix dans sr4fix.ini.", de = "SR4 Fix-Standardwerte konnten nicht in sr4fix.ini gespeichert werden." },
 	}
+	CFG.language = "fr"
+	ENV.call("pause_options_difficulty_init")
+	ENV.eq(ENV.HEADER.text, "SR4 FIX FR", "screen enter with bridge localizes header")
 	ENV.clear_events()
 	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, true, "chooser open from it")
-	ENV.eq(ENV.HEADER.text, "LANGUAGE", "chooser header EN while cfg it")
-	ENV.eq(ENV.LIST:get_selection(), 5, "chooser selects it")
-	ENV.call("options_difficulty_nav_up")
-	ENV.call("options_difficulty_nav_up")
-	ENV.eq(ENV.LIST:get_selection(), 3, "nav up to fr row")
-	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, false, "localized apply closes chooser")
-	ENV.eq(#H.cfg_sets, 1, "localized apply writes once")
-	ENV.eq(H.cfg_sets[1].key, "language", "localized apply key")
-	ENV.eq(H.cfg_sets[1].value, "fr", "localized apply value fr")
-	ENV.eq(CFG.language, "fr", "localized apply updates cfg")
-	ENV.eq(ENV.HEADER.text, "SR4 FIX FR", "header redrawn in French")
+	ENV.eq(S.fix_lang_dialog_open, true, "language dialog reopened for localized confirm")
+	ENV.eq(#H.dialog_open_many, 1, "localized reopen called dialog_box_open_many once")
+	ENV.eq(H.lang_count_calls, 1, "bridge re-enter rebuilt language cache once")
+	local rec3 = H.dialog_open_many[1]
+	ENV.eq(rec3.header, "LANGUE", "bridge localizes dialog header")
+	ENV.eq(rec3.body, "Choisissez la langue de l'interface.", "bridge localizes dialog body")
+	ENV.eq(#rec3.labels, 10, "bridge dialog passes 10 labels")
+	ENV.eq(rec3.labels[1], "AUTO (JEU)", "bridge localizes dialog auto label")
+	ENV.eq(rec3.labels[2], "ANGLAIS", "bridge localizes English label")
+	ENV.eq(rec3.labels[3], "FRANÇAIS", "bridge localizes French label")
+	ENV.eq(rec3.labels[4], "ALLEMAND", "bridge localizes German label")
+	ENV.eq(rec3.labels[8], "RUSSE", "bridge localizes Russian label")
+	ENV.eq(rec3.labels[10], "UKRAINIEN", "bridge localizes Ukrainian label")
+	ENV.eq(rec3.default, 2, "localized reopen default fr index-1")
+	ENV.clear_events()
+	ENV.call("Sr4_fix_lang_dialog_cb", 3, 0)
+	ENV.eq(S.fix_lang_dialog_open, false, "confirm clears language dialog guard")
+	ENV.eq(#H.cfg_sets, 1, "confirm writes exactly once")
+	ENV.eq(H.cfg_sets[1].key, "language", "confirm writes language key")
+	ENV.eq(H.cfg_sets[1].value, "de", "confirm writes de code")
+	ENV.eq(CFG.language, "de", "cfg updated to de")
+	ENV.eq(ENV.HEADER.text, "SR4 FIX DE", "header redrawn in German")
 	local rd = ENV.LIST.drawn
-	ENV.eq(#rd, 3, "localized apply redraws 3 main rows")
-	ENV.eq(rd[1].type, TYPE_BUTTON, "localized language row stays TYPE_BUTTON")
-	ENV.eq(rd[1].options, nil, "localized language row has no options")
-	ENV.eq(rd[1].label, "LANGUE", "language row label FR")
-	ENV.eq(rd[2].label, "SOUS-TITRES", "subtitles row label FR")
-	ENV.eq(rd[3].label, "CHARGEMENT", "skip boot row label FR")
-	ENV.eq(rd[2].options[1], "NON", "OFF option FR")
-	ENV.eq(rd[2].options[2], "OUI", "ON option FR")
-	ENV.eq(rd[1].tool_tip_text, "Langue : change immédiatement les menus et textes natifs du jeu.", "language tip FR row")
-	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], "Langue : change immédiatement les menus et textes natifs du jeu.", "language tip FR displayed")
-	ENV.eq(ENV.LIST:get_selection(), 1, "localized apply returns selection to row 1")
-	ENV.eq(#H.draws, 2, "localized apply draws chooser then main redraw")
-	ENV.eq(H.draws[#H.draws].animate_list, false, "localized apply redraw disables animation")
-	ENV.eq(ticker.build_calls, 2, "localized apply rebuilds ticker once")
-	ENV.eq(H.lang_live_calls, 1, "localized apply probes live switch once")
-	ENV.eq(#H.dialogs, 0, "localized apply shows no warning")
-	ENV.eq(#ENV.HINTBAR.hints, 2, "localized apply restores main hints B + X")
-	-- localized chooser page labels in French; unchanged apply writes nothing
+	ENV.eq(#rd, 3, "confirm redraws 3 main rows")
+	ENV.eq(rd[1].type, TYPE_BUTTON, "confirm redraw keeps language row TYPE_BUTTON")
+	ENV.eq(rd[1].label, "SPRACHE", "language row label DE")
+	ENV.eq(rd[1].options, nil, "language row still has no options")
+	ENV.eq(rd[1].current_value, nil, "language row still has no current_value")
+	ENV.eq(rd[2].label, "UNTERTITEL", "subtitles row label DE")
+	ENV.eq(rd[3].label, "LADEVORGANG", "skip boot row label DE")
+	ENV.eq(rd[2].options[1], "AUS", "OFF option DE")
+	ENV.eq(rd[2].options[2], "EIN", "ON option DE")
+	ENV.eq(ENV.LIST:get_selection(), 1, "confirm returns selection to row 1")
+	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], ENV.trl[LANG_TIP_EN].de, "confirm redraws localized tooltip")
+	ENV.eq(H.draws[#H.draws].animate_list, false, "confirm redraw disables intro animation")
+	ENV.eq(H.draws[#H.draws].extra[3], false, "confirm draw_items 7th arg false")
+	ENV.eq(#H.dialogs, 0, "confirm without save failure shows no warning")
+	ENV.eq(#H.transitions, 0, "confirm stays on SR4 FIX")
+	ENV.eq(ticker.build_calls, 1, "confirm rebuilds news ticker once after live switch")
+	ENV.eq(H.lang_live_calls, 1, "confirm probes live switch once")
+	ENV.eq(#H.threads, 0, "unchanged epoch schedules no deferred relayout")
+	-- change invalidated the language cache: next open shows German labels
 	ENV.clear_events()
 	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, true, "localized chooser open")
-	local frpg = ENV.LIST.drawn
-	ENV.eq(ENV.HEADER.text, "LANGUE", "bridge localizes chooser header")
-	ENV.eq(frpg[1].label, "AUTO (JEU)", "bridge localizes chooser auto label")
-	ENV.eq(frpg[2].label, "ENGLISH", "bridge keeps English endonym")
-	ENV.eq(frpg[8].label, "RUSSE", "bridge localizes Russian chooser name")
-	ENV.eq(frpg[10].label, "UKRAINIEN", "bridge localizes Ukrainian chooser name")
-	ENV.eq(frpg[3].tool_tip_text, "Choisissez la langue de l'interface.", "bridge localizes chooser row tooltip")
-	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], "Choisissez la langue de l'interface.", "bridge displays chooser tooltip")
-	ENV.eq(ENV.LIST:get_selection(), 3, "localized chooser selects fr")
-	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, false, "localized unchanged apply closes chooser")
-	ENV.eq(#H.cfg_sets, 0, "localized unchanged apply writes nothing")
-	ENV.eq(ENV.HEADER.text, "SR4 FIX FR", "localized unchanged keeps French header")
-	ENV.eq(ticker.build_calls, 2, "localized unchanged apply skips ticker rebuild")
-	ENV.eq(#H.draws, 2, "localized unchanged apply still redraws")
+	ENV.eq(S.fix_lang_dialog_open, true, "dialog reopened after language change")
+	ENV.eq(H.lang_count_calls, 1, "changed language invalidated cache (rebuilt once)")
+	ENV.eq(H.lang_code_calls, 10, "rebuilt cache asks 10 codes")
+	ENV.eq(H.lang_name_calls, 10, "rebuilt cache asks 10 names")
+	local rec4 = H.dialog_open_many[1]
+	ENV.eq(rec4.header, "SPRACHE", "German dialog header")
+	ENV.eq(rec4.body, "Wählen Sie die Sprache der Oberfläche.", "German dialog body")
+	ENV.eq(rec4.labels[1], "AUTO (SPIEL)", "German dialog auto label")
+	ENV.eq(rec4.labels[2], "ENGLISCH", "German dialog English label")
+	ENV.eq(rec4.labels[4], "DEUTSCH", "German dialog German label")
+	ENV.eq(rec4.labels[8], "RUSSISCH", "German dialog Russian label")
+	ENV.eq(rec4.labels[10], "UKRAINISCH", "German dialog Ukrainian label")
+	ENV.eq(rec4.default, 3, "German dialog default de index-1")
+	-- unchanged selection with bridge still skips write/redraw/ticker/probe
+	ENV.clear_events()
+	ENV.call("Sr4_fix_lang_dialog_cb", 3, 0)
+	ENV.eq(S.fix_lang_dialog_open, false, "bridge unchanged confirm clears guard")
+	ENV.eq(#H.cfg_sets, 0, "bridge unchanged confirm writes nothing")
+	ENV.eq(#H.draws, 0, "bridge unchanged confirm does not redraw")
+	ENV.eq(ticker.build_calls, 1, "bridge unchanged confirm skips ticker")
+	ENV.eq(H.lang_live_calls, nil, "bridge unchanged confirm skips live probe")
+	ENV.eq(#H.dialogs, 0, "bridge unchanged confirm shows no warning")
 
-	-- live engine switch failure: redraw first, then one restart-required warning
-	ENV.trl = nil
+	-- saved but live engine switch failed: redraw first, then one localized
+	-- restart-required warning dialog from sr4fix_lang_live_ok() == false
 	CONF.lang_live_ok = false
 	ENV.clear_events()
 	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, true, "chooser open before live-fail switch")
-	ENV.call("options_difficulty_nav_down")
-	ENV.eq(ENV.LIST:get_selection(), 4, "cursor on de row")
+	ENV.eq(S.fix_lang_dialog_open, true, "dialog open before live-fail confirm")
+	ENV.eq(H.lang_count_calls, nil, "live-fail reopen hits cache")
+	ENV.eq(#H.dialog_open_many, 1, "live-fail path dialog open recorded")
+	ENV.eq(H.dialog_open_many[1].default, 3, "live-fail dialog default de")
 	ENV.clear_events()
-	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, false, "live-fail apply closes chooser")
-	ENV.eq(#H.cfg_sets, 1, "live-fail apply writes once")
-	ENV.eq(H.cfg_sets[1].key, "language", "live-fail key")
-	ENV.eq(H.cfg_sets[1].value, "de", "live-fail value de")
-	ENV.eq(CFG.language, "de", "live-fail cfg updated de")
-	ENV.eq(ENV.HEADER.text, "SR4 FIX", "live-fail redraws header first")
-	ENV.eq(ENV.LIST.drawn[1].label, "LANGUAGE", "live-fail redraws rows before warning")
-	ENV.eq(ticker.build_calls, 3, "live-fail rebuilds ticker once")
-	ENV.eq(H.lang_live_calls, 1, "live-fail probes live switch once")
-	ENV.eq(#H.dialogs, 1, "live-fail shows one warning dialog")
+	ENV.call("Sr4_fix_lang_dialog_cb", 2, 0)
+	ENV.eq(S.fix_lang_dialog_open, false, "live-fail confirm clears guard")
+	ENV.eq(#H.cfg_sets, 1, "live-fail confirm writes once")
+	ENV.eq(H.cfg_sets[1].key, "language", "live-fail confirm key")
+	ENV.eq(H.cfg_sets[1].value, "fr", "live-fail confirm value")
+	ENV.eq(CFG.language, "fr", "live-fail confirm cfg updated fr")
+	ENV.eq(ENV.HEADER.text, "SR4 FIX FR", "live-fail confirm redraws header first")
+	ENV.eq(#H.dialogs, 1, "live-fail confirm shows one warning dialog")
 	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "live-fail warning title")
-	ENV.eq(last_dialog().body, WARN_LANG_EN, "live-fail warning body")
+	ENV.eq(last_dialog().body, ENV.trl[WARN_LANG_EN].fr, "live-fail warning body localized FR")
+	ENV.eq(H.lang_live_calls, 1, "live-fail path queries sr4fix_lang_live_ok once")
+	ENV.eq(ticker.build_calls, 2, "live-fail confirm with saved setting rebuilds ticker once")
 	local lf_i, lf_prev = last_dialog_event(1)
 	ENV.truthy(lf_i ~= nil, "live-fail warning event recorded")
 	ENV.eq(H.events[lf_i].name, "dialog_message", "live-fail event is dialog_message")
 	ENV.eq(lf_prev.name, "draw_items", "redraw immediately before live-fail warning")
-	ENV.eq(lf_prev.animate_list, false, "live-fail redraw disables intro animation")
-	ENV.eq(lf_prev.count, 3, "live-fail redraw has 3 main rows")
+	ENV.eq(lf_prev.animate_list, false, "live-fail warning redraw disables intro animation")
 	ENV.eq(has_event_after(lf_i, "draw_items"), false, "no redraw while live-fail warning open")
 	CONF.lang_live_ok = true
 
-	-- save failure: redraw happens first, then one localized warning; a
-	-- simultaneous live-switch failure must not add a second dialog or probe
+	-- save failure: redraw happens first, then localized warning dialog; a
+	-- simultaneous live-switch failure must not add a second dialog
 	CONF.cfg_save_ok = false
 	CONF.lang_live_ok = false
 	ENV.clear_events()
 	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, true, "chooser open before save-fail switch")
-	ENV.call("options_difficulty_nav_down")
-	ENV.eq(ENV.LIST:get_selection(), 5, "cursor on it row")
+	ENV.eq(S.fix_lang_dialog_open, true, "dialog open before save failure confirm")
+	ENV.eq(H.lang_count_calls, 1, "save-fail reopen rebuilt cache after live-fail change")
+	ENV.eq(#H.dialog_open_many, 1, "failure path dialog open recorded")
+	ENV.eq(H.dialog_open_many[1].labels[3], "FRANÇAIS", "failure path labels in FR")
+	ENV.eq(H.dialog_open_many[1].default, 2, "failure path default fr")
 	ENV.clear_events()
-	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, false, "save-fail apply closes chooser")
-	ENV.eq(#H.cfg_sets, 1, "save-fail attempts one write")
-	ENV.eq(H.cfg_sets[1].key, "language", "save-fail key")
-	ENV.eq(H.cfg_sets[1].value, "it", "save-fail value it")
-	ENV.eq(CFG.language, "de", "failed save leaves cfg as de")
-	ENV.eq(ENV.HEADER.text, "SR4 FIX", "save-fail redraws header")
-	ENV.eq(ENV.LIST.drawn[1].label, "LANGUAGE", "save-fail redraws rows in old language")
-	ENV.eq(ENV.LIST:get_selection(), 1, "save-fail restores selection")
-	ENV.eq(#H.draws, 1, "save-fail redraws main list once after chooser was cleared")
-	ENV.eq(H.draws[1].animate_list, false, "save-fail redraw disables intro animation")
-	ENV.eq(#H.draws[1].data, 3, "save-fail redraw draws the 3 main rows")
-	ENV.eq(ticker.build_calls, 3, "failed save does not rebuild ticker")
-	ENV.eq(H.lang_live_calls, nil, "failed save never probes live switch")
-	ENV.eq(#H.dialogs, 1, "save-fail shows one warning dialog")
-	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "save-fail warning title")
-	ENV.eq(last_dialog().body, "Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable.", "save-fail warning body EN")
-	local sf_i, sf_prev = last_dialog_event(1)
-	ENV.truthy(sf_i ~= nil, "save-fail warning event recorded")
-	ENV.eq(H.events[sf_i].name, "dialog_message", "save-fail event is dialog_message")
-	ENV.eq(sf_prev.name, "draw_items", "redraw immediately before save-fail warning")
-	ENV.eq(sf_prev.animate_list, false, "save-fail redraw disables intro animation")
-	ENV.eq(has_event_after(sf_i, "draw_items"), false, "no redraw while save-fail warning open")
+	ENV.call("Sr4_fix_lang_dialog_cb", 4, 0)
+	ENV.eq(S.fix_lang_dialog_open, false, "failing confirm clears guard")
+	ENV.eq(#H.cfg_sets, 1, "failing confirm attempts one write")
+	ENV.eq(H.cfg_sets[1].key, "language", "failing confirm key")
+	ENV.eq(H.cfg_sets[1].value, "it", "failing confirm value")
+	ENV.eq(CFG.language, "fr", "failed save leaves cfg as fr")
+	ENV.eq(ENV.HEADER.text, "SR4 FIX FR", "failing confirm still redraws header first")
+	ENV.eq(ENV.LIST.drawn[1].label, "LANGUE", "failing confirm still redraws rows")
+	ENV.eq(ENV.LIST:get_selection(), 1, "failing confirm selection row 1")
+	ENV.eq(#H.dialogs, 1, "failing confirm shows one warning dialog")
+	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "failure warning title")
+	ENV.eq(last_dialog().body, ENV.trl["Could not save the SR4 Fix setting to sr4fix.ini. Check that the game folder is writable."].fr, "failure warning body localized FR")
+	ENV.eq(ticker.build_calls, 2, "failed save does not rebuild the news ticker")
+	ENV.eq(H.lang_live_calls, nil, "failed save never queries sr4fix_lang_live_ok")
+	local dlg_i, prev_ev = last_dialog_event(1)
+	ENV.truthy(dlg_i ~= nil, "failure warning event recorded")
+	ENV.eq(H.events[dlg_i].name, "dialog_message", "failure event is dialog_message")
+	ENV.eq(prev_ev.name, "draw_items", "redraw immediately before failure warning")
+	ENV.eq(prev_ev.animate_list, false, "redraw before warning disables intro animation")
+	ENV.eq(has_event_after(dlg_i, "draw_items"), false, "no redraw while warning dialog open")
+	ENV.eq(#H.threads, 0, "failed save schedules no deferred relayout")
 	CONF.cfg_save_ok = true
 	CONF.lang_live_ok = true
 
-	-- returning from chooser restores a non-first selection (subtitles row)
+	-- mouse row click on LANGUAGE opens the same native multi-option dialog
+	ENV.trl = nil
 	ENV.clear_events()
-	ENV.call("pause_options_difficulty_init")
-	ENV.call("options_difficulty_nav_down")
-	ENV.eq(ENV.LIST:get_selection(), 2, "cursor on subtitles row")
-	ENV.call("Sr4_fix_open_lang_dialog")
-	ENV.eq(S.fix_lang_page, true, "chooser open from row 2")
-	ENV.eq(S.fix_last_sel, 2, "chooser remembered row 2")
-	ENV.eq(ENV.LIST:get_selection(), 4, "chooser defaults to configured de row 4")
-	ENV.call("options_difficulty_button_b")
-	ENV.eq(S.fix_lang_page, false, "back from chooser opened at row 2")
-	ENV.eq(ENV.LIST:get_selection(), 2, "back restores cursor to row 2")
-	ENV.eq(ENV.LIST.drawn[1].type, TYPE_BUTTON, "restored main list keeps language button")
-	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], SUBS_TIP_EN, "back restores row 2 tooltip")
-	ENV.eq(#ENV.HINTBAR.hints, 2, "back restores B + X hints")
-	ENV.eq(#H.cfg_sets, 0, "back from row 2 writes nothing")
+	ENV.button_targets[910] = 1
+	ENV.call("pause_options_difficulty_mouse_click", 0, 910)
+	ENV.eq(S.fix_lang_dialog_open, true, "mouse row click opens language dialog")
+	ENV.eq(#H.dialog_open_many, 1, "mouse row click calls dialog_box_open_many once")
+	ENV.eq(H.lang_count_calls, 1, "mouse open rebuilt cache after failed save")
+	ENV.eq(H.list_button_a, 1, "mouse row click routes through options_difficulty_button_a")
+	local mrec = H.dialog_open_many[1]
+	ENV.eq(mrec.header, "LANGUAGE", "mouse-open header EN")
+	ENV.eq(mrec.body, "Choose the interface language.", "mouse-open body EN")
+	ENV.eq(mrec.callback, "Sr4_fix_lang_dialog_cb", "mouse-open callback")
+	ENV.eq(mrec.default, 2, "mouse-open default configured fr index-1")
+	ENV.eq(mrec.priority, DIALOG_PRIORITY_ACTION, "mouse-open priority ACTION")
+	ENV.eq(#mrec.labels, 10, "mouse-open passes 10 labels")
+	for i = 1, 10 do
+		ENV.eq(mrec.labels[i], en_names[i], "mouse-open localized label " .. i)
+	end
+	ENV.eq(mrec.labels[3], "FRENCH", "mouse-open label 3 is localized FRENCH")
+	ENV.eq(mrec.labels[8], "RUSSIAN", "mouse-open label 8 is localized RUSSIAN")
+	ENV.eq(mrec.labels[10], "UKRAINIAN", "mouse-open label 10 is localized UKRAINIAN")
+	ENV.eq(#H.dialog_creates, 1, "mouse-open creates one native dialog")
+	ENV.eq(#H.cfg_sets, 0, "mouse-open writes nothing")
+	ENV.eq(ENV.LIST:get_selection(), 1, "mouse-open keeps selection on language row")
+	ENV.eq(#H.draws, 0, "mouse-open does not redraw main list")
+	ENV.call("Sr4_fix_lang_dialog_cb", -1, 1)
+	ENV.eq(S.fix_lang_dialog_open, false, "mouse-open cancel clears guard")
+	ENV.button_targets[910] = nil
 
-	-- hint-bar mouse click on B while chooser page is open returns to list
-	ENV.call("options_difficulty_nav_up")
-	ENV.eq(ENV.LIST:get_selection(), 1, "cursor back on language row")
-	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, true, "chooser open before hint click")
-	ENV.hint_targets[920] = 1
-	ENV.clear_events()
-	ENV.call("pause_options_difficulty_mouse_click", 0, 920)
-	ENV.eq(S.fix_lang_page, false, "mouse B hint returns from chooser")
-	ENV.eq(#H.transitions, 0, "mouse B hint on chooser does not leave screen")
-	ENV.eq(#H.cfg_sets, 0, "mouse B hint on chooser writes nothing")
-	ENV.hint_targets[920] = nil
-	-- mouse click on main LANGUAGE row opens the chooser page
-	ENV.button_targets[930] = 1
-	ENV.clear_events()
-	ENV.call("pause_options_difficulty_mouse_click", 0, 930)
-	ENV.eq(S.fix_lang_page, true, "mouse click on language row opens chooser")
-	ENV.eq(H.list_button_a, 1, "language row click routes through options_difficulty_button_a")
-	ENV.eq(#H.cfg_sets, 0, "language row click writes nothing")
-	ENV.eq(ENV.HEADER.text, "LANGUAGE", "language row click shows chooser header")
-	ENV.button_targets[930] = nil
-	ENV.call("options_difficulty_button_b")
-	ENV.eq(S.fix_lang_page, false, "back after mouse-open")
-
-	-- labels and tooltips are compact-wide blobs when blob encoding is active
+	-- B/Start/X keep normal SR4 FIX behavior (no chooser cancel branches)
 	ENV.call("pause_options_difficulty_init")
-	ENV.simulate_label_blob = true
-	ENV.clear_events()
 	ENV.call("options_difficulty_button_a")
-	local blob_lang = ENV.make_label_blob("LANGUAGE")
-	local blob_page_tip = ENV.make_label_blob("Choose the interface language.")
-	ENV.eq(ENV.HEADER.text, blob_lang, "chooser header is compact-wide blob")
-	ENV.eq(ENV.LIST.drawn[1].label, ENV.make_label_blob("AUTO (GAME)"), "page auto label blob")
-	ENV.eq(ENV.LIST.drawn[2].label, ENV.make_label_blob("ENGLISH"), "page English label blob")
-	ENV.eq(ENV.LIST.drawn[8].label, ENV.make_label_blob("RUSSIAN"), "page Russian label blob")
-	ENV.eq(ENV.LIST.drawn[10].label, ENV.make_label_blob("UKRAINIAN"), "page Ukrainian label blob")
-	ENV.eq(ENV.LIST.drawn[1].tool_tip_text, blob_page_tip, "page row tooltip blob")
-	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], blob_page_tip, "page displayed tooltip blob")
+	ENV.eq(S.fix_lang_dialog_open, true, "dialog open before B")
+	ENV.clear_events()
 	ENV.call("options_difficulty_button_b")
-	ENV.eq(ENV.HEADER.text, ENV.make_label_blob("SR4 FIX"), "B header blob")
-	ENV.eq(ENV.LIST.drawn[1].label, blob_lang, "main language label blob")
-	ENV.eq(ENV.LIST.drawn[1].tool_tip_text, ENV.make_label_blob(LANG_TIP_EN), "main language tooltip blob")
-	ENV.simulate_label_blob = false
+	ENV.eq(S.fix_lang_dialog_open, false, "B screen leave clears dialog guard")
+	ENV.eq(S.fix_active, false, "B screen leave clears fix_active")
+	ENV.truthy(ENV.has_transition("pop", 1), "B pops one screen normally")
+	ENV.eq(H.list_button_b, 1, "B calls native List:button_b")
+	ENV.eq(#H.misc, 0, "B touches no gameplay options")
+	ENV.eq(#H.cfg_sets, 0, "B writes nothing")
+	ENV.call("pause_options_difficulty_init")
+	ENV.eq(S.fix_lang_dialog_open, false, "re-init resets dialog guard")
+	ENV.eq(S.fix_active, true, "re-init sets fix_active")
+	ENV.call("options_difficulty_button_a")
+	ENV.eq(S.fix_lang_dialog_open, true, "dialog open before Start")
+	ENV.clear_events()
+	ENV.call("options_difficulty_button_start")
+	ENV.truthy(ENV.has_transition("pop", 4), "Start pops four screens normally")
+	ENV.eq(#H.misc, 0, "Start touches no gameplay options")
+	ENV.eq(S.fix_lang_dialog_open, false, "Start leaves dialog guard clear")
+	ENV.eq(S.options_fix_mode, false, "Start clears SR4 FIX mode")
+	ENV.eq(S.fix_active, false, "Start clears fix_active")
+	S.options_fix_mode = true
+	ENV.call("pause_options_difficulty_init")
+	ENV.clear_events()
+	ENV.call("options_difficulty_button_x")
+	ENV.eq(#H.confirm_calls, 1, "X opens restore-defaults confirmation")
+	ENV.eq(last_dialog().title, "OPTIONS_MENU_DEFAULTS_TITLE", "X confirmation title")
+	ENV.eq(last_dialog().cb, "options_difficulty_revert", "X confirmation callback")
+	ENV.eq(#H.cfg_sets, 0, "X confirmation writes nothing yet")
+	ENV.eq(#H.transitions, 0, "X confirmation stays on SR4 FIX")
 
 	-- cache invalidation on screen enter and revert
 	CFG.language = "fr"
 	ENV.call("pause_options_difficulty_init")
 	ENV.call("options_difficulty_button_a")
-	ENV.call("options_difficulty_button_b")
+	ENV.call("Sr4_fix_lang_dialog_cb", -1, 1)
 	ENV.clear_events()
 	ENV.call("options_difficulty_button_a")
 	ENV.eq(H.lang_count_calls, nil, "cache hit before re-enter")
-	ENV.eq(S.fix_lang_page, true, "chooser open before re-enter")
-	ENV.call("options_difficulty_button_b")
+	ENV.eq(S.fix_lang_dialog_open, true, "dialog open before re-enter")
+	ENV.call("Sr4_fix_lang_dialog_cb", -1, 1)
 	ENV.call("pause_options_difficulty_init")
 	ENV.clear_events()
 	ENV.call("options_difficulty_button_a")
 	ENV.eq(H.lang_count_calls, 1, "screen enter invalidated language cache")
-	ENV.call("options_difficulty_button_b")
+	ENV.call("Sr4_fix_lang_dialog_cb", -1, 1)
 	ENV.clear_events()
 	ENV.call("options_difficulty_button_a")
-	ENV.eq(H.lang_count_calls, nil, "cache still valid after back")
-	ENV.call("options_difficulty_button_b")
+	ENV.eq(H.lang_count_calls, nil, "cache still valid after cancel")
+	ENV.call("Sr4_fix_lang_dialog_cb", -1, 1)
 	ENV.call("Sr4_fix_revert", 0, 0)
 	ENV.eq(CFG.language, "auto", "revert resets language to auto")
+	ENV.eq(S.fix_lang_dialog_open, false, "revert keeps dialog guard clear")
 	ENV.clear_events()
 	ENV.call("options_difficulty_button_a")
 	ENV.eq(H.lang_count_calls, 1, "revert invalidated language cache")
-	ENV.eq(ENV.LIST:get_selection(), 1, "chooser after revert selects auto")
-	ENV.call("options_difficulty_button_b")
+	ENV.eq(H.dialog_open_many[1].default, 0, "dialog after revert defaults to auto index 0")
+	ENV.eq(H.dialog_open_many[1].labels[1], "AUTO (GAME)", "dialog after revert auto label")
+	ENV.call("Sr4_fix_lang_dialog_cb", -1, 1)
 
-	-- non-PC screen has only the B hint on list and chooser; flow still works
+	-- non-PC screen still has only the B hint and opens/cancels the dialog
 	CONF.platform = "PS3"
+	CFG.language = "fr"
 	ENV.call("pause_options_difficulty_init")
 	ENV.eq(#ENV.HINTBAR.hints, 1, "non-PC main hints B only")
 	ENV.eq(ENV.HINTBAR.hints[1][1], CTRL_MENU_BUTTON_B, "non-PC main hint B")
+	ENV.clear_events()
 	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, true, "non-PC opens chooser page")
-	ENV.eq(#ENV.HINTBAR.hints, 1, "non-PC chooser hints B only")
-	ENV.eq(ENV.HINTBAR.hints[1][1], CTRL_MENU_BUTTON_B, "non-PC chooser hint B")
-	ENV.call("options_difficulty_button_b")
-	ENV.eq(S.fix_lang_page, false, "non-PC B returns from chooser")
-	ENV.eq(#ENV.HINTBAR.hints, 1, "non-PC list hints stay B only after back")
+	ENV.eq(S.fix_lang_dialog_open, true, "non-PC opens language dialog")
+	ENV.eq(#H.dialog_open_many, 1, "non-PC calls dialog_box_open_many once")
+	ENV.eq(H.dialog_open_many[1].default, 2, "non-PC dialog defaults fr")
+	ENV.call("Sr4_fix_lang_dialog_cb", -1, 1)
+	ENV.eq(S.fix_lang_dialog_open, false, "non-PC cancel clears dialog guard")
+	ENV.eq(#ENV.HINTBAR.hints, 1, "non-PC main hints stay B only after cancel")
 	ENV.clear_events()
 	ENV.call("options_difficulty_button_b")
-	ENV.truthy(ENV.has_transition("pop", 1), "non-PC B on list leaves screen")
+	ENV.truthy(ENV.has_transition("pop", 1), "non-PC B leaves screen")
 	CONF.platform = "PC"
 end
 
@@ -4227,6 +4251,7 @@ function TESTS.options_fix_tooltips()
 	ENV.eq(d[3].label, "SKIP STARTUP LOADING", "EN skip boot label")
 	ENV.eq(d[1].type, TYPE_BUTTON, "EN language row TYPE_BUTTON")
 	ENV.eq(d[1].options, nil, "EN language row no options")
+	ENV.eq(d[1].current_value, nil, "EN language row no current_value")
 	ENV.eq(d[1].tool_tip_text, LANG_TIP_EN, "EN language tooltip exact")
 	ENV.eq(d[2].tool_tip_text, SUBS_TIP_EN, "EN subtitles tooltip exact")
 	ENV.eq(d[3].tool_tip_text, SKIP_TIP_EN, "EN skip boot tooltip exact")
@@ -4235,6 +4260,27 @@ function TESTS.options_fix_tooltips()
 	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], SUBS_TIP_EN, "EN subtitles tooltip displayed")
 	ENV.call("options_difficulty_nav_down")
 	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], SKIP_TIP_EN, "EN skip boot tooltip displayed")
+	-- EN language dialog uses localized names, not raw endonyms
+	ENV.call("options_difficulty_nav_up")
+	ENV.call("options_difficulty_nav_up")
+	ENV.call("options_difficulty_button_a")
+	ENV.eq(S.fix_lang_dialog_open, true, "EN language dialog open")
+	local en_rec = H.dialog_open_many[#H.dialog_open_many]
+	ENV.eq(en_rec.header, "LANGUAGE", "EN dialog header")
+	ENV.eq(en_rec.body, "Choose the interface language.", "EN dialog body")
+	ENV.eq(en_rec.labels[1], "AUTO (GAME)", "EN dialog auto label")
+	ENV.eq(en_rec.labels[2], "ENGLISH", "EN dialog English label")
+	ENV.eq(en_rec.labels[3], "FRENCH", "EN dialog French label localized")
+	ENV.eq(en_rec.labels[4], "GERMAN", "EN dialog German label localized")
+	ENV.eq(en_rec.labels[5], "ITALIAN", "EN dialog Italian label localized")
+	ENV.eq(en_rec.labels[6], "SPANISH", "EN dialog Spanish label localized")
+	ENV.eq(en_rec.labels[7], "POLISH", "EN dialog Polish label localized")
+	ENV.eq(en_rec.labels[8], "RUSSIAN", "EN dialog Russian label localized")
+	ENV.eq(en_rec.labels[9], "JAPANESE", "EN dialog Japanese label localized")
+	ENV.eq(en_rec.labels[10], "UKRAINIAN", "EN dialog Ukrainian label localized")
+	ENV.eq(en_rec.default, 0, "EN dialog default auto index-1")
+	ENV.call("Sr4_fix_lang_dialog_cb", -1, 1)
+	ENV.eq(S.fix_lang_dialog_open, false, "EN cancel clears dialog guard")
 	-- Ukrainian strings (legacy fallback when sr4fix_trl returns nil)
 	CFG.language = "uk"
 	ENV.call("pause_options_difficulty_init")
@@ -4251,34 +4297,49 @@ function TESTS.options_fix_tooltips()
 	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], LANG_TIP_UK, "UK language tooltip displayed")
 	ENV.eq(d[2].options[1], "ВИМК.", "UK OFF option")
 	ENV.eq(d[2].options[2], "УВІМК.", "UK ON option")
-	-- chooser page uses localized header/tooltip and endonym labels
+	-- language dialog uses localized header/body and localized language names
 	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, true, "UK chooser page open")
-	local pg = ENV.LIST.drawn
-	ENV.eq(#pg, 10, "UK chooser page 10 rows")
-	ENV.eq(pg[1].label, "АВТО (ГРА)", "UK chooser auto label")
-	ENV.eq(pg[2].label, "ENGLISH", "UK chooser keeps English endonym")
-	ENV.eq(pg[8].label, "РУССКИЙ", "UK chooser Russian endonym")
-	ENV.eq(pg[10].label, "УКРАЇНСЬКА", "UK chooser Ukrainian endonym")
-	ENV.eq(pg[1].tool_tip_text, "Виберіть мову інтерфейсу.", "UK chooser row tooltip")
-	ENV.eq(ENV.HEADER.text, "МОВА", "UK chooser header")
-	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], "Виберіть мову інтерфейсу.", "UK chooser tooltip displayed")
-	ENV.eq(ENV.LIST:get_selection(), 10, "UK chooser default selects uk row")
-	ENV.eq(#ENV.HINTBAR.hints, 1, "UK chooser hints B only")
-	ENV.eq(ENV.HINTBAR.hints[1][1], CTRL_MENU_BUTTON_B, "UK chooser hint B")
-	ENV.call("options_difficulty_button_b")
-	ENV.eq(S.fix_lang_page, false, "UK chooser B returns to list")
-	ENV.eq(ENV.HEADER.text, "SR4 FIX", "UK screen header restored after B")
-	ENV.eq(#ENV.LIST.drawn, 3, "UK main list restored after B")
-	ENV.eq(ENV.LIST.drawn[1].label, "МОВА", "UK main language label after B")
-	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], LANG_TIP_UK, "UK main tooltip restored after B")
-	-- non-EN/UK language without bridge falls back to EN
+	ENV.eq(S.fix_lang_dialog_open, true, "UK language dialog open")
+	local rec = H.dialog_open_many[#H.dialog_open_many]
+	ENV.eq(#rec.labels, 10, "UK language dialog labels count")
+	ENV.eq(rec.labels[1], "АВТО (ГРА)", "UK dialog auto label")
+	ENV.eq(rec.labels[2], "АНГЛІЙСЬКА", "UK dialog English label")
+	ENV.eq(rec.labels[3], "ФРАНЦУЗЬКА", "UK dialog French label")
+	ENV.eq(rec.labels[4], "НІМЕЦЬКА", "UK dialog German label")
+	ENV.eq(rec.labels[5], "ІТАЛІЙСЬКА", "UK dialog Italian label")
+	ENV.eq(rec.labels[6], "ІСПАНСЬКА", "UK dialog Spanish label")
+	ENV.eq(rec.labels[7], "ПОЛЬСЬКА", "UK dialog Polish label")
+	ENV.eq(rec.labels[8], "РОСІЙСЬКА", "UK dialog Russian label")
+	ENV.eq(rec.labels[9], "ЯПОНСЬКА", "UK dialog Japanese label")
+	ENV.eq(rec.labels[10], "УКРАЇНСЬКА", "UK dialog Ukrainian label")
+	ENV.eq(rec.header, "МОВА", "UK dialog header")
+	ENV.eq(rec.body, "Виберіть мову інтерфейсу.", "UK dialog body")
+	ENV.eq(rec.default, 9, "UK dialog default index uk-1")
+	ENV.eq(rec.callback, "Sr4_fix_lang_dialog_cb", "UK dialog callback")
+	ENV.eq(rec.priority, DIALOG_PRIORITY_ACTION, "UK dialog priority")
+	ENV.eq(ENV.HEADER.text, "SR4 FIX", "UK screen header stays SR4 FIX")
+	ENV.eq(#ENV.LIST.drawn, 3, "UK main list remains unchanged while dialog open")
+	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], LANG_TIP_UK, "UK screen tooltip remains")
+	ENV.call("Sr4_fix_lang_dialog_cb", -1, 1)
+	ENV.eq(S.fix_lang_dialog_open, false, "UK cancel closes language dialog")
+	-- non-EN/UK language without bridge falls back to EN labels/tooltips/names
 	CFG.language = "de"
 	ENV.call("pause_options_difficulty_init")
 	d = ENV.LIST.drawn
 	ENV.eq(d[1].label, "LANGUAGE", "de without bridge falls back to EN label")
 	ENV.eq(d[1].tool_tip_text, LANG_TIP_EN, "de without bridge falls back to EN tooltip")
 	ENV.eq(d[2].tool_tip_text, SUBS_TIP_EN, "de subtitles tooltip falls back to EN")
+	ENV.call("options_difficulty_button_a")
+	ENV.eq(S.fix_lang_dialog_open, true, "de without bridge opens dialog")
+	local de_rec = H.dialog_open_many[#H.dialog_open_many]
+	ENV.eq(de_rec.header, "LANGUAGE", "de without bridge dialog header EN")
+	ENV.eq(de_rec.body, "Choose the interface language.", "de without bridge dialog body EN")
+	ENV.eq(de_rec.labels[3], "FRENCH", "de without bridge label FR fallback EN")
+	ENV.eq(de_rec.labels[8], "RUSSIAN", "de without bridge label RU fallback EN")
+	ENV.eq(de_rec.labels[10], "UKRAINIAN", "de without bridge label UK fallback EN")
+	ENV.eq(de_rec.default, 3, "de without bridge default de index-1")
+	ENV.call("Sr4_fix_lang_dialog_cb", -1, 1)
+	ENV.eq(S.fix_lang_dialog_open, false, "de cancel closes dialog")
 end
 
 function TESTS.localization_trl_bridge()
@@ -4341,8 +4402,15 @@ function TESTS.localization_trl_bridge()
 		["DEFAULT SUBTITLES"] = { fr = "SOUS-TITRES" },
 		["SKIP STARTUP LOADING"] = { fr = "CHARGEMENT" },
 		["AUTO (GAME)"] = { fr = "AUTO (JEU)" },
-		["UKRAINIAN"] = { fr = "UKRAINIEN" },
+		["ENGLISH"] = { fr = "ANGLAIS" },
+		["FRENCH"] = { fr = "FRANÇAIS" },
+		["GERMAN"] = { fr = "ALLEMAND" },
+		["ITALIAN"] = { fr = "ITALIEN" },
+		["SPANISH"] = { fr = "ESPAGNOL" },
+		["POLISH"] = { fr = "POLONAIS" },
 		["RUSSIAN"] = { fr = "RUSSE" },
+		["JAPANESE"] = { fr = "JAPONAIS" },
+		["UKRAINIAN"] = { fr = "UKRAINIEN" },
 		["OFF"] = { fr = "NON" },
 		["ON"] = { fr = "OUI" },
 		[LANG_TIP_EN] = { fr = "Langue : change immédiatement les menus et textes natifs du jeu." },
@@ -4354,35 +4422,48 @@ function TESTS.localization_trl_bridge()
 	ENV.eq(d[1].label, "LANGUE", "bridge localizes language row label")
 	ENV.eq(d[1].type, TYPE_BUTTON, "bridge keeps language row TYPE_BUTTON")
 	ENV.eq(d[1].options, nil, "bridge language row has no options")
+	ENV.eq(d[1].current_value, nil, "bridge language row has no current_value")
 	ENV.eq(d[2].label, "SOUS-TITRES", "bridge localizes subtitles row label")
 	ENV.eq(d[3].label, "CHARGEMENT", "bridge localizes skip boot row label")
 	ENV.eq(d[2].options[1], "NON", "bridge localizes OFF")
 	ENV.eq(d[2].options[2], "OUI", "bridge localizes ON")
 	ENV.eq(d[1].tool_tip_text, "Langue : change immédiatement les menus et textes natifs du jeu.", "bridge localizes language tooltip")
 	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], "Langue : change immédiatement les menus et textes natifs du jeu.", "bridge-localized tooltip displayed")
+	ENV.clear_events()
 	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, true, "bridge opens language chooser page")
-	ENV.eq(#H.transitions, 0, "bridge chooser stays on same screen")
-	local pg = ENV.LIST.drawn
-	ENV.eq(ENV.HEADER.text, "LANGUE", "bridge localizes chooser header")
-	ENV.eq(#pg, 10, "bridge chooser has 10 rows")
-	ENV.eq(pg[1].label, "AUTO (JEU)", "bridge localizes chooser auto label")
-	ENV.eq(pg[2].label, "ENGLISH", "bridge keeps English endonym")
-	ENV.eq(pg[3].label, "FRANÇAIS", "bridge keeps French endonym")
-	ENV.eq(pg[8].label, "RUSSE", "bridge localizes Russian chooser name")
-	ENV.eq(pg[10].label, "UKRAINIEN", "bridge localizes Ukrainian chooser name")
-	ENV.eq(pg[3].tool_tip_text, "Choisissez la langue de l'interface.", "bridge localizes chooser row tooltip")
-	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], "Choisissez la langue de l'interface.", "bridge localizes displayed chooser tooltip")
-	ENV.eq(ENV.LIST:get_selection(), 3, "bridge chooser selects configured fr")
-	ENV.eq(#ENV.HINTBAR.hints, 1, "bridge chooser hints B only")
-	ENV.eq(ENV.HINTBAR.hints[1][1], CTRL_MENU_BUTTON_B, "bridge chooser hint B")
-	ENV.eq(#H.cfg_sets, 0, "bridge chooser open writes nothing")
+	ENV.eq(S.fix_lang_dialog_open, true, "bridge opens native language dialog")
+	ENV.eq(#H.dialog_open_many, 1, "bridge calls dialog_box_open_many once")
+	ENV.eq(#H.transitions, 0, "bridge dialog stays on same screen")
+	local rec = H.dialog_open_many[1]
+	ENV.eq(rec.header, "LANGUE", "bridge localizes dialog header")
+	ENV.eq(rec.body, "Choisissez la langue de l'interface.", "bridge localizes dialog body")
+	ENV.eq(#rec.labels, 10, "bridge dialog passes 10 labels")
+	ENV.eq(rec.labels[1], "AUTO (JEU)", "bridge localizes dialog auto label")
+	ENV.eq(rec.labels[2], "ANGLAIS", "bridge localizes dialog English label")
+	ENV.eq(rec.labels[3], "FRANÇAIS", "bridge localizes dialog French label")
+	ENV.eq(rec.labels[4], "ALLEMAND", "bridge localizes dialog German label")
+	ENV.eq(rec.labels[7], "POLONAIS", "bridge localizes dialog Polish label")
+	ENV.eq(rec.labels[8], "RUSSE", "bridge localizes dialog Russian label")
+	ENV.eq(rec.labels[9], "JAPONAIS", "bridge localizes dialog Japanese label")
+	ENV.eq(rec.labels[10], "UKRAINIEN", "bridge localizes dialog Ukrainian label")
+	ENV.eq(rec.default, 2, "bridge dialog defaults to configured fr index-1")
+	ENV.eq(rec.priority, DIALOG_PRIORITY_ACTION, "bridge dialog priority ACTION")
+	ENV.eq(rec.callback, "Sr4_fix_lang_dialog_cb", "bridge dialog callback")
+	ENV.eq(#H.dialog_creates, 1, "bridge dialog opens one native create")
+	ENV.eq(H.dialog_creates[1].option_count, 4, "native create receives first 4 localized labels")
+	ENV.eq(H.dialog_creates[1].options[4], "ALLEMAND", "native option 4 localized")
+	ENV.eq(ENV.HEADER.text, "SR4 FIX FR", "bridge keeps SR4 FIX screen header while dialog open")
+	ENV.eq(ENV.LIST.drawn[1].label, "LANGUE", "bridge main row still localized under dialog")
 	ENV.eq(CFG.language, "fr", "bridge never rewrites configured language")
-	ENV.call("options_difficulty_button_b")
-	ENV.eq(S.fix_lang_page, false, "bridge chooser B returns to list")
-	ENV.eq(ENV.HEADER.text, "SR4 FIX FR", "bridge restores localized header after B")
-	ENV.eq(ENV.LIST.drawn[1].label, "LANGUE", "bridge restores localized row after B")
-	ENV.eq(#H.cfg_sets, 0, "bridge chooser B writes nothing")
+	ENV.eq(#H.cfg_sets, 0, "bridge dialog open writes nothing")
+	ENV.eq(#H.draws, 0, "bridge dialog open does not redraw screen")
+	ENV.eq(#ENV.HINTBAR.hints, 2, "bridge dialog open keeps main hints B + X")
+	ENV.call("Sr4_fix_lang_dialog_cb", -1, 1)
+	ENV.eq(S.fix_lang_dialog_open, false, "bridge dialog cancel clears guard")
+	ENV.eq(#H.cfg_sets, 0, "bridge dialog cancel writes nothing")
+	ENV.eq(#H.draws, 0, "bridge dialog cancel does not redraw")
+	ENV.eq(ENV.HEADER.text, "SR4 FIX FR", "bridge cancel leaves localized screen intact")
+	ENV.eq(ENV.LIST.drawn[1].label, "LANGUE", "bridge cancel leaves localized row intact")
 end
 
 function TESTS.options_fix_issue10_repeated_switches()
@@ -4427,9 +4508,11 @@ function TESTS.options_fix_issue10_repeated_switches()
 		ENV.call("options_difficulty_nav_down")
 		ENV.eq(ENV.LIST:get_selection(), 2, "nav down returns to subtitles after toggle " .. i)
 	end
-	-- 10 language changes through the in-screen chooser: all applied live
+	-- 10 language changes through the native dialog callback: all applied live
 	local codes = { "us", "fr", "de", "it", "es", "pl", "ru", "jp", "uk", "auto" }
-	local code_idx = { auto = 1, us = 2, fr = 3, de = 4, it = 5, es = 6, pl = 7, ru = 8, jp = 9, uk = 10 }
+	local code_idx = { auto = 0, us = 1, fr = 2, de = 3, it = 4, es = 5, pl = 6, ru = 7, jp = 8, uk = 9 }
+	local en_names = { "AUTO (GAME)", "ENGLISH", "FRENCH", "GERMAN", "ITALIAN", "SPANISH", "POLISH", "RUSSIAN", "JAPANESE", "UKRAINIAN" }
+	local uk_names = { "АВТО (ГРА)", "АНГЛІЙСЬКА", "ФРАНЦУЗЬКА", "НІМЕЦЬКА", "ІТАЛІЙСЬКА", "ІСПАНСЬКА", "ПОЛЬСЬКА", "РОСІЙСЬКА", "ЯПОНСЬКА", "УКРАЇНСЬКА" }
 	local ticker = ENV.make_mock_ticker()
 	ENV.set_dynamic_global("vdo_newsticker.lua", "Current_ticker", ticker)
 	ENV.call("options_difficulty_nav_up")
@@ -4438,66 +4521,66 @@ function TESTS.options_fix_issue10_repeated_switches()
 	local cur = "auto"
 	for i = 1, 10 do
 		local code = codes[i]
-		local idx = code_idx[code]
-		local cur_idx = code_idx[cur]
+		local result = code_idx[code]
 		local draws_before = #H.draws
-		local a_before = H.list_button_a or 0
+		local opens_before = #H.dialog_open_many
 		ENV.call("options_difficulty_button_a")
-		ENV.eq(S.fix_lang_page, true, "chooser open for switch " .. i)
-		ENV.eq(H.list_button_a, a_before + 1, "open calls List:button_a once for switch " .. i)
-		ENV.eq(#H.cfg_sets, lang_sets + i - 1, "opening chooser writes nothing for switch " .. i)
-		ENV.eq(#H.draws, draws_before + 1, "opening chooser draws once for switch " .. i)
-		local open_draw = H.draws[#H.draws]
-		ENV.eq(open_draw.max_buttons, 7, "chooser draw max_buttons 7 for switch " .. i)
-		ENV.eq(open_draw.animate_list, false, "chooser draw disables animation for switch " .. i)
-		ENV.eq(open_draw.selection, cur_idx, "chooser selects current language for switch " .. i)
-		ENV.eq(ENV.LIST.intro_anim, false, "chooser draw clears intro animation for switch " .. i)
+		ENV.eq(S.fix_lang_dialog_open, true, "language dialog open for switch " .. i)
+		ENV.eq(#H.dialog_open_many, opens_before + 1, "dialog_box_open_many once for switch " .. i)
+		ENV.eq(#H.cfg_sets, lang_sets + i - 1, "opening dialog writes nothing for switch " .. i)
+		ENV.eq(#H.draws, draws_before, "opening dialog does not redraw for switch " .. i)
+		ENV.eq(H.lang_count_calls, i, "opening dialog built cache once for switch " .. i)
+		ENV.eq(H.lang_code_calls, i * 10, "cache asked 10 codes for switch " .. i)
+		ENV.eq(H.lang_name_calls, i * 10, "cache asked 10 names for switch " .. i)
+		local rec = H.dialog_open_many[#H.dialog_open_many]
+		ENV.eq(rec.default, code_idx[cur], "dialog default current language for switch " .. i)
+		ENV.eq(rec.callback, "Sr4_fix_lang_dialog_cb", "dialog callback for switch " .. i)
+		ENV.eq(rec.priority, DIALOG_PRIORITY_ACTION, "dialog priority for switch " .. i)
+		ENV.eq(#rec.labels, 10, "dialog labels count for switch " .. i)
 		local uk_ui = (cur == "uk")
-		ENV.eq(#ENV.LIST.drawn, 10, "chooser shows 10 rows for switch " .. i)
-		ENV.eq(ENV.LIST.drawn[1].type, TYPE_BUTTON, "chooser rows are buttons for switch " .. i)
-		ENV.eq(ENV.LIST.drawn[1].label, uk_ui and "АВТО (ГРА)" or "AUTO (GAME)", "chooser auto label for switch " .. i)
-		ENV.eq(ENV.LIST.drawn[8].label, uk_ui and "РУССКИЙ" or "RUSSIAN", "chooser ru name for switch " .. i)
-		ENV.eq(ENV.LIST.drawn[10].label, uk_ui and "УКРАЇНСЬКА" or "UKRAINIAN", "chooser uk name for switch " .. i)
-		ENV.eq(ENV.HEADER.text, uk_ui and "МОВА" or "LANGUAGE", "chooser header for switch " .. i)
-		ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], uk_ui and "Виберіть мову інтерфейсу." or "Choose the interface language.", "chooser tooltip for switch " .. i)
-		ENV.eq(#ENV.HINTBAR.hints, 1, "chooser hints B only for switch " .. i)
-		ENV.LIST:set_selection(idx)
-		ENV.eq(ENV.LIST:get_selection(), idx, "page cursor moved to target for switch " .. i)
-		ENV.call("options_difficulty_button_a")
-		ENV.eq(S.fix_lang_page, false, "chooser closed after switch " .. i)
-		ENV.eq(H.list_button_a, a_before + 2, "apply calls List:button_a once for switch " .. i)
-		ENV.eq(#H.draws, draws_before + 2, "apply redraws main once for switch " .. i)
-		ENV.eq(H.draws[#H.draws].animate_list, false, "apply redraw disables intro animation for switch " .. i)
-		ENV.eq(H.draws[#H.draws].extra[3], false, "apply draw_items 7th arg false for switch " .. i)
-		ENV.eq(ENV.LIST.intro_anim, false, "apply leaves no intro animation for switch " .. i)
+		local names = uk_ui and uk_names or en_names
+		for j = 1, 10 do
+			ENV.eq(rec.labels[j], names[j], "dialog label " .. j .. " for switch " .. i)
+		end
+		ENV.eq(rec.header, uk_ui and "МОВА" or "LANGUAGE", "dialog header for switch " .. i)
+		ENV.eq(rec.body, uk_ui and "Виберіть мову інтерфейсу." or "Choose the interface language.", "dialog body for switch " .. i)
+		ENV.call("Sr4_fix_lang_dialog_cb", result, 0)
+		ENV.eq(S.fix_lang_dialog_open, false, "dialog closed after switch " .. i)
 		ENV.eq(#H.cfg_sets, lang_sets + i, "language switch " .. i .. " writes exactly once")
 		ENV.eq(H.cfg_sets[#H.cfg_sets].key, "language", "language switch " .. i .. " key")
 		ENV.eq(H.cfg_sets[#H.cfg_sets].value, code, "language switch " .. i .. " value")
 		ENV.eq(CFG.language, code, "language switch " .. i .. " cfg updated")
+		ENV.eq(#H.draws, draws_before + 1, "language switch " .. i .. " redraws once")
+		ENV.eq(H.draws[#H.draws].animate_list, false, "language switch " .. i .. " redraw disables intro animation")
+		ENV.eq(H.draws[#H.draws].extra[3], false, "language switch " .. i .. " draw_items 7th arg false")
+		ENV.eq(ENV.LIST.intro_anim, false, "language switch " .. i .. " leaves no intro animation")
 		ENV.eq(ENV.LIST:get_selection(), 1, "language switch " .. i .. " returns to row 1")
-		ENV.eq(#ENV.LIST.drawn, 3, "language switch " .. i .. " restores 3 main rows")
+		ENV.eq(#ENV.LIST.drawn, 3, "language switch " .. i .. " redraws 3 main rows")
 		ENV.eq(ENV.LIST.drawn[1].type, TYPE_BUTTON, "language switch " .. i .. " language row stays button")
 		ENV.eq(ENV.LIST.drawn[1].options, nil, "language switch " .. i .. " language row has no options")
+		ENV.eq(ENV.LIST.drawn[1].current_value, nil, "language switch " .. i .. " language row has no current_value")
 		ENV.eq(ENV.LIST.drawn[1].label, code == "uk" and "МОВА" or "LANGUAGE", "language switch " .. i .. " main row localized")
 		ENV.eq(ENV.HEADER.text, "SR4 FIX", "language switch " .. i .. " header restored")
 		ENV.eq(ticker.build_calls, i, "language switch " .. i .. " rebuilds news ticker exactly once")
+		ENV.eq(H.lang_live_calls, i, "language switch " .. i .. " probes live switch once")
 		cur = code
 	end
 	ENV.eq(CFG.language, "auto", "final language back to auto")
-	-- unchanged apply after the loop: no write, no ticker rebuild, still redraws
+	-- unchanged selection after the loop: closes dialog, skips write/redraw/ticker/probe
 	ENV.clear_events()
 	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, true, "chooser open on auto before unchanged apply")
-	ENV.eq(ENV.LIST:get_selection(), 1, "chooser selects auto")
-	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, false, "unchanged apply closes chooser")
-	ENV.eq(#H.cfg_sets, 0, "unchanged apply skips cfg write")
-	ENV.eq(ticker.build_calls, 10, "unchanged apply skips ticker rebuild")
-	ENV.eq(#H.draws, 2, "unchanged apply still draws chooser + main redraw")
-	ENV.eq(H.draws[2].animate_list, false, "unchanged apply redraw disables animation")
-	ENV.eq(ENV.LIST:get_selection(), 1, "unchanged apply restores row 1")
-	ENV.eq(#H.dialogs, 0, "unchanged apply shows no warning")
-	ENV.eq(H.lang_live_calls, nil, "unchanged apply skips live probe")
+	ENV.eq(S.fix_lang_dialog_open, true, "dialog open on auto before unchanged confirm")
+	ENV.eq(H.dialog_open_many[1].default, 0, "unchanged dialog defaults to auto index-1")
+	ENV.eq(#H.draws, 0, "unchanged reopen does not redraw")
+	ENV.clear_events()
+	ENV.call("Sr4_fix_lang_dialog_cb", 0, 0)
+	ENV.eq(S.fix_lang_dialog_open, false, "unchanged confirm closes dialog")
+	ENV.eq(#H.cfg_sets, 0, "unchanged confirm skips cfg write")
+	ENV.eq(#H.draws, 0, "unchanged confirm skips redraw")
+	ENV.eq(ticker.build_calls, 10, "unchanged confirm skips ticker rebuild")
+	ENV.eq(H.lang_live_calls, nil, "unchanged confirm skips live probe")
+	ENV.eq(#H.dialogs, 0, "unchanged confirm shows no warning")
+	ENV.eq(#H.threads, 0, "unchanged confirm schedules no relayout")
 end
 
 function TESTS.options_fix_newsticker_refresh()
@@ -4517,23 +4600,32 @@ function TESTS.options_fix_newsticker_refresh()
 	ENV.set_dynamic_global("vdo_newsticker.lua", "Current_ticker", ticker)
 	ENV.eq(ENV.call("Sr4_refresh_newsticker"), true, "ticker found and rebuilt")
 	ENV.eq(ticker.build_calls, 1, "ticker build called once")
-	-- F1 revert to defaults resets language and rebuilds the ticker once
+	-- F1 revert to defaults resets language, clears the dialog guard and
+	-- rebuilds the ticker once
 	CFG.language = "fr"
+	CFG.subtitles_en = "1"
+	CFG.skip_boot = "1"
 	ENV.call("pause_options_difficulty_init")
+	S.fix_lang_dialog_open = true
 	ENV.clear_events()
 	ENV.call("Sr4_fix_revert", 0, 0)
 	ENV.eq(CFG.language, "auto", "revert resets language to auto")
+	ENV.eq(CFG.subtitles_en, "0", "revert resets subtitles")
+	ENV.eq(CFG.skip_boot, "0", "revert resets skip boot")
+	ENV.eq(S.fix_lang_dialog_open, false, "revert clears dialog guard")
 	ENV.eq(ticker.build_calls, 2, "successful revert rebuilds ticker once")
 	-- cancel (result ~= 0): nothing written, no rebuild
 	ENV.clear_events()
 	ENV.call("Sr4_fix_revert", 1, 0)
 	ENV.eq(#H.cfg_sets, 0, "cancelled revert writes nothing")
 	ENV.eq(ticker.build_calls, 2, "cancelled revert leaves ticker alone")
-	-- save failure: warning dialog, no ticker rebuild
+	-- save failure: localized warning dialog, no ticker rebuild
 	CONF.cfg_save_ok = false
 	ENV.clear_events()
 	ENV.call("Sr4_fix_revert", 0, 0)
 	ENV.eq(#H.dialogs, 1, "failed revert shows warning dialog")
+	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "failed revert warning title")
+	ENV.eq(last_dialog().body, "Could not save the SR4 Fix defaults to sr4fix.ini. Check that the game folder is writable.", "failed revert warning body")
 	ENV.eq(ticker.build_calls, 2, "failed revert save does not rebuild ticker")
 	CONF.cfg_save_ok = true
 end
@@ -5088,22 +5180,22 @@ function TESTS.loc_refresh_options_fix_tick()
 	ENV.call("pause_options_difficulty_init")
 	ENV.eq(S.loc_epoch, 20, "screen enter syncs epoch")
 	ENV.eq(#H.threads, 0, "enter schedules nothing")
-	-- open chooser and switch language live
-	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, true, "chooser open")
-	ENV.call("options_difficulty_nav_down")
-	ENV.eq(ENV.LIST:get_selection(), 4, "cursor on de row")
-	ENV.loc_epoch = 21 -- C bumps epoch during sr4fix_cfg_set
-	ENV.clear_events()
 	local ticker = ENV.make_mock_ticker()
 	ENV.set_dynamic_global("vdo_newsticker.lua", "Current_ticker", ticker)
+	-- open native language dialog and switch to German (result 3 -> de)
 	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, false, "apply closes chooser")
+	ENV.eq(S.fix_lang_dialog_open, true, "language dialog open")
+	ENV.eq(H.dialog_open_many[1].default, 2, "dialog defaults current fr")
+	ENV.loc_epoch = 21 -- C bumps epoch during sr4fix_cfg_set
+	ENV.clear_events()
+	ENV.call("Sr4_fix_lang_dialog_cb", 3, 0)
+	ENV.eq(S.fix_lang_dialog_open, false, "dialog closed after language change")
 	ENV.eq(CFG.language, "de", "language changed to de")
-	ENV.eq(#H.threads, 1, "apply scheduled one deferred relayout thread")
+	ENV.eq(#H.threads, 1, "changed language scheduled one deferred relayout thread")
 	ENV.eq(H.threads[1].fn, "Sr4_loc_refresh_tick", "scheduled deferred tick")
 	ENV.eq(S.loc_epoch, 21, "epoch consumed at apply")
 	ENV.eq(ENV.HEADER.text, "SR4 FIX", "sync redraw done before tick")
+	ENV.eq(#H.draws, 1, "sync redraw happened once before deferred tick")
 	ENV.eq(ticker.build_calls, 1, "sync apply rebuilt ticker once")
 	-- run the deferred tick body manually: delay 0.05 then fan out
 	ENV.clear_events()
@@ -5115,44 +5207,58 @@ function TESTS.loc_refresh_options_fix_tick()
 	ENV.eq(ENV.HEADER.text, "SR4 FIX", "deferred relayout refreshes header")
 	ENV.eq(ENV.LIST.drawn[1].type, TYPE_BUTTON, "deferred relayout keeps native button row")
 	ENV.eq(ENV.LIST.drawn[1].label, "LANGUAGE", "deferred relayout relabels row")
+	ENV.eq(ENV.LIST.drawn[1].options, nil, "deferred relayout button has no options")
 	ENV.eq(#ENV.HINTBAR.hints, 2, "deferred relayout restores hints B + X")
 	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], LANG_TIP_EN, "deferred relayout restores language tooltip")
 	ENV.eq(ticker.build_calls, 2, "tick fan-out also refreshes newsticker")
-	-- on chooser page: refresh rebuilds page rows through draw_items
-	ENV.call("options_difficulty_button_a")
-	ENV.eq(S.fix_lang_page, true, "chooser page open again")
+	-- inactive guards: refresh is a no-op when mode off or screen inactive
+	S.options_fix_mode = false
 	ENV.clear_events()
 	ENV.call("Sr4_fix_loc_refresh")
-	ENV.eq(S.fix_lang_page, true, "page refresh keeps chooser open")
-	ENV.eq(#H.draws, 1, "page refresh redraws once")
-	ENV.eq(H.draws[1].max_buttons, 7, "page refresh keeps 7-row scrolling window")
-	ENV.eq(H.draws[1].extra[3], false, "page refresh disables intro animation")
-	ENV.eq(#ENV.LIST.drawn, 10, "page refresh has 10 language rows")
-	ENV.eq(ENV.HEADER.text, "LANGUAGE", "page refresh header LANGUAGE")
-	ENV.eq(#ENV.HINTBAR.hints, 1, "page refresh hints B only")
-	ENV.eq(ENV.obj_prop("tool_tip_text", "text_tag")[1], "Choose the interface language.", "page refresh keeps page tooltip")
-	ENV.call("options_difficulty_button_b")
-	ENV.eq(S.fix_lang_page, false, "back from chooser after refresh")
-	-- inactive fix screen: refresh is a no-op
+	ENV.eq(#H.draws, 0, "refresh no-op when options_fix_mode is false")
+	S.options_fix_mode = true
 	ENV.call("Sr4_fix_screen_leave")
+	ENV.eq(S.fix_active, false, "leave clears fix_active")
+	ENV.eq(S.fix_lang_dialog_open, false, "leave keeps dialog guard clear")
 	ENV.clear_events()
 	ENV.call("Sr4_fix_loc_refresh")
 	ENV.eq(#H.draws, 0, "inactive fix screen refresh no-op")
-	-- revert that switches the live language also schedules deferred relayout
+	-- re-enter then revert that switches the live language schedules deferred relayout
+	ENV.loc_epoch = 21
+	ENV.call("pause_options_difficulty_init")
+	ENV.eq(S.loc_epoch, 21, "re-enter syncs epoch")
+	local tb = ticker.build_calls
 	ENV.loc_epoch = 22
 	ENV.clear_events()
 	ENV.call("Sr4_fix_revert", 0, 0)
 	ENV.eq(CFG.language, "auto", "revert resets language to auto")
+	ENV.eq(S.fix_lang_dialog_open, false, "revert keeps dialog guard clear")
 	ENV.eq(#H.threads, 1, "live revert schedules deferred relayout")
 	ENV.eq(H.threads[1].fn, "Sr4_loc_refresh_tick", "revert schedules deferred tick")
 	ENV.eq(S.loc_epoch, 22, "revert consumed new epoch")
+	ENV.eq(ticker.build_calls, tb + 1, "revert rebuilt ticker once")
+	-- revert without epoch bump writes defaults, rebuilds ticker, schedules nothing
+	tb = ticker.build_calls
+	CFG.subtitles_en = "1"
+	ENV.clear_events()
+	ENV.call("Sr4_fix_revert", 0, 0)
+	ENV.eq(CFG.subtitles_en, "0", "revert without bump still resets subtitles")
+	ENV.eq(#H.threads, 0, "revert without epoch change schedules nothing")
+	ENV.eq(#H.draws, 1, "revert without bump still redraws screen")
+	ENV.eq(ticker.build_calls, tb + 1, "revert without bump still rebuilds ticker")
 	-- save failure during revert must not schedule
+	tb = ticker.build_calls
 	CFG.language = "de"
 	ENV.loc_epoch = 23
 	CONF.cfg_save_ok = false
 	ENV.clear_events()
 	ENV.call("Sr4_fix_revert", 0, 0)
 	ENV.eq(#H.threads, 0, "failed revert schedules nothing")
+	ENV.eq(CFG.language, "de", "failed revert keeps cfg language")
+	ENV.eq(ticker.build_calls, tb, "failed revert does not rebuild ticker")
+	ENV.eq(#H.dialogs, 1, "failed revert shows save warning")
+	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "failed revert warning title")
+	ENV.eq(#H.draws, 1, "failed revert still redraws screen once")
 	CONF.cfg_save_ok = true
 	ENV.loc_epoch = nil
 end
@@ -5311,4 +5417,619 @@ function TESTS.loc_refresh_frontend_top_and_lobby()
 	ENV.eq(#H.draws, 0, "inactive lobby refresh no-op")
 	ENV.trl = nil
 	ENV.loc_epoch = nil
+end
+
+-- ===========================================================================
+-- Isolated patched dialog.lua harness: native multi-option dialog (Plan B)
+-- ===========================================================================
+local function make_dialog_harness()
+	local env = {}
+	env.assert = assert
+	env.error = error
+	env.pairs = pairs
+	env.ipairs = ipairs
+	env.type = type
+	env.tostring = tostring
+	env.tonumber = tonumber
+	env.unpack = unpack
+	env.select = select
+	env.next = next
+	env.setmetatable = setmetatable
+	env.getmetatable = getmetatable
+	env.rawget = rawget
+	env.rawset = rawset
+	env.pcall = pcall
+	env.string = string
+	env.table = table
+	env.math = math
+	env._GetAnyGlobalSilent = function(k) return rawget(env, k) end
+	local st = {
+		next_handle = 300,
+		next_dialog_handle = 9001,
+		creates = {},
+		create_calls = {},
+		nav_calls = {},
+		trackers = {},
+		props = {},
+		audio = {},
+		init_buttons = 0,
+		init_constants = 0,
+		document_finds = 0,
+		doc_handle = 5001,
+		obj_handles = {},
+		next_obj_handle = 6000,
+		assert_fails = {},
+		force_create_nil = false,
+	}
+	env.assert_msg = function(cond, msg)
+		if not cond then
+			st.assert_fails[#st.assert_fails + 1] = tostring(msg)
+			error(msg or "assert_msg failed", 2)
+		end
+	end
+	env.vint_lib_init_buttons = function() st.init_buttons = st.init_buttons + 1 end
+	env.vint_lib_init_constants = function() st.init_constants = st.init_constants + 1 end
+	env.vint_document_find = function(name)
+		st.document_finds = st.document_finds + 1
+		st.document_name = name
+		return st.doc_handle
+	end
+	env.vint_object_find = function(name, parent)
+		local key = tostring(name) .. ":" .. tostring(parent)
+		if st.obj_handles[key] == nil then
+			st.obj_handles[key] = st.next_obj_handle
+			st.next_obj_handle = st.next_obj_handle + 1
+		end
+		return st.obj_handles[key]
+	end
+	env.vint_set_property = function(h, prop, ...)
+		st.props[#st.props + 1] = { h = h, prop = prop, value = ... }
+	end
+	env.vint_dataresponder_request = function(responder, fn, a, handle)
+		if responder == "dialog_populate" and env.on_populate ~= nil then
+			env.on_populate(handle)
+		end
+	end
+	env.game_get_platform = function() return "PC" end
+	env.game_UI_audio_play = function(name) st.audio[#st.audio + 1] = name end
+	-- Widget type constants the engine normally provides alongside dialog.lua.
+	env.DIALOG_WIDGET_TYPE_OPTION = 0
+	env.DIALOG_WIDGET_TYPE_TITLE = 1
+	env.DIALOG_WIDGET_TYPE_TEXT = 2
+	env.DIALOG_WIDGET_TYPE_IMAGE = 3
+	env.DIALOG_WIDGET_TYPE_SPINNER = 4
+	env.dialog_box_create_internal = function(header, body, callback, priority, is_confirmation, is_spinner, opt0, opt1, opt2, opt3, default, is_close_on_death, is_close_on_damage, is_close_on_mission_end, back_option)
+		local rec = {
+			header = header, body = body, callback = callback, priority = priority,
+			is_confirmation = is_confirmation, is_spinner = is_spinner,
+			opt0 = opt0, opt1 = opt1, opt2 = opt2, opt3 = opt3,
+			opt_count = (opt0 ~= nil and 1 or 0) + (opt1 ~= nil and 1 or 0) + (opt2 ~= nil and 1 or 0) + (opt3 ~= nil and 1 or 0),
+			default = default,
+			is_close_on_death = is_close_on_death,
+			is_close_on_damage = is_close_on_damage,
+			is_close_on_mission_end = is_close_on_mission_end,
+			back_option = back_option,
+		}
+		st.creates[#st.creates + 1] = rec
+		if st.force_create_nil then
+			return nil
+		end
+		local handle = st.next_handle
+		st.next_handle = handle + 1
+		rec.handle = handle
+		return handle
+	end
+	local function make_dialog_obj(kind)
+		local obj = {
+			kind = kind,
+			handle = st.next_dialog_handle,
+			morph_playing = false,
+			opened = 0,
+			closed = 0,
+			mouse_adds = 0,
+			create_calls = {},
+		}
+		st.next_dialog_handle = st.next_dialog_handle + 1
+		function obj:set_color(a, b) self.color = { a, b } end
+		function obj:hide() self.hidden = true end
+		function obj:create(data, morph, cb)
+			-- Mirror Vdo_dialog:create: it loops 0..widgets_count-1, so every
+			-- slot must exist with a widget type or the real widget errors.
+			local n = data.widgets_count or 0
+			for i = 0, n - 1 do
+				if data[i] == nil then
+					error("dialog create: widget slot " .. tostring(i) .. " missing for widgets_count " .. tostring(n))
+				end
+				if type(data[i].type) ~= "number" then
+					error("dialog create: widget slot " .. tostring(i) .. " has no type")
+				end
+			end
+			local call = { data = data, count = n, morph = morph, cb = cb }
+			self.create_calls[#self.create_calls + 1] = call
+			st.create_calls[#st.create_calls + 1] = call
+		end
+		function obj:open(flag) self.opened = self.opened + 1; self.open_flag = flag end
+		function obj:close() self.closed = self.closed + 1 end
+		function obj:nav(step)
+			st.nav_calls[#st.nav_calls + 1] = { obj = self, step = step }
+			return true
+		end
+		function obj:add_mouse_inputs(a, b, tracker, prio)
+			self.mouse_adds = self.mouse_adds + 1
+			self.mouse_args = { a, b, tracker, prio }
+		end
+		return obj
+	end
+	env.Vdo_dialog = {
+		new = function(self, name, idx, doc, script, global_name)
+			local obj = make_dialog_obj("new")
+			obj.name = name; obj.script = script; obj.global_name = global_name
+			return obj
+		end,
+		clone = function(self, source, idx, doc, script, global_name)
+			local obj = make_dialog_obj("clone")
+			obj.source = source; obj.script = script; obj.global_name = global_name
+			return obj
+		end,
+	}
+	env.Vdo_input_tracker = {
+		new = function()
+			local tr = { inputs = {}, subscribes = {}, removed = 0 }
+			function tr:add_input(name, fn, prio, ...) self.inputs[#self.inputs + 1] = { name = name, fn = fn, prio = prio } end
+			function tr:remove_input(name) self.removed_input = name end
+			function tr:subscribe(...) self.subscribes[#self.subscribes + 1] = { ... } end
+			function tr:remove_all(flag) self.removed = self.removed + 1; self.removed_flag = flag end
+			st.trackers[#st.trackers + 1] = tr
+			return tr
+		end,
+	}
+	local src = ENV.src["dialog.lua"]
+		.. "\nreturn Dialogs, Sr4_dialog_extra_pending, Sr4_dialog_extra_active, Sr4_dialog_populate_extra, Sr4_dialog_clear_extras, Sr4_state\n"
+	local chunk, err = loadstring(src, "dialog.lua")
+	if chunk == nil then error("dialog harness loadstring failed: " .. tostring(err)) end
+	setfenv(chunk, env)
+	local Dialogs, pending, active, populate_extra, clear_extras, sr4_state = chunk()
+	local h = {
+		env = env,
+		st = st,
+		Dialogs = Dialogs,
+		pending = pending,
+		active = active,
+		populate_extra = populate_extra,
+		clear_extras = clear_extras,
+		sr4_state = sr4_state,
+		OP_NEW = 1,
+		OP_CLOSE = 2,
+		OP_TRANSITION = 3,
+		OP_REBUILD = 16,
+		W_OPTION = 0,
+		W_TITLE = 1,
+		W_TEXT = 2,
+		W_IMAGE = 3,
+		W_SPINNER = 4,
+	}
+	function h.init() env.dialog_init() end
+	function h.build(op, handle, script)
+		env.on_populate = nil
+		if script ~= nil then
+			env.on_populate = function(hh) script(h, hh) end
+		end
+		env.dialog_build(op, handle, nil)
+		env.on_populate = nil
+	end
+	function h.push(handle, widget_type, ...)
+		env.dialog_populate(handle, widget_type, ...)
+	end
+	function h.title(handle, title, default) h.push(handle, 1, title, default) end
+	function h.text(handle, text) h.push(handle, 2, text, 0, false, false) end
+	function h.option(handle, tag1, tag2, id) h.push(handle, 0, false, false, tag1, tag2, id) end
+	return h
+end
+
+function TESTS.dialog_extra_ten_options()
+	local labels = { "АВТО (ГРА)", "ENGLISH", "FRANÇAIS", "DEUTSCH", "ITALIANO", "ESPAÑOL", "POLSKI", "РУССКИЙ", "日本語", "УКРАЇНСЬКА" }
+	local h = make_dialog_harness()
+	h.init()
+	local st = h.st
+	ENV.eq(st.init_buttons, 1, "harness init inits button mappings")
+	ENV.eq(st.init_constants, 1, "harness init inits constants")
+	ENV.eq(st.document_name, "dialog", "harness init finds dialog document")
+	ENV.eq(#st.trackers, 3, "PC init creates input, pause and mouse trackers")
+	ENV.eq(#st.props, 2, "init sets depth on both dialog objects")
+	ENV.eq(h.sr4_state.fix_lang_dialog_open, false, "helper Sr4_state created with guard false")
+	-- 10 labels: first 4 native option slots, 6 appended by the Lua hook
+	local handle = h.env.dialog_box_open_many("HEADER", "BODY", labels, "Sr4_fix_lang_dialog_cb", 2, h.env.DIALOG_PRIORITY_ACTION)
+	ENV.eq(handle, 300, "open_many returns native handle")
+	ENV.eq(#st.creates, 1, "open_many calls native create once")
+	local cre = st.creates[1]
+	ENV.eq(cre.header, "HEADER", "native create header")
+	ENV.eq(cre.body, "BODY", "native create body")
+	ENV.eq(cre.callback, "Sr4_fix_lang_dialog_cb", "native create callback")
+	ENV.eq(cre.priority, 1, "native create priority ACTION")
+	ENV.eq(cre.priority, h.env.DIALOG_PRIORITY_ACTION, "DIALOG_PRIORITY_ACTION is 1")
+	ENV.eq(cre.is_confirmation, false, "native create not confirmation")
+	ENV.eq(cre.is_spinner, false, "native create not spinner")
+	ENV.eq(cre.opt0, labels[1], "native slot 0 = label 1")
+	ENV.eq(cre.opt1, labels[2], "native slot 1 = label 2")
+	ENV.eq(cre.opt2, labels[3], "native slot 2 = label 3")
+	ENV.eq(cre.opt3, labels[4], "native slot 3 = label 4")
+	ENV.eq(cre.opt_count, 4, "native create knows only first 4 labels")
+	ENV.eq(cre.default, 2, "native create default index 2")
+	ENV.eq(cre.is_close_on_death, true, "native create close on death")
+	ENV.eq(cre.is_close_on_damage, false, "native create not close on damage")
+	ENV.eq(cre.is_close_on_mission_end, true, "native create close on mission end")
+	ENV.eq(cre.back_option, -1, "native create back option -1")
+	local p = h.pending[handle]
+	ENV.truthy(p ~= nil, "pending entry created for 10-label open")
+	ENV.eq(p.expected, 4, "pending expects 4 engine option pushes")
+	ENV.eq(#p.extras, 6, "pending keeps 6 extra labels")
+	for i = 1, 6 do
+		ENV.eq(p.extras[i], labels[4 + i], "pending extra " .. i .. " = label " .. (4 + i))
+	end
+	ENV.eq(h.active[handle], nil, "no active state before first TITLE")
+	-- Engine pushes TITLE, TEXT, 4 OPTIONs (with non-OPTION noise in between)
+	h.build(h.OP_NEW, handle, function(hh, hh_handle)
+		ENV.eq(hh_handle, handle, "responder handle matches open handle")
+		hh.title(handle, "HEADER", 2)
+		ENV.truthy(hh.active[handle] ~= nil, "TITLE arms active state")
+		ENV.eq(hh.active[handle].seen, 0, "TITLE resets seen")
+		ENV.eq(hh.active[handle].expected, 4, "active keeps expected count")
+		ENV.eq(#hh.active[handle].extras, 6, "active keeps extras reference")
+		hh.text(handle, "BODY")
+		ENV.eq(hh.active[handle].seen, 0, "TEXT does not count as option")
+		for i = 1, 4 do
+			hh.option(handle, labels[i], "", i - 1)
+			if i < 4 then
+				ENV.truthy(hh.active[handle] ~= nil, "active stays until 4th option (" .. i .. ")")
+				ENV.eq(hh.active[handle].seen, i, "seen counts option " .. i)
+				ENV.eq(hh.Dialogs[handle].widgets_count, i + 2, "no extras appended before 4th option (" .. i .. ")")
+			else
+				ENV.eq(hh.active[handle], nil, "active cleared after 4th option")
+			end
+		end
+	end)
+	local d = h.Dialogs[handle]
+	ENV.truthy(d ~= nil, "Dialogs entry created by NEW_DIALOG")
+	ENV.eq(d.widgets_count, 12, "TITLE + TEXT + 10 OPTION widgets")
+	ENV.eq(d.default, 2, "populated default from TITLE push")
+	ENV.eq(d[0].type, 1, "widget 0 is TITLE")
+	ENV.eq(d[0].title, "HEADER", "TITLE title")
+	ENV.eq(d[1].type, 2, "widget 1 is TEXT")
+	ENV.eq(d[1].text_tag, "BODY", "TEXT text_tag")
+	ENV.eq(d[1].num_lines, 0, "TEXT num_lines from push")
+	ENV.eq(d[1].is_waiting, false, "TEXT is_waiting")
+	ENV.eq(d[1].is_massive, false, "TEXT is_massive")
+	for i = 0, 9 do
+		local w = d[2 + i]
+		ENV.truthy(w ~= nil, "OPTION widget exists for slot " .. (2 + i))
+		ENV.eq(w.type, 0, "widget " .. (2 + i) .. " is OPTION")
+		ENV.eq(w.tag_1, labels[i + 1], "OPTION " .. i .. " tag_1 = label " .. (i + 1))
+		ENV.eq(w.tag_2, "", "OPTION " .. i .. " tag_2 empty")
+		ENV.eq(w.option_id, i, "OPTION " .. i .. " option_id " .. i)
+		ENV.eq(w.has_second_option, false, "OPTION " .. i .. " has no second option")
+		ENV.eq(w.disabled, false, "OPTION " .. i .. " enabled")
+	end
+	ENV.eq(d[12], nil, "no 13th widget")
+	ENV.eq(#st.create_calls, 1, "dialog create called once")
+	ENV.eq(st.create_calls[1].count, 12, "create sees all 12 widgets")
+	ENV.eq(st.create_calls[1].morph, false, "initial create non-morph")
+	ENV.eq(st.create_calls[1].data, d, "create receives dialog table")
+	ENV.eq(#st.nav_calls, 1, "default index > 0 triggers nav")
+	ENV.eq(st.nav_calls[1].step, 2, "nav goes to default index 2")
+	ENV.eq(#st.audio, 1, "NEW_DIALOG plays dialog sound")
+	ENV.eq(st.audio[1], "UI_HUD_Dialog_Critical", "dialog open audio")
+	ENV.truthy(h.pending[handle] ~= nil, "pending kept after extras appended (for REBUILD)")
+	ENV.eq(h.pending[handle], p, "pending entry object unchanged")
+	ENV.eq(h.active[handle], nil, "active cleared after append")
+	ENV.eq(#st.assert_fails, 0, "dialog_build assertions all passed")
+end
+
+function TESTS.dialog_extra_native_boundaries()
+	local h = make_dialog_harness()
+	h.init()
+	local st = h.st
+	-- Native dialog_box_open with 2 options is untouched by the hook
+	local nh = h.env.dialog_box_open("NATIVE", "NBODY", { [0] = "CONTROL_YES", [1] = "CONTROL_NO" }, "native_cb", 1, 1, true)
+	ENV.eq(nh, 300, "native dialog_box_open returns handle")
+	ENV.eq(#st.creates, 1, "native open calls create once")
+	local cre = st.creates[1]
+	ENV.eq(cre.header, "NATIVE", "native header")
+	ENV.eq(cre.body, "NBODY", "native body")
+	ENV.eq(cre.callback, "native_cb", "native callback")
+	ENV.eq(cre.priority, 1, "native priority explicit")
+	ENV.eq(cre.is_confirmation, true, "native confirmation flag")
+	ENV.eq(cre.is_spinner, false, "native spinner false")
+	ENV.eq(cre.opt0, "CONTROL_YES", "native opt0")
+	ENV.eq(cre.opt1, "CONTROL_NO", "native opt1")
+	ENV.eq(cre.opt2, nil, "native opt2 nil")
+	ENV.eq(cre.opt3, nil, "native opt3 nil")
+	ENV.eq(cre.opt_count, 2, "native create sees 2 option strings")
+	ENV.eq(cre.default, 1, "native default 1")
+	ENV.eq(h.pending[nh], nil, "native 2-option open creates no pending extras")
+	ENV.eq(h.active[nh], nil, "native 2-option open creates no active extras")
+	h.build(h.OP_NEW, nh, function(hh, handle)
+		hh.title(handle, "NATIVE", 1)
+		hh.text(handle, "NBODY")
+		hh.option(handle, "CONTROL_YES", "", 0)
+		hh.option(handle, "CONTROL_NO", "", 1)
+	end)
+	local d = h.Dialogs[nh]
+	ENV.eq(d.widgets_count, 4, "native 2-option dialog has exactly 4 widgets")
+	ENV.eq(d[0].type, 1, "native widget 0 TITLE")
+	ENV.eq(d[1].type, 2, "native widget 1 TEXT")
+	ENV.eq(d[2].type, 0, "native widget 2 OPTION")
+	ENV.eq(d[2].tag_1, "CONTROL_YES", "native widget 2 tag")
+	ENV.eq(d[2].option_id, 0, "native widget 2 option_id")
+	ENV.eq(d[3].type, 0, "native widget 3 OPTION")
+	ENV.eq(d[3].tag_1, "CONTROL_NO", "native widget 3 tag")
+	ENV.eq(d[3].option_id, 1, "native widget 3 option_id")
+	ENV.eq(d[4], nil, "native 2-option dialog has no 5th widget")
+	ENV.eq(h.pending[nh], nil, "native dialog still has no pending after populate")
+	ENV.eq(h.active[nh], nil, "native dialog has no active after populate")
+	ENV.eq(st.create_calls[#st.create_calls].count, 4, "create sees 4 native widgets")
+	ENV.eq(#st.nav_calls, 1, "native default 1 triggers nav once")
+	ENV.eq(d.object.closed, 0, "native dialog not closed before close op")
+	h.build(h.OP_CLOSE, nh)
+	ENV.eq(d.object.closed, 1, "native dialog closed once")
+	-- Native spinner/text-only dialog (0 options)
+	local sh = h.env.dialog_box_open("SPIN", "SBODY", {}, "spin_cb", 0, 1, false, true)
+	ENV.eq(h.pending[sh], nil, "spinner dialog has no pending")
+	h.build(h.OP_NEW, sh, function(hh, handle)
+		hh.title(handle, "SPIN", 0)
+		hh.text(handle, "SBODY")
+	end)
+	local sd = h.Dialogs[sh]
+	ENV.eq(sd.widgets_count, 2, "spinner dialog TITLE+TEXT only")
+	ENV.eq(sd.default, 0, "spinner default 0")
+	ENV.eq(#st.nav_calls, 1, "spinner default 0 does not nav")
+	h.build(h.OP_CLOSE, sh)
+	-- 0 labels and nil labels return nil and never call native create
+	local creates_before = #st.creates
+	ENV.eq(h.env.dialog_box_open_many("H", "B", {}, "cb", 0, 1), nil, "open_many with 0 labels returns nil")
+	ENV.eq(h.env.dialog_box_open_many("H", "B", nil, "cb", 0, 1), nil, "open_many with nil labels returns nil")
+	ENV.eq(#st.creates, creates_before, "open_many nil/empty labels never calls native create")
+	ENV.eq(next(h.pending), nil, "no pending entries after rejected opens")
+	-- Native create returning nil: open_many returns nil and registers no pending
+	st.force_create_nil = true
+	ENV.eq(h.env.dialog_box_open_many("H", "B", { "1", "2", "3", "4", "5" }, "cb", 0, 1), nil, "open_many propagates native create nil")
+	ENV.eq(next(h.pending), nil, "failed native create leaves no pending entry")
+	st.force_create_nil = false
+	-- <= 4 labels: no pending, every label passed through the 4 native slots
+	local handles = {}
+	for n = 1, 4 do
+		local ls = {}
+		for i = 1, n do ls[i] = "L" .. i end
+		local ph = h.env.dialog_box_open_many("H" .. n, "B" .. n, ls, "cb" .. n, 0, 1)
+		ENV.truthy(ph ~= nil, "open_many " .. n .. " label(s) returns handle")
+		ENV.eq(h.pending[ph], nil, n .. " label(s) creates no pending extras")
+		local c = st.creates[#st.creates]
+		ENV.eq(c.opt_count, n, n .. " label(s) all passed natively")
+		ENV.eq(c.opt0, ls[1], n .. " label(s) opt0")
+		if n >= 2 then ENV.eq(c.opt1, ls[2], n .. " label(s) opt1") end
+		if n >= 3 then ENV.eq(c.opt2, ls[3], n .. " label(s) opt2") end
+		if n >= 4 then ENV.eq(c.opt3, ls[4], n .. " label(s) opt3") end
+		handles[n] = ph
+	end
+	h.build(h.OP_NEW, handles[4], function(hh, handle)
+		hh.title(handle, "H4", 0)
+		hh.text(handle, "B4")
+		for i = 1, 4 do hh.option(handle, "L" .. i, "", i - 1) end
+	end)
+	local d4 = h.Dialogs[handles[4]]
+	ENV.eq(d4.widgets_count, 6, "4-label dialog has TITLE+TEXT+4 options only")
+	ENV.eq(d4[6], nil, "4-label dialog has no 7th widget")
+	ENV.eq(h.active[handles[4]], nil, "4-label dialog leaves no active state")
+	h.build(h.OP_CLOSE, handles[4])
+	-- 5 labels: one extra appended after the 4 native OPTION pushes
+	local ls5 = { "a", "b", "c", "d", "e" }
+	local h5 = h.env.dialog_box_open_many("H5", "B5", ls5) -- callback/priority/default omitted
+	ENV.eq(h.pending[h5] ~= nil, true, "5 labels creates pending")
+	ENV.eq(h.pending[h5].expected, 4, "5 labels expected 4")
+	ENV.eq(#h.pending[h5].extras, 1, "5 labels keeps 1 extra")
+	ENV.eq(h.pending[h5].extras[1], "e", "5 labels extra is label 5")
+	local c5 = st.creates[#st.creates]
+	ENV.eq(c5.callback, "dialog_box_do_nothing", "open_many nil callback falls back to do_nothing")
+	ENV.eq(c5.priority, 1, "open_many nil priority falls back to ACTION")
+	ENV.eq(c5.default, 0, "open_many nil default falls back to 0")
+	ENV.eq(c5.opt0, "a", "5-label opt0")
+	ENV.eq(c5.opt3, "d", "5-label opt3")
+	ENV.eq(c5.is_confirmation, false, "5-label open_many not confirmation")
+	ENV.eq(c5.is_spinner, false, "5-label open_many not spinner")
+	ENV.eq(c5.is_close_on_death, true, "5-label close on death")
+	ENV.eq(c5.is_close_on_damage, false, "5-label close on damage false")
+	ENV.eq(c5.is_close_on_mission_end, true, "5-label close on mission end")
+	ENV.eq(c5.back_option, -1, "5-label back option -1")
+	h.build(h.OP_NEW, h5, function(hh, handle)
+		hh.title(handle, "H5", 0)
+		hh.text(handle, "B5")
+		for i = 1, 4 do hh.option(handle, ls5[i], "", i - 1) end
+	end)
+	local d5 = h.Dialogs[h5]
+	ENV.eq(d5.widgets_count, 7, "5-label dialog has TITLE+TEXT+5 options")
+	ENV.eq(d5[6].tag_1, "e", "5-label extra tag_1")
+	ENV.eq(d5[6].option_id, 4, "5-label extra option_id 4")
+	ENV.eq(d5[6].tag_2, "", "5-label extra tag_2 empty")
+	ENV.eq(d5[6].has_second_option, false, "5-label extra no second option")
+	ENV.eq(d5[6].disabled, false, "5-label extra enabled")
+	ENV.eq(d5[7], nil, "5-label dialog has no 8th widget")
+	h.build(h.OP_CLOSE, h5)
+	ENV.eq(h.pending[h5], nil, "close clears 5-label pending")
+	ENV.eq(h.active[h5], nil, "close clears 5-label active")
+	ENV.eq(#st.assert_fails, 0, "dialog_build assertions all passed")
+end
+
+function TESTS.dialog_extra_rebuild_close_reuse()
+	local labels = { "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9", "L10" }
+	local h = make_dialog_harness()
+	h.init()
+	local st = h.st
+	-- 1) Queue pending for a 10-label dialog (not built yet)
+	local handle = h.env.dialog_box_open_many("HDR", "BODY", labels, "cb", 3, 1)
+	ENV.eq(handle, 300, "10-label open handle")
+	local pending_obj = h.pending[handle]
+	ENV.truthy(pending_obj ~= nil, "pending queued before engine populate")
+	-- 2) Native 2-option dialog on another handle opens/closes while pending waits
+	local native_h = h.env.dialog_box_open("REAL", "RBODY", { [0] = "Y", [1] = "N" }, "rcb", 0, 1)
+	ENV.truthy(native_h ~= handle, "native dialog uses another handle")
+	ENV.eq(h.pending[native_h], nil, "native handle has no pending")
+	h.build(h.OP_NEW, native_h, function(hh, hh_handle)
+		-- A TITLE for this unrelated handle must not touch the other pending entry
+		hh.title(hh_handle, "REAL", 0)
+		hh.text(hh_handle, "RBODY")
+		hh.option(hh_handle, "Y", "", 0)
+		hh.option(hh_handle, "N", "", 1)
+	end)
+	local nd = h.Dialogs[native_h]
+	ENV.eq(nd.widgets_count, 4, "unrelated native dialog has 4 widgets only")
+	ENV.eq(nd[4], nil, "unrelated native dialog got no pending extras")
+	ENV.eq(h.active[native_h], nil, "unrelated TITLE arms nothing for native handle")
+	ENV.eq(h.active[handle], nil, "unrelated native dialog leaves pending handle inactive")
+	ENV.eq(h.pending[handle], pending_obj, "unrelated native dialog leaves pending entry intact")
+	ENV.eq(#h.pending[handle].extras, 6, "pending extras size intact")
+	h.build(h.OP_CLOSE, native_h)
+	ENV.eq(h.pending[handle], pending_obj, "closing unrelated native dialog leaves pending intact")
+	ENV.eq(h.pending[native_h], nil, "closing unrelated dialog clears its (absent) pending")
+	ENV.eq(h.active[native_h], nil, "closing unrelated dialog leaves no active")
+	-- 3) Open the 10-label dialog; an unrelated live TITLE mid-stream must not disturb it
+	local function push_ten(hh, hh_handle, noise_handle)
+		hh.title(hh_handle, "HDR", 3)
+		hh.text(hh_handle, "BODY")
+		hh.option(hh_handle, labels[1], "", 0)
+		hh.option(hh_handle, labels[2], "", 1)
+		if noise_handle ~= nil and hh.Dialogs[noise_handle] ~= nil then
+			local seen_before = hh.active[hh_handle] and hh.active[hh_handle].seen
+			hh.push(noise_handle, hh.W_TITLE, "NOISE TITLE", 0)
+			ENV.truthy(hh.active[hh_handle] ~= nil, "unrelated TITLE mid-stream keeps this handle active")
+			ENV.eq(hh.active[hh_handle].seen, seen_before, "unrelated TITLE mid-stream keeps seen count")
+		end
+		hh.option(hh_handle, labels[3], "", 2)
+		hh.option(hh_handle, labels[4], "", 3)
+	end
+	local function check_ten(tag)
+		local td = h.Dialogs[handle]
+		ENV.eq(td.widgets_count, 12, tag .. ": widgets_count 12")
+		for i = 0, 11 do
+			ENV.truthy(td[i] ~= nil, tag .. ": widget " .. i .. " present")
+		end
+		ENV.eq(td[12], nil, tag .. ": no 13th widget")
+		ENV.eq(td.default, 3, tag .. ": default 3")
+		ENV.eq(td[0].type, 1, tag .. ": widget 0 TITLE")
+		ENV.eq(td[0].title, "HDR", tag .. ": TITLE title")
+		ENV.eq(td[1].type, 2, tag .. ": widget 1 TEXT")
+		ENV.eq(td[1].text_tag, "BODY", tag .. ": TEXT text_tag")
+		for i = 0, 9 do
+			ENV.eq(td[2 + i].type, 0, tag .. ": widget " .. (2 + i) .. " OPTION")
+			ENV.eq(td[2 + i].tag_1, labels[i + 1], tag .. ": option " .. i .. " tag")
+			ENV.eq(td[2 + i].option_id, i, tag .. ": option " .. i .. " id")
+		end
+		return td
+	end
+	h.build(h.OP_NEW, handle, function(hh, hh_handle) push_ten(hh, hh_handle, native_h) end)
+	local d = check_ten("initial")
+	ENV.eq(h.pending[handle], pending_obj, "pending entry kept after initial append")
+	ENV.eq(h.active[handle], nil, "initial append leaves no active state")
+	ENV.eq(st.create_calls[#st.create_calls].morph, false, "initial create non-morph")
+	ENV.eq(st.create_calls[#st.create_calls].count, 12, "initial create sees 12 widgets")
+	-- 4) REBUILD: engine resets widgets_count=0 and re-pushes TITLE/TEXT/4 OPTIONs
+	local nav_before = #st.nav_calls
+	h.build(h.OP_REBUILD, handle, function(hh, hh_handle) push_ten(hh, hh_handle, native_h) end)
+	check_ten("rebuild")
+	ENV.eq(h.pending[handle], pending_obj, "rebuild keeps the same pending entry")
+	ENV.eq(h.active[handle], nil, "rebuild append leaves no active state")
+	local rc = st.create_calls[#st.create_calls]
+	ENV.eq(rc.morph, true, "rebuild create is a morph")
+	ENV.eq(rc.count, 12, "rebuild create sees 12 widgets")
+	ENV.eq(rc.cb, h.env.dialog_box_morph_done, "rebuild passes morph_done callback")
+	ENV.eq(#st.nav_calls, nav_before + 1, "rebuild re-navigates to default")
+	ENV.eq(st.nav_calls[#st.nav_calls].step, 3, "rebuild nav default 3")
+	-- second rebuild must still produce exactly 12 (no duplicate accumulation)
+	h.build(h.OP_REBUILD, handle, function(hh, hh_handle) push_ten(hh, hh_handle, nil) end)
+	check_ten("second rebuild")
+	-- 5) CLOSE clears pending and active (slot object is shared across dialogs)
+	local closed_before = h.Dialogs[handle].object.closed
+	h.build(h.OP_CLOSE, handle)
+	local closed_table = h.Dialogs[handle]
+	ENV.eq(closed_table.object.closed, closed_before + 1, "dialog object closed")
+	ENV.eq(h.pending[handle], nil, "CLOSE clears pending entry")
+	ENV.eq(h.active[handle], nil, "CLOSE clears active entry")
+	-- 6) Handle reuse: same handle number for a 2-label dialog must not inherit extras
+	st.next_handle = handle
+	local h2 = h.env.dialog_box_open_many("H2", "B2", { "x", "y" }, "cb2", 0, 1)
+	ENV.eq(h2, handle, "2-label dialog reuses closed handle")
+	ENV.eq(h.pending[h2], nil, "reused handle has no pending for 2 labels")
+	h.build(h.OP_NEW, h2, function(hh, hh_handle)
+		hh.title(hh_handle, "H2", 0)
+		hh.text(hh_handle, "B2")
+		hh.option(hh_handle, "x", "", 0)
+		hh.option(hh_handle, "y", "", 1)
+	end)
+	local rd = h.Dialogs[h2]
+	ENV.truthy(rd ~= closed_table, "NEW_DIALOG replaces the Dialogs table for reused handle")
+	ENV.eq(rd.widgets_count, 4, "reused handle 2-label dialog has 4 widgets")
+	ENV.eq(rd[0].title, "H2", "reused handle TITLE")
+	ENV.eq(rd[2].tag_1, "x", "reused handle first option")
+	ENV.eq(rd[3].tag_1, "y", "reused handle second option")
+	ENV.eq(rd[4], nil, "reused handle has no stale extra widgets")
+	h.build(h.OP_CLOSE, h2)
+	ENV.eq(h.pending[h2], nil, "reused handle stays pending-free after close")
+	-- 7) Reuse the handle again for a fresh 10-label dialog, then for a native dialog
+	st.next_handle = handle
+	local h10 = h.env.dialog_box_open_many("H10", "B10", labels, "cb10", 1, 1)
+	ENV.eq(h10, handle, "10-label dialog reuses closed handle")
+	ENV.eq(h.pending[h10] ~= nil, true, "reused handle queues fresh pending for 10 labels")
+	h.build(h.OP_NEW, h10, function(hh, hh_handle) push_ten(hh, hh_handle, nil) end)
+	check_ten("reused 10-label dialog")
+	h.build(h.OP_CLOSE, h10)
+	ENV.eq(h.pending[h10], nil, "reused 10-label close clears pending")
+	st.next_handle = handle
+	local n2 = h.env.dialog_box_open("REAL2", "R2", { [0] = "Y", [1] = "N" }, "rcb2", 0, 1)
+	ENV.eq(n2, handle, "native dialog reuses closed handle")
+	ENV.eq(h.pending[n2], nil, "reused handle native open has no pending")
+	h.build(h.OP_NEW, n2, function(hh, hh_handle)
+		hh.title(hh_handle, "REAL2", 0)
+		hh.text(hh_handle, "R2")
+		hh.option(hh_handle, "Y", "", 0)
+		hh.option(hh_handle, "N", "", 1)
+	end)
+	local nd2 = h.Dialogs[n2]
+	ENV.eq(nd2.widgets_count, 4, "reused handle native dialog has 4 widgets")
+	ENV.eq(nd2[4], nil, "reused handle native dialog has no extras")
+	h.build(h.OP_CLOSE, n2)
+	-- 8) CLOSE in the middle of the push sequence clears active + pending too
+	local mid = h.env.dialog_box_open_many("MID", "MBODY", labels, "cbmid", 2, 1)
+	ENV.truthy(h.pending[mid] ~= nil, "mid-sequence dialog pending queued")
+	h.build(h.OP_NEW, mid, function(hh, hh_handle)
+		hh.title(hh_handle, "MID", 2)
+		hh.text(hh_handle, "MBODY")
+		hh.option(hh_handle, labels[1], "", 0)
+		hh.option(hh_handle, labels[2], "", 1)
+	end)
+	ENV.eq(h.Dialogs[mid].widgets_count, 4, "mid-sequence dialog has only 4 widgets so far")
+	ENV.truthy(h.active[mid] ~= nil, "mid-sequence dialog active after 2 options")
+	ENV.eq(h.active[mid].seen, 2, "mid-sequence seen count 2")
+	ENV.truthy(h.pending[mid] ~= nil, "mid-sequence pending still queued")
+	h.build(h.OP_CLOSE, mid)
+	ENV.eq(h.active[mid], nil, "CLOSE mid-sequence clears active")
+	ENV.eq(h.pending[mid], nil, "CLOSE mid-sequence clears pending")
+	st.next_handle = mid
+	local after = h.env.dialog_box_open_many("AFTER", "ABODY", { "p", "q" }, "cba", 0, 1)
+	ENV.eq(after, mid, "post-mid-close handle reused")
+	ENV.eq(h.pending[after], nil, "post-mid-close reused handle has no pending")
+	h.build(h.OP_NEW, after, function(hh, hh_handle)
+		hh.title(hh_handle, "AFTER", 0)
+		hh.text(hh_handle, "ABODY")
+		hh.option(hh_handle, "p", "", 0)
+		hh.option(hh_handle, "q", "", 1)
+	end)
+	local ad = h.Dialogs[after]
+	ENV.eq(ad.widgets_count, 4, "post-mid-close dialog has 4 widgets only")
+	ENV.eq(ad[4], nil, "cleared active/pending leave no stale extras")
+	h.build(h.OP_CLOSE, after)
+	-- direct helper: Sr4_dialog_clear_extras clears both maps
+	h.pending[555] = { extras = { "z" }, expected = 4 }
+	h.active[555] = { extras = { "z" }, expected = 4, seen = 1 }
+	h.clear_extras(555)
+	ENV.eq(h.pending[555], nil, "Sr4_dialog_clear_extras clears pending")
+	ENV.eq(h.active[555], nil, "Sr4_dialog_clear_extras clears active")
+	ENV.eq(#st.assert_fails, 0, "dialog_build assertions all passed")
 end

@@ -48,8 +48,15 @@ UA_TEXT: dict[str, str] = {
     'Language: official ones load next launch; Ukrainian is live.': 'Мова: офіційні — наступний запуск; українська — одразу.',
     'Default subtitles: English in cutscenes, any language.': 'Англійські субтитри в роликах за будь-якої мови.',
     'Skip startup loading: no logos; menu sooner. Next launch.': 'Пропуск логотипів; меню швидше. Наступний запуск.',
+    'ENGLISH': 'АНГЛІЙСЬКА',
+    'FRENCH': 'ФРАНЦУЗЬКА',
+    'GERMAN': 'НІМЕЦЬКА',
+    'ITALIAN': 'ІТАЛІЙСЬКА',
+    'SPANISH': 'ІСПАНСЬКА',
+    'POLISH': 'ПОЛЬСЬКА',
+    'RUSSIAN': 'РОСІЙСЬКА',
+    'JAPANESE': 'ЯПОНСЬКА',
     'UKRAINIAN': 'УКРАЇНСЬКА',
-    'RUSSIAN': 'РУССКИЙ',
     'Choose the interface language.': 'Виберіть мову інтерфейсу.',
     'ONLINE MODE': 'МЕРЕЖЕВИЙ РЕЖИМ',
     'STABILITY PATCHES': 'ПАТЧІ СТАБІЛЬНОСТІ',
@@ -146,13 +153,41 @@ UI_I18N: dict[str, dict[str, str]] = {
         'ru': 'Пропуск стартовой загрузки: без логотипов; меню быстрее. Следующий запуск.',
         'jp': '起動時の読み込みをスキップ: ロゴなしでメニューが早く表示されます。次回起動時。',
     },
-    'UKRAINIAN': {
-        'fr': 'UKRAINIEN', 'de': 'UKRAINISCH', 'it': 'UCRAINO', 'es': 'UCRANIANO',
-        'pl': 'UKRAIŃSKI', 'ru': 'УКРАИНСКИЙ', 'jp': 'ウクライナ語',
+    'ENGLISH': {
+        'fr': 'ANGLAIS', 'de': 'ENGLISCH', 'it': 'INGLESE', 'es': 'INGLÉS',
+        'pl': 'ANGIELSKI', 'ru': 'АНГЛИЙСКИЙ', 'jp': '英語',
+    },
+    'FRENCH': {
+        'fr': 'FRANÇAIS', 'de': 'FRANZÖSISCH', 'it': 'FRANCESE', 'es': 'FRANCÉS',
+        'pl': 'FRANCUSKI', 'ru': 'ФРАНЦУЗСКИЙ', 'jp': 'フランス語',
+    },
+    'GERMAN': {
+        'fr': 'ALLEMAND', 'de': 'DEUTSCH', 'it': 'TEDESCO', 'es': 'ALEMÁN',
+        'pl': 'NIEMIECKI', 'ru': 'НЕМЕЦКИЙ', 'jp': 'ドイツ語',
+    },
+    'ITALIAN': {
+        'fr': 'ITALIEN', 'de': 'ITALIENISCH', 'it': 'ITALIANO', 'es': 'ITALIANO',
+        'pl': 'WŁOSKI', 'ru': 'ИТАЛЬЯНСКИЙ', 'jp': 'イタリア語',
+    },
+    'SPANISH': {
+        'fr': 'ESPAGNOL', 'de': 'SPANISCH', 'it': 'SPAGNOLO', 'es': 'ESPAÑOL',
+        'pl': 'HISZPAŃSKI', 'ru': 'ИСПАНСКИЙ', 'jp': 'スペイン語',
+    },
+    'POLISH': {
+        'fr': 'POLONAIS', 'de': 'POLNISCH', 'it': 'POLACCO', 'es': 'POLACO',
+        'pl': 'POLSKI', 'ru': 'ПОЛЬСКИЙ', 'jp': 'ポーランド語',
     },
     'RUSSIAN': {
         'fr': 'RUSSE', 'de': 'RUSSISCH', 'it': 'RUSSO', 'es': 'RUSO',
         'pl': 'ROSYJSKI', 'ru': 'РУССКИЙ', 'jp': 'ロシア語',
+    },
+    'JAPANESE': {
+        'fr': 'JAPONAIS', 'de': 'JAPANISCH', 'it': 'GIAPPONESE', 'es': 'JAPONÉS',
+        'pl': 'JAPOŃSKI', 'ru': 'ЯПОНСКИЙ', 'jp': '日本語',
+    },
+    'UKRAINIAN': {
+        'fr': 'UKRAINIEN', 'de': 'UKRAINISCH', 'it': 'UCRAINO', 'es': 'UCRANIANO',
+        'pl': 'UKRAIŃSKI', 'ru': 'УКРАИНСКИЙ', 'jp': 'ウクライナ語',
     },
     'Choose the interface language.': {
         'fr': "Choisissez la langue de l'interface.", 'de': 'Wähle die Sprache der Benutzeroberfläche.',
@@ -1085,7 +1120,8 @@ def c_wide(s: str) -> str:
 
 def c_utf8_octal(s: str) -> str:
     out = ['"']
-    for b in s.encode("utf-8"):
+    data = s.encode("utf-8")
+    for idx, b in enumerate(data):
         if b == 0x22:
             out.append('\\"')
         elif b == 0x5C:
@@ -1094,6 +1130,10 @@ def c_utf8_octal(s: str) -> str:
             out.append(chr(b))
         else:
             out.append("\\%03o" % b)
+            # A decimal digit right after the escape warns under MSVC C4125;
+            # close/reopen the narrow literal to keep the build warning-free.
+            if idx + 1 < len(data) and 0x30 <= data[idx + 1] <= 0x39:
+                out.append('" "')
     out.append('"')
     return "".join(out)
 
