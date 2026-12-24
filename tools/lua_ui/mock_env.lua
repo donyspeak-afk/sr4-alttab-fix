@@ -1026,9 +1026,13 @@ function dialog_box_confirmation(title, body, cb, ...)
 	H.dialogs[#H.dialogs + 1] = { title = title, body = body, cb = cb, confirmation = true, args = { ... } }
 	H.events[#H.events + 1] = { name = "dialog_confirmation", title = title, body = body, cb = cb }
 end
-function dialog_box_open(...)
-	H.dialogs[#H.dialogs + 1] = { open = { ... } }
-	H.events[#H.events + 1] = { name = "dialog_open" }
+function dialog_box_open(title, body, options, cb, default_result, priority, ...)
+	H.dialogs[#H.dialogs + 1] = {
+		title = title, body = body, options = options, cb = cb,
+		default_result = default_result, priority = priority,
+		open = { title, body, options, cb, default_result, priority, ... },
+	}
+	H.events[#H.events + 1] = { name = "dialog_open", title = title, body = body, cb = cb }
 end
 -- Simulates the engine formatter.  The value is concatenated verbatim, so a
 -- compact-wide 0x81 blob passed by Sr4_make_label() stays intact byte-for-byte.

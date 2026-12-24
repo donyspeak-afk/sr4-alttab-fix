@@ -75,7 +75,7 @@ HELPER_BLOCK = r'''
 -- _CatchNilAssignment when it returns nil (__newindex fires even for nil).
 -- Only create the global once; later loads reuse it via _GetDynamicGlobal.
 if _GetAnyGlobalSilent("Sr4_state") == nil then
-	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, coop_tip_h = -1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false, fix_lang_page = false, fix_last_sel = 1, coop_active = false, invite_active = false, lobby_active = false, coop_top_active = false, fix_active = false, loc_epoch = nil }
+	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, coop_tip_h = -1, coop_dirty = false, coop_pending = nil, coop_pending_defaults = false, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false, fix_lang_page = false, fix_last_sel = 1, coop_active = false, invite_active = false, lobby_active = false, coop_top_active = false, fix_active = false, loc_epoch = nil }
 end
 
 function Sr4_is_steam_mode()
@@ -2220,7 +2220,7 @@ PAUSE_COOP_HELPERS_PATCH = (
 ''',
     r'''local Co_op_monitor_thread_h = -1
 
--- BEGIN SR4 Fix: in-game sr4fix.ini settings (all applied live) + combined
+-- BEGIN SR4 Fix: in-game sr4fix.ini settings (staged, F2 Apply) + combined
 -- Steam/Epic invite row. Local helpers are defined after all file locals so
 -- they close over Data / List / Input_tracker / Mouse_input_tracker /
 -- Screen_width.
@@ -2288,12 +2288,25 @@ end
 
 local function Sr4_make_cfg_row(id, label_en, label_uk, key)
 	local vals = Sr4_cfg_values(key)
+	local cur = Sr4_cfg_index(key, vals)
+	-- Staged (unapplied) value from this screen session, if any.
+	if Sr4_state.coop_pending ~= nil then
+		local pv = Sr4_state.coop_pending[key]
+		if pv ~= nil then
+			for i = 1, #vals do
+				if vals[i] == pv then
+					cur = i
+					break
+				end
+			end
+		end
+	end
 	return {
 		type = TYPE_TOGGLE,
 		label = Sr4_trl(label_en, label_uk),
 		options = Sr4_cfg_display(key, vals),
 		option_values = vals,
-		current_value = Sr4_cfg_index(key, vals),
+		current_value = cur,
 		id = id,
 	}
 end
@@ -2325,8 +2338,8 @@ end
 -- Kept short so the description and key hints fit on the bottom info line.
 local function Sr4_cfg_description(id)
 	if id == ID_CFG_MODE then
-		return Sr4_L("Online mode: auto, Steam or EOS. Applies immediately.",
-			"Мережевий режим: auto, Steam чи EOS. Діє одразу.")
+		return Sr4_L("Online mode: auto, Steam or EOS.",
+			"Мережевий режим: auto, Steam чи EOS.")
 	elseif id == ID_CFG_STABILITY then
 		return Sr4_L("Stability patches: crashes, disconnects, loading.",
 			"Стабільність: збої, розриви, завантаження.")
@@ -2539,9 +2552,9 @@ local function Sr4_coop_redraw(sel)
 	List:draw_items(Data, sel, Screen_width, 10)
 end
 
--- Native hint bar (Vdo_hint_bar keycaps): B back always; X (restore defaults)
--- only on sr4fix.ini rows on PC, matching native Settings. The native bar
--- renders live; descriptions use the native VINT tooltip object (pause) or
+-- Native hint bar (Vdo_hint_bar keycaps): B back always; on sr4fix.ini rows
+-- (PC) X restore defaults (F1) and Y/F2 apply, matching native Display
+-- settings. Descriptions use the native VINT tooltip object (pause) or
 -- logged_in_text slot (main menu), never the DirectWrite overlay.
 local function Sr4_coop_refresh_hints()
 	if Menu_hint_bar == nil or Menu_hint_bar.set_hints == nil then
@@ -2556,6 +2569,7 @@ local function Sr4_coop_refresh_hints()
 	end
 	if game_get_platform() == "PC" and id ~= nil and Sr4_is_cfg_id(id) then
 		hint_data[#hint_data + 1] = {CTRL_BUTTON_X, "MENU_RESTORE_DEFAULTS"}
+		hint_data[#hint_data + 1] = {CTRL_BUTTON_Y, "PLT_MENU_APPLY", "F2"}
 	end
 	Menu_hint_bar:set_hints(hint_data)
 	if In_pause_menu == true and Menu_hint_bar.set_visible ~= nil then
@@ -2632,9 +2646,9 @@ local function Sr4_coop_after_data_change(keep_id)
 	Sr4_coop_refresh_ui()
 end
 
--- Rebuild rows + redraw after a sr4fix.ini value changed so language-dependent
--- labels/options/descriptions and offered backend modes update immediately.
-local function Sr4_cfg_after_change()
+-- Rebuild rows + redraw keeping the current selection id (language/options
+-- may change while staged sr4fix.ini values in Sr4_state.coop_pending stay).
+local function Sr4_coop_rebuild_keep()
 	local cur_id = nil
 	if List ~= nil and List.get_id ~= nil then
 		cur_id = List:get_id()
@@ -2643,100 +2657,168 @@ local function Sr4_cfg_after_change()
 	Sr4_coop_after_data_change(cur_id)
 end
 
-local function Sr4_cfg_reset_defaults()
-	local defaults = {
-		{ "mode", "auto" },
-		{ "stability", "1" },
-		{ "loading", "0" },
-		{ "loading_async", "0" },
-		{ "diagnostics", "0" },
-		{ "verbose", "0" },
-	}
-	local cur_id = nil
-	if List ~= nil and List.get_id ~= nil then
-		cur_id = List:get_id()
-	end
-	if coop_is_active ~= nil and coop_is_active() and sr4fix_cfg_get ~= nil and sr4fix_cfg_get("mode") ~= "auto" then
-		-- Online mode is switched through the native online shutdown/reinit
-		-- and cannot change while a co-op session is active: keep all values.
-		pause_co_op_build_data()
-		Sr4_coop_after_data_change(cur_id)
-		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
-			"Online mode cannot be changed during a co-op session. Leave the session and try again.",
-			"Мережевий режим не можна змінити під час кооперативної сесії. Вийдіть із сесії та спробуйте ще раз."),
-			nil, nil, "Sr4_coop_dialog_closed")
-		return
-	end
-	local ok = true
-	if sr4fix_cfg_set ~= nil then
-		for i = 1, #defaults do
-			if sr4fix_cfg_set(defaults[i][1], defaults[i][2]) ~= true then
-				ok = false
-			end
-		end
-	else
-		ok = false
-	end
-	pause_co_op_build_data()
-	Sr4_coop_after_data_change(cur_id)
-	if not ok then
-		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
-			"Could not save the SR4 Fix defaults to sr4fix.ini. Check that the game folder is writable.",
-			"Не вдалося зберегти типові налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."),
-			nil, nil, "Sr4_coop_dialog_closed")
-	end
-end
-
-function Sr4_apply_cfg_option(id)
+-- Stage one settings-row change (called from update_option after the native
+-- list slider moved): only records the pending value; nothing is written or
+-- applied until F2/Y Apply, matching pause_options_display_pc.
+local function Sr4_coop_stage_cfg_option(id)
 	local key = Sr4_cfg_key_for_id(id)
 	if key == nil then
 		return
 	end
+	local item = List:get_data_from_id(id)
+	if item == nil or item.current_value == nil or item.option_values == nil then
+		return
+	end
+	local value = item.option_values[item.current_value]
+	if value == nil then
+		return
+	end
 	if key == "mode" and coop_is_active ~= nil and coop_is_active() then
 		-- Native online shutdown/reinit cannot run inside an active co-op
-		-- session; put the row back and tell the player instead of switching.
-		Sr4_cfg_after_change()
+		-- session; keep the saved mode and tell the player instead.
+		local saved = nil
+		if sr4fix_cfg_get ~= nil then
+			saved = sr4fix_cfg_get("mode")
+		end
+		if saved ~= nil then
+			saved = tostring(saved)
+		end
+		if saved == nil or value ~= saved then
+			Sr4_coop_rebuild_keep()
+			dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+				"Online mode cannot be changed during a co-op session. Leave the session and try again.",
+				"Мережевий режим не можна змінити під час кооперативної сесії. Вийдіть із сесії та спробуйте ще раз."),
+				nil, nil, "Sr4_coop_dialog_closed")
+			return
+		end
+	end
+	if Sr4_state.coop_pending == nil then
+		Sr4_state.coop_pending = {}
+	end
+	Sr4_state.coop_pending[key] = value
+	Sr4_state.coop_pending_defaults = false
+	Sr4_state.coop_dirty = true
+	if Menu_hint_bar ~= nil and Menu_hint_bar.set_visible ~= nil then
+		Menu_hint_bar:set_visible(true)
+	end
+end
+
+-- F1/X restore defaults: stage every sr4fix.ini default without writing
+-- (mirrors options_display_revert). Blocked while an active co-op session
+-- would need an online mode change.
+local function Sr4_coop_stage_defaults()
+	if coop_is_active ~= nil and coop_is_active() and sr4fix_cfg_get ~= nil then
+		local cur = sr4fix_cfg_get("mode")
+		if cur ~= nil then
+			cur = tostring(cur)
+		end
+		if cur ~= "auto" then
+			Sr4_coop_rebuild_keep()
+			dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+				"Online mode cannot be changed during a co-op session. Leave the session and try again.",
+				"Мережевий режим не можна змінити під час кооперативної сесії. Вийдіть із сесії та спробуйте ще раз."),
+				nil, nil, "Sr4_coop_dialog_closed")
+			return
+		end
+	end
+	Sr4_state.coop_pending = {
+		mode = "auto",
+		stability = "1",
+		loading = "0",
+		loading_async = "0",
+		diagnostics = "0",
+		verbose = "0",
+	}
+	Sr4_state.coop_pending_defaults = true
+	Sr4_state.coop_dirty = true
+	if Menu_hint_bar ~= nil and Menu_hint_bar.set_visible ~= nil then
+		Menu_hint_bar:set_visible(true)
+	end
+	Sr4_coop_rebuild_keep()
+end
+
+-- F2/Y Apply and the Apply button of the unsaved-changes dialog: write every
+-- staged sr4fix.ini key once, rebuild rows from the real config and warn on
+-- failure. Returns true when the screen may leave/continue normally.
+local function Sr4_coop_apply_pending()
+	if Sr4_state.coop_dirty ~= true and Sr4_state.coop_pending == nil then
+		return true
+	end
+	local pending = Sr4_state.coop_pending or {}
+	local was_defaults = Sr4_state.coop_pending_defaults == true
+	local keys = { "mode", "stability", "loading", "loading_async", "diagnostics", "verbose" }
+	local any_fail = false
+	local mode_failed = false
+	local mode_blocked = false
+	local pending_mode = pending["mode"]
+	if pending_mode ~= nil and coop_is_active ~= nil and coop_is_active() then
+		local saved = nil
+		if sr4fix_cfg_get ~= nil then
+			saved = sr4fix_cfg_get("mode")
+		end
+		if saved ~= nil then
+			saved = tostring(saved)
+		end
+		if saved == nil or pending_mode ~= saved then
+			mode_blocked = true
+			pending_mode = nil
+		end
+	end
+	for i = 1, #keys do
+		local key = keys[i]
+		local value = pending[key]
+		if key == "mode" then
+			value = pending_mode
+		end
+		if value ~= nil then
+			local saved = nil
+			if sr4fix_cfg_get ~= nil then
+				saved = sr4fix_cfg_get(key)
+			end
+			if saved ~= nil then
+				saved = tostring(saved)
+			end
+			-- Only write keys whose staged value differs from the saved one
+			-- (mirrors native apply without redundant ini writes).
+			if saved == nil or saved ~= tostring(value) then
+				local ok = false
+				if sr4fix_cfg_set ~= nil then
+					ok = sr4fix_cfg_set(key, value) == true
+				end
+				if not ok then
+					any_fail = true
+					if key == "mode" then
+						local st = nil
+						if sr4fix_mode_switch_status ~= nil then
+							st = sr4fix_mode_switch_status()
+						end
+						if type(st) == "number" and st < 0 then
+							mode_failed = true
+						end
+					end
+				end
+			end
+		end
+	end
+	Sr4_state.coop_pending = nil
+	Sr4_state.coop_pending_defaults = false
+	Sr4_state.coop_dirty = false
+	Sr4_coop_rebuild_keep()
+	if mode_blocked then
 		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
 			"Online mode cannot be changed during a co-op session. Leave the session and try again.",
 			"Мережевий режим не можна змінити під час кооперативної сесії. Вийдіть із сесії та спробуйте ще раз."),
 			nil, nil, "Sr4_coop_dialog_closed")
-		return
-	end
-	local item = List:get_data_from_id(id)
-	local idx = 1
-	if item ~= nil and item.current_value ~= nil then
-		idx = item.current_value
-	end
-	local value = nil
-	if item ~= nil and item.option_values ~= nil then
-		value = item.option_values[idx]
-	end
-	if value == nil then
-		if key == "mode" then
-			value = "auto"
-		elseif idx == 2 then
-			value = "1"
-		else
-			value = "0"
-		end
-	end
-	local ok = false
-	if sr4fix_cfg_set ~= nil then
-		ok = sr4fix_cfg_set(key, value) == true
-	end
-	Sr4_cfg_after_change()
-	if not ok then
-		local switch_failed = false
-		if key == "mode" and sr4fix_mode_switch_status ~= nil then
-			local st = sr4fix_mode_switch_status()
-			if type(st) == "number" and st < 0 then
-				switch_failed = true
-			end
-		end
-		if switch_failed then
+	elseif mode_failed then
+		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
+			"Could not switch the online mode. The previous mode was kept.",
+			"Не вдалося перемкнути мережевий режим. Залишено попередній режим."),
+			nil, nil, "Sr4_coop_dialog_closed")
+	elseif any_fail then
+		if was_defaults then
 			dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
-				"Could not switch the online mode. The previous mode was kept.",
-				"Не вдалося перемкнути мережевий режим. Залишено попередній режим."),
+				"Could not save the SR4 Fix defaults to sr4fix.ini. Check that the game folder is writable.",
+				"Не вдалося зберегти типові налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."),
 				nil, nil, "Sr4_coop_dialog_closed")
 		else
 			dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
@@ -2744,8 +2826,23 @@ function Sr4_apply_cfg_option(id)
 				"Не вдалося зберегти налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."),
 				nil, nil, "Sr4_coop_dialog_closed")
 		end
-		return
 	end
+	return not (any_fail or mode_blocked)
+end
+
+-- Leave the co-op screen after cleanup (native Display accept/cancel/back
+-- sequence: active slide-out anchors, unsubscribe inputs, pop the stack).
+local function Sr4_coop_pop_screen()
+	if In_pause_menu == true then
+		Sr4_coop_set_slide_out_active(140, 83)
+	end
+	Input_tracker:subscribe(false)
+	if Mouse_input_tracker ~= nil then
+		Mouse_input_tracker:subscribe(false)
+	end
+	List:enable_toggle_input(false)
+	menu_common_stack_remove()
+	menu_common_transition_pop(1)
 end
 
 local function Sr4_invite_checks(channel)
@@ -2869,6 +2966,10 @@ end'''
 PAUSE_COOP_INIT_NEW = r'''function pause_co_op_menu_init()
 	-- Subscribe to the button presses we need
 	Sr4_state.coop_active = true
+	-- Fresh screen session: no staged (unapplied) sr4fix.ini edits yet.
+	Sr4_state.coop_dirty = false
+	Sr4_state.coop_pending = nil
+	Sr4_state.coop_pending_defaults = false
 	Sr4_loc_sync_epoch()
 	
 	Input_tracker = Vdo_input_tracker:new()
@@ -2881,6 +2982,9 @@ PAUSE_COOP_INIT_NEW = r'''function pause_co_op_menu_init()
 	Input_tracker:add_input("nav_right", "pause_co_op_menu_nav_right", 50)
 	if game_get_platform() == "PC" then
 		Input_tracker:add_input("alt_select", "pause_co_op_menu_button_x", 50)
+		-- Native Display settings staging: F2 (scancode 60) / gamepad Y apply.
+		Input_tracker:add_input("scancode", "pause_co_op_menu_apply", 50, false, 60) --'F2' key
+		Input_tracker:add_input("gamepad_y", "pause_co_op_menu_apply", 50)
 	end
 	Input_tracker:subscribe(false)
 
@@ -2943,6 +3047,9 @@ PAUSE_COOP_CLEANUP_NEW = r'''function pause_co_op_menu_cleanup()
 		return
 	end
 	Sr4_state.coop_active = false
+	Sr4_state.coop_dirty = false
+	Sr4_state.coop_pending = nil
+	Sr4_state.coop_pending_defaults = false
 	-- Nuke all button subscriptions
 	Input_tracker:subscribe(false)
 	if Mouse_input_tracker ~= nil then
@@ -3075,22 +3182,41 @@ end'''
 
 PAUSE_COOP_BUTTON_B_NEW = r'''function pause_co_op_menu_button_b(event, acceleration)
 	if Tween_done == true then
-		--pass off the input to the list
-		List:button_b()
-		-- Mirrors options_display_accept_cancel(1): cleanup first, then slide
-		-- out from the active layout before popping the screen.
-		pause_co_op_menu_cleanup()
-		if In_pause_menu == true then
-			Sr4_coop_set_slide_out_active(140, 83)
+		if Sr4_state.coop_dirty == true then
+			-- Native Display unsaved-changes dialog: Apply / Discard / Cancel.
+			local options = { "PLT_MENU_APPLY", "MENU_DISCARD", "CONTROL_CANCEL" }
+			dialog_box_open("MENU_CHANGES_MADE_TITLE", "MENU_CHANGES_MADE_BODY", options, "pause_co_op_menu_accept_cancel", 2, DIALOG_PRIORITY_SYSTEM_CRITICAL, false, nil, false, false, nil, 2)
+		else
+			pause_co_op_menu_accept_cancel(1)
 		end
-		Input_tracker:subscribe(false)
-		if Mouse_input_tracker ~= nil then
-			Mouse_input_tracker:subscribe(false)
+	end
+end
+
+function pause_co_op_menu_accept_cancel(result, action)
+	if result == 2 then
+		-- Canceled: stay on the screen with the staged changes.
+		return
+	end
+	if result == 0 then
+		-- Apply staged sr4fix.ini values; on failure keep the screen open so
+		-- the warning dialog is shown over the refreshed rows.
+		if not Sr4_coop_apply_pending() then
+			Sr4_coop_refresh_ui()
+			return
 		end
-		List:enable_toggle_input(false)
-		--Remove current menu from the stack
-		menu_common_stack_remove()
-		menu_common_transition_pop(1)
+	end
+	-- result 1 (discard) or applied changes: leave like Back / accept_cancel(1).
+	List:button_b()
+	pause_co_op_menu_cleanup()
+	Sr4_coop_pop_screen()
+end
+
+function pause_co_op_menu_apply(event, acceleration)
+	if Tween_done ~= true then
+		return
+	end
+	if Sr4_state.coop_dirty == true then
+		Sr4_coop_apply_pending()
 	end
 end'''
 
@@ -3109,7 +3235,9 @@ function pause_co_op_menu_revert(result, action)
 		Sr4_coop_refresh_ui()
 		return
 	end
-	Sr4_cfg_reset_defaults()
+	-- Staged defaults (native options_display_revert): marks dirty, writes
+	-- nothing until the player presses F2 Apply / answers Apply.
+	Sr4_coop_stage_defaults()
 end
 
 -- Deferred next-tick relayout for the co-op options screen (main menu or
@@ -3219,6 +3347,8 @@ PAUSE_COOP_MOUSE_CLICK_NEW = r'''function pause_co_op_menu_mouse_click(event, ta
 		pause_co_op_menu_button_b()
 	elseif hint_index == 2 then
 		pause_co_op_menu_button_x()
+	elseif hint_index == 3 then
+		pause_co_op_menu_apply()
 	end
 
 	local new_index = List:get_button_index(target_handle)
@@ -3299,9 +3429,9 @@ PAUSE_COOP_UPDATE_OPTION_NEW = r'''function update_option(option_id)
 	elseif option_id == ID_DISABLE_XPLAY then
 		game_set_coop_disable_xplay(List:get_data_from_id(ID_DISABLE_XPLAY).current_value > 1)
 	-- END DSFL
-	-- BEGIN SR4 Fix: persist sr4fix.ini toggles
+	-- BEGIN SR4 Fix: stage sr4fix.ini toggles (applied with F2 / Apply changes)
 	elseif Sr4_is_cfg_id(option_id) then
-		Sr4_apply_cfg_option(option_id)
+		Sr4_coop_stage_cfg_option(option_id)
 	-- END SR4 Fix
 	end
 end'''

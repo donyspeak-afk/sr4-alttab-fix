@@ -77,7 +77,7 @@ UA_TEXT: dict[str, str] = {
     'Skip startup loading: no logos; menu sooner after a restart.': 'Пропуск стартового завантаження: без логотипів; меню швидше після перезапуску.',
     'No online service is available. Start Steam or Epic Games and launch the game, or change Online Mode in CO-OP Options.': 'Онлайн-сервіс недоступний. Запустіть Steam чи Epic Games і гру або змініть мережевий режим у налаштуваннях кооперативу.',
     'Online co-op: Steam and Epic friends in one list (F1 all, F2 Steam, F3 Epic).': 'Мережевий кооператив: друзі Steam і Epic в одному списку (F1 — усі, F2 — Steam, F3 — Epic).',
-    'Online mode: auto, Steam or EOS. Applies immediately.': 'Мережевий режим: auto, Steam чи EOS. Діє одразу.',
+    'Online mode: auto, Steam or EOS.': 'Мережевий режим: auto, Steam чи EOS.',
     'Stability patches: crashes, disconnects, loading.': 'Стабільність: збої, розриви, завантаження.',
     'Loading patches: mods and cross-play missions.': 'Патчі завантаження: моди й крос-плей.',
     'Async loading: experimental background missions.': 'Асинхронне завантаження: фонові місії.',
@@ -292,9 +292,9 @@ UI_I18N: dict[str, dict[str, str]] = {
         'fr': 'Coop en ligne : amis Steam et Epic dans une seule liste (F1 tous, F2 Steam, F3 Epic).', 'de': 'Online-Koop: Steam- und Epic-Freunde in einer Liste (F1 alle, F2 Steam, F3 Epic).', 'it': "Coop online: amici Steam ed Epic in un'unica lista (F1 tutti, F2 Steam, F3 Epic).", 'es': 'Coop en línea: amigos de Steam y Epic en una sola lista (F1 todos, F2 Steam, F3 Epic).',
         'pl': 'Kooperacja online: znajomi ze Steam i Epic na jednej liście (F1 wszyscy, F2 Steam, F3 Epic).', 'ru': 'Сетевой кооператив: друзья Steam и Epic в одном списке (F1 — все, F2 — Steam, F3 — Epic).', 'jp': 'オンライン協力プレイ：SteamとEpicのフレンドを1つのリストに表示（F1 すべて、F2 Steam、F3 Epic）。',
     },
-    'Online mode: auto, Steam or EOS. Applies immediately.': {
-        'fr': 'Mode en ligne : auto, Steam ou EOS. Appliqué immédiatement.', 'de': 'Online-Modus: Auto, Steam oder EOS. Gilt sofort.', 'it': 'Modalità online: auto, Steam o EOS. Applicata subito.', 'es': 'Modo en línea: auto, Steam o EOS. Se aplica al instante.',
-        'pl': 'Tryb online: auto, Steam lub EOS. Działa od razu.', 'ru': 'Сетевой режим: auto, Steam или EOS. Применяется сразу.', 'jp': 'オンラインモード: auto、Steam、EOS。即時反映。',
+    'Online mode: auto, Steam or EOS.': {
+        'fr': 'Mode en ligne : auto, Steam ou EOS.', 'de': 'Online-Modus: Auto, Steam oder EOS.', 'it': 'Modalità online: auto, Steam o EOS.', 'es': 'Modo en línea: auto, Steam o EOS.',
+        'pl': 'Tryb online: auto, Steam lub EOS.', 'ru': 'Сетевой режим: auto, Steam или EOS.', 'jp': 'オンラインモード: auto、Steam、EOS。',
     },
     'Online mode cannot be changed during a co-op session. Leave the session and try again.': {
         'fr': 'Le mode en ligne ne peut pas être changé pendant une session coop. Quittez la session et réessayez.', 'de': 'Der Online-Modus kann während einer Koop-Sitzung nicht geändert werden. Verlasse die Sitzung und versuche es erneut.', 'it': 'La modalità online non può essere cambiata durante una sessione coop. Esci dalla sessione e riprova.', 'es': 'El modo en línea no se puede cambiar durante una sesión coop. Sal de la sesión e inténtalo de nuevo.',

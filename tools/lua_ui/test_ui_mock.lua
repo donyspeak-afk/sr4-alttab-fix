@@ -399,6 +399,9 @@ local function pause_reset_widgets()
 	S.coop_menu_open = false
 	S.coop_last_sel = 1
 	S.coop_tip_h = -1
+	S.coop_dirty = false
+	S.coop_pending = nil
+	S.coop_pending_defaults = false
 	S.coop_active = false
 end
 
@@ -981,6 +984,7 @@ function TESTS.pause_coop_config_rows()
 	CFG.verbose = "0"
 	CFG.language = "auto"
 	ENV.call("pause_co_op_menu_init")
+	local S = ENV.getg("Sr4_state")
 	local d = ENV.LIST.drawn
 	local function row(id)
 		local dd = ENV.LIST.drawn
@@ -996,6 +1000,8 @@ function TESTS.pause_coop_config_rows()
 	ENV.eq(d[5].id, 10, "first setting row follows native rows")
 	ENV.eq(d[10].id, 15, "verbose row is last")
 	ENV.eq(find_row_index(16), nil, "language row moved out of co-op options (now in Settings)")
+	ENV.eq(S.coop_dirty, false, "fresh pause coop session has no staged changes")
+	ENV.eq(S.coop_pending, nil, "fresh pause coop session has no pending table")
 	ENV.eq(row(10).type, TYPE_TOGGLE, "mode row is toggle")
 	ENV.eq(row(10).label, "ONLINE MODE", "mode row label has no suffix")
 	ENV.eq(row(10).options[1], "AUTO", "mode option 1 AUTO")
@@ -1023,75 +1029,98 @@ function TESTS.pause_coop_config_rows()
 		ENV.eq(string.find(lbl, "(LIVE)", 1, true), nil, "row " .. id .. " has no (LIVE) suffix")
 	end
 
-	-- Right on mode row: auto -> steam -> eos, saved through bridge + rebuilt live
+	-- Right/Left on setting rows only stage the value; nothing is written
+	-- until F2/Y Apply (native Display staging).
 	ENV.LIST:set_selection(find_row_index(10))
 	ENV.call("pause_co_op_menu_nav_right")
-	ENV.eq(#H.cfg_sets, 1, "mode toggle calls cfg_set")
-	ENV.eq(H.cfg_sets[1].key, "mode", "cfg_set key mode")
-	ENV.eq(H.cfg_sets[1].value, "steam", "cfg_set value steam")
-	ENV.eq(CFG.mode, "steam", "CFG mode updated to steam")
-	ENV.eq(row(10).current_value, 2, "mode row index updated to 2")
-	ENV.eq(ENV.LIST:get_id(), 10, "selection kept on mode row after live rebuild")
+	ENV.eq(#H.cfg_sets, 0, "mode right only stages (no cfg_set)")
+	ENV.eq(CFG.mode, "auto", "saved mode untouched by staging")
+	ENV.eq(row(10).current_value, 2, "mode row shows staged steam")
+	ENV.eq(S.coop_pending.mode, "steam", "pending mode steam")
+	ENV.eq(S.coop_dirty, true, "dirty after staging mode")
+	ENV.eq(ENV.LIST:get_id(), 10, "selection kept on mode row after staging")
+	ENV.eq(#ENV.HINTBAR.hints, 3, "staged cfg row shows B + X + Apply")
+	ENV.eq(ENV.HINTBAR.hints[3][1], CTRL_BUTTON_Y, "staged row Apply hint Y")
+	ENV.eq(ENV.HINTBAR.hints[3][2], "PLT_MENU_APPLY", "staged row Apply tag")
+	ENV.eq(ENV.HINTBAR.hints[3][3], "F2", "staged row Apply key F2")
 	ENV.call("pause_co_op_menu_nav_right")
-	ENV.eq(H.cfg_sets[2].value, "eos", "second right selects eos")
+	ENV.eq(S.coop_pending.mode, "eos", "second right stages eos")
+	ENV.eq(#H.cfg_sets, 0, "second mode stage still writes nothing")
 	ENV.call("pause_co_op_menu_nav_left")
-	ENV.eq(H.cfg_sets[3].value, "steam", "left goes back to steam")
+	ENV.eq(S.coop_pending.mode, "steam", "left stages back to steam")
+	ENV.eq(#H.cfg_sets, 0, "mode staging never writes")
 	-- Toggle wrap-around: stability ON -> OFF (index 2 -> 1)
 	ENV.LIST:set_selection(find_row_index(11))
 	ENV.call("pause_co_op_menu_nav_left")
-	ENV.eq(H.cfg_sets[4].key, "stability", "stability toggle key")
-	ENV.eq(H.cfg_sets[4].value, "0", "stability toggled off")
-	ENV.eq(row(11).current_value, 1, "stability row shows OFF after toggle")
+	ENV.eq(#H.cfg_sets, 0, "stability toggle only stages")
+	ENV.eq(CFG.stability, "1", "saved stability untouched by staging")
+	ENV.eq(S.coop_pending.stability, "0", "pending stability 0")
+	ENV.eq(row(11).current_value, 1, "stability row shows staged OFF")
 	-- Loading on via nav_right
 	ENV.LIST:set_selection(find_row_index(12))
 	ENV.call("pause_co_op_menu_nav_right")
-	ENV.eq(H.cfg_sets[5].key, "loading", "loading toggle key")
-	ENV.eq(H.cfg_sets[5].value, "1", "loading toggled on")
-
+	ENV.eq(S.coop_pending.loading, "1", "pending loading 1")
+	ENV.eq(CFG.loading, "0", "saved loading untouched by staging")
 	-- Async loading, diagnostics and verbose via button_a (non-host client allowed)
 	CONF.is_host = false
 	ENV.LIST:set_selection(find_row_index(13))
 	ENV.call("pause_co_op_menu_button_a")
-	ENV.eq(H.cfg_sets[6].key, "loading_async", "button_a on async toggle")
-	ENV.eq(H.cfg_sets[6].value, "1", "async toggled on")
+	ENV.eq(S.coop_pending.loading_async, "1", "pending async loading 1")
 	ENV.LIST:set_selection(find_row_index(14))
 	ENV.call("pause_co_op_menu_button_a")
-	ENV.eq(H.cfg_sets[7].key, "diagnostics", "button_a on diagnostics toggle")
-	ENV.eq(H.cfg_sets[7].value, "1", "diagnostics toggled on")
+	ENV.eq(S.coop_pending.diagnostics, "1", "pending diagnostics 1")
 	ENV.LIST:set_selection(find_row_index(15))
 	ENV.call("pause_co_op_menu_button_a")
-	ENV.eq(H.cfg_sets[8].key, "verbose", "verbose toggle key")
-	ENV.eq(H.cfg_sets[8].value, "1", "verbose toggled on")
-	-- Save failure shows a localized warning dialog (EN while language=auto)
+	ENV.eq(S.coop_pending.verbose, "1", "pending verbose 1")
+	ENV.eq(#H.cfg_sets, 0, "all staged edits together wrote nothing")
+
+	-- Save failure on F2: attempts only the staged keys, warns (EN while
+	-- language=auto), clears staging and rebuilds rows from saved values.
 	CONF.cfg_save_ok = false
-	ENV.LIST:set_selection(find_row_index(14))
-	ENV.call("pause_co_op_menu_nav_left")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, 6, "failed apply attempts the six staged keys")
+	local keys = {}
+	for i = 1, 6 do
+		local s = H.cfg_sets[i]
+		keys[#keys + 1] = s.key .. "=" .. s.value
+	end
+	ENV.eq(table.concat(keys, ","), "mode=steam,stability=0,loading=1,loading_async=1,diagnostics=1,verbose=1", "failed apply ordered staged writes")
 	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "save failure warning title")
 	ENV.contains(last_dialog().body, "sr4fix.ini", "save failure warning mentions sr4fix.ini")
 	ENV.contains(last_dialog().body, "Could not save the SR4 Fix setting", "EN save failure text")
+	ENV.eq(S.coop_dirty, false, "failed apply clears dirty")
+	ENV.eq(S.coop_pending, nil, "failed apply clears pending")
+	ENV.eq(row(10).current_value, 1, "failed apply rebuilds saved mode")
+	ENV.eq(row(11).current_value, 2, "failed apply rebuilds saved stability")
 	CONF.cfg_save_ok = true
 	-- Client non-host still cannot change FF toggle (original guard preserved)
 	ENV.LIST:set_selection(find_row_index(4))
 	local sets_before_ff = #H.cfg_sets
 	ENV.call("pause_co_op_menu_nav_right")
 	ENV.eq(#H.cfg_sets, sets_before_ff, "non-host FF toggle ignored (no cfg_set)")
+	ENV.eq(S.coop_dirty, false, "non-host FF toggle does not stage")
+	ENV.eq(ENV.LIST.drawn[find_row_index(4)].current_value, 1, "non-host FF row value unchanged")
 	CONF.is_host = true
 
-	-- Descriptions in the header crumb (native Settings style), X hint on cfg rows
+	-- Descriptions in the native tooltip, hints B/X/Apply on cfg rows
 	ENV.LIST:set_selection(find_row_index(10) - 1)
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 10, "nav_down selects mode row")
-	ENV.eq(#ENV.HINTBAR.hints, 2, "cfg row shows B + X hints")
+	ENV.eq(#ENV.HINTBAR.hints, 3, "cfg row shows B + X + Apply hints")
 	ENV.eq(ENV.HINTBAR.hints[1][1], CTRL_MENU_BUTTON_B, "first hint B")
 	ENV.eq(ENV.HINTBAR.hints[2][1], CTRL_BUTTON_X, "second hint X")
 	ENV.eq(ENV.HINTBAR.hints[2][2], "MENU_RESTORE_DEFAULTS", "X hint tag")
+	ENV.eq(ENV.HINTBAR.hints[3][1], CTRL_BUTTON_Y, "third hint Y apply")
+	ENV.eq(ENV.HINTBAR.hints[3][2], "PLT_MENU_APPLY", "apply hint tag")
+	ENV.eq(ENV.HINTBAR.hints[3][3], "F2", "apply hint key F2")
 	ENV.contains(tip_text(), "Online mode", "EN mode description shown in pause tooltip")
-	ENV.contains(tip_text(), "Applies immediately", "mode description says applies immediately")
+	ENV.eq(tip_text(), "Online mode: auto, Steam or EOS.", "mode description exact (staged apply)")
+	ENV.eq(string.find(tip_text(), "Applies immediately", 1, true), nil, "mode description no longer promises immediate apply")
 	ENV.truthy(tip_visible(), "pause tooltip visible on cfg row")
 	ENV.eq(string.find(tip_text(), "[Esc]", 1, true), nil, "EN tooltip has no custom Back legend")
 	ENV.eq(string.find(tip_text(), "[X]", 1, true), nil, "EN tooltip has no custom Reset legend")
 	ENV.eq(ENV.HEADER.crumb, nil, "pause info line leaves header crumb untouched")
-	ENV.eq(ENV.HINTBAR.visible, true, "native hint bar visible (native keycaps show Back + Reset)")
+	ENV.eq(ENV.HINTBAR.visible, true, "native hint bar visible")
 	ENV.eq(#H.coop_infos, 0, "pause tooltip path never calls C overlay")
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 11, "nav_down selects stability row")
@@ -1103,15 +1132,24 @@ function TESTS.pause_coop_config_rows()
 	ENV.eq(ENV.LIST:get_id(), 10)
 
 	-- Labels follow [ui] language live: the language row now lives in regular
-	-- Settings -> SR4 FIX, and the co-op menu rebuilds its rows on focus.
+	-- Settings -> SR4 FIX, and the co-op menu rebuilds its rows on focus while
+	-- staged sr4fix.ini values survive the rebuild.
+	ENV.LIST:set_selection(find_row_index(11))
+	ENV.call("pause_co_op_menu_nav_left")
+	ENV.eq(S.coop_pending.stability, "0", "stability staged before language rebuild")
+	local sets_before_lang = #H.cfg_sets
 	CFG.language = "uk"
 	ENV.call("pause_co_op_menu_gained_focus")
+	ENV.eq(S.coop_dirty, true, "language rebuild keeps dirty flag")
+	ENV.eq(S.coop_pending.stability, "0", "language rebuild keeps staged stability")
+	ENV.eq(#H.cfg_sets, sets_before_lang, "language rebuild performs no writes")
 	ENV.eq(row(10).label, "МЕРЕЖЕВИЙ РЕЖИМ", "uk mode label after language change")
 	ENV.eq(row(10).options[1], "АВТО", "uk mode option AUTO")
 	ENV.eq(row(10).options[2], "STEAM", "uk mode option STEAM")
 	ENV.eq(row(11).label, "ПАТЧІ СТАБІЛЬНОСТІ", "uk stability label")
 	ENV.eq(row(11).options[1], "ВИМК.", "uk OFF label")
 	ENV.eq(row(11).options[2], "УВІМК.", "uk ON label")
+	ENV.eq(row(11).current_value, 1, "uk stability row still shows staged OFF")
 	ENV.eq(row(12).label, "ПАТЧІ ЗАВАНТАЖЕННЯ", "uk loading label")
 	ENV.eq(row(13).label, "АСИНХРОННЕ ЗАВАНТАЖЕННЯ", "uk async label")
 	ENV.eq(row(14).label, "ДІАГНОСТИКА", "uk diagnostics label")
@@ -1120,15 +1158,20 @@ function TESTS.pause_coop_config_rows()
 	ENV.LIST:set_selection(find_row_index(10) - 1)
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.contains(tip_text(), "Мережевий режим", "uk mode description shown")
-	ENV.contains(tip_text(), "Діє одразу", "uk mode description applies-immediately notice")
+	ENV.eq(tip_text(), "Мережевий режим: auto, Steam чи EOS.", "uk mode description exact (staged apply)")
+	ENV.eq(string.find(tip_text(), "Діє одразу", 1, true), nil, "uk mode description no longer promises immediate apply")
 	ENV.eq(string.find(tip_text(), "[Esc]", 1, true), nil, "uk tooltip has no custom Back legend")
 	ENV.eq(string.find(tip_text(), "[X]", 1, true), nil, "uk tooltip has no custom Reset legend")
-	-- Save failure in Ukrainian
+	-- Save failure in Ukrainian (staged stability OFF applied with F2)
 	CONF.cfg_save_ok = false
-	ENV.LIST:set_selection(find_row_index(11))
-	ENV.call("pause_co_op_menu_nav_left")
+	local sets_before_uk = #H.cfg_sets
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, sets_before_uk + 1, "uk failed apply attempts staged stability")
+	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "uk save failure warning title")
 	ENV.contains(last_dialog().body, "Не вдалося зберегти", "uk save failure text")
 	CONF.cfg_save_ok = true
+	ENV.eq(S.coop_dirty, false, "uk failed apply clears dirty")
+	ENV.eq(S.coop_pending, nil, "uk failed apply clears pending")
 	-- Back to game language (English fallback) live
 	CFG.language = "auto"
 	ENV.call("pause_co_op_menu_gained_focus")
@@ -1136,8 +1179,54 @@ function TESTS.pause_coop_config_rows()
 	ENV.eq(row(11).label, "STABILITY PATCHES", "EN stability label restored")
 	ENV.eq(row(1).label, "COOP_MENU_INVITE", "EN combined invite label restored")
 
-	-- Rebuild reflects all saved CFG values in fresh rows
+	-- Stage all six keys, then F2 applies every changed key once and rebuilds.
+	local sets_before_apply = #H.cfg_sets
+	ENV.LIST:set_selection(find_row_index(10))
+	ENV.call("pause_co_op_menu_nav_right")
+	ENV.LIST:set_selection(find_row_index(11))
+	ENV.call("pause_co_op_menu_nav_left")
+	ENV.LIST:set_selection(find_row_index(12))
+	ENV.call("pause_co_op_menu_nav_right")
+	ENV.LIST:set_selection(find_row_index(13))
+	ENV.call("pause_co_op_menu_nav_right")
+	ENV.LIST:set_selection(find_row_index(14))
+	ENV.call("pause_co_op_menu_nav_right")
+	ENV.LIST:set_selection(find_row_index(15))
+	ENV.call("pause_co_op_menu_nav_right")
+	ENV.eq(#H.cfg_sets, sets_before_apply, "six staged edits write nothing")
+	ENV.eq(S.coop_dirty, true, "dirty after six staged edits")
+	ENV.eq(ENV.LIST:get_id(), 15, "verbose row selected before apply")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, sets_before_apply + 6, "F2 apply writes six changed keys once")
+	keys = {}
+	for i = 1, 6 do
+		local s = H.cfg_sets[sets_before_apply + i]
+		keys[#keys + 1] = s.key .. "=" .. s.value
+	end
+	ENV.eq(table.concat(keys, ","), "mode=steam,stability=0,loading=1,loading_async=1,diagnostics=1,verbose=1", "successful apply key/value order")
+	ENV.eq(CFG.mode, "steam", "mode applied")
+	ENV.eq(CFG.stability, "0", "stability applied")
+	ENV.eq(CFG.loading, "1", "loading applied")
+	ENV.eq(CFG.loading_async, "1", "async loading applied")
+	ENV.eq(CFG.diagnostics, "1", "diagnostics applied")
+	ENV.eq(CFG.verbose, "1", "verbose applied")
+	ENV.eq(S.coop_dirty, false, "dirty cleared after successful apply")
+	ENV.eq(S.coop_pending, nil, "pending cleared after successful apply")
+	ENV.eq(ENV.LIST:get_id(), 15, "apply keeps verbose row selected")
+	ENV.eq(row(10).current_value, 2, "rebuilt mode row shows steam")
+	ENV.eq(row(11).current_value, 1, "rebuilt stability row shows OFF")
+	ENV.eq(row(12).current_value, 2, "rebuilt loading row shows ON")
+	ENV.eq(row(13).current_value, 2, "rebuilt async row shows ON")
+	ENV.eq(row(14).current_value, 2, "rebuilt diagnostics row shows ON")
+	ENV.eq(row(15).current_value, 2, "rebuilt verbose row shows ON")
+	-- Clean F2 (nothing staged) is a no-op
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, sets_before_apply + 6, "F2 with no staged changes writes nothing")
+
+	-- Rebuild reflects all saved CFG values in fresh rows; init clears staging
 	ENV.call("pause_co_op_menu_init")
+	ENV.eq(S.coop_dirty, false, "init resets dirty flag")
+	ENV.eq(S.coop_pending, nil, "init resets pending table")
 	ENV.eq(row(10).current_value, 2, "rebuilt mode row reflects saved steam")
 	ENV.eq(row(11).current_value, 1, "rebuilt stability row reflects saved OFF")
 	ENV.eq(row(12).current_value, 2, "rebuilt loading row reflects saved ON")
@@ -1155,6 +1244,7 @@ function TESTS.pause_coop_mode_availability()
 	CONF.eos_available = false
 	CFG.mode = "auto"
 	ENV.call("pause_co_op_menu_init")
+	local S = ENV.getg("Sr4_state")
 	local function mode_row()
 		return ENV.LIST.drawn[find_row_index(10)]
 	end
@@ -1174,10 +1264,21 @@ function TESTS.pause_coop_mode_availability()
 	ENV.eq(#H.cfg_sets, 0, "building rows never writes sr4fix.ini")
 	ENV.LIST:set_selection(find_row_index(10))
 	ENV.call("pause_co_op_menu_nav_right")
-	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "mode", "mode saved when picking next offered value")
-	ENV.eq(CFG.mode, "steam", "right from clamped AUTO selects steam (skips unavailable eos)")
+	ENV.eq(#H.cfg_sets, 0, "right only stages the next offered value")
+	ENV.eq(CFG.mode, "eos", "saved eos unchanged while staging")
+	ENV.eq(S.coop_pending.mode, "steam", "right from clamped AUTO stages steam (skips unavailable eos)")
+	ENV.eq(mode_row().current_value, 2, "row shows staged steam index 2")
 	ENV.call("pause_co_op_menu_nav_right")
-	ENV.eq(CFG.mode, "auto", "two-option toggle wraps steam -> auto")
+	ENV.eq(S.coop_pending.mode, "auto", "two-option toggle wraps staged steam -> auto")
+	ENV.eq(#H.cfg_sets, 0, "wrapping stages without writing")
+	ENV.eq(mode_row().current_value, 1, "row shows wrapped auto index 1")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, 1, "F2 apply writes the changed mode once")
+	ENV.eq(H.cfg_sets[1].key, "mode", "applied key is mode")
+	ENV.eq(H.cfg_sets[1].value, "auto", "pending auto written over unoffered saved eos")
+	ENV.eq(CFG.mode, "auto", "mode saved as auto")
+	ENV.eq(mode_row().current_value, 1, "rebuilt row shows applied auto")
+	ENV.eq(S.coop_dirty, false, "apply clears dirty")
 
 	-- Steam mode with EOS available offers all three modes
 	CONF.eos_available = true
@@ -1187,6 +1288,7 @@ function TESTS.pause_coop_mode_availability()
 	ENV.eq(#r.option_values, 3, "Steam mode with EOS offers auto + steam + eos")
 	ENV.eq(r.option_values[3], "eos", "third value eos")
 	ENV.eq(r.current_value, 2, "saved steam index 2")
+	ENV.eq(#H.cfg_sets, 1, "init clears staging without writing")
 
 	-- EOS mode without Steam client: only auto + eos
 	CONF.steam_mode = false
@@ -1203,6 +1305,13 @@ function TESTS.pause_coop_mode_availability()
 	ENV.eq(r.current_value, 1, "unoffered saved steam shows AUTO")
 	ENV.LIST:set_selection(find_row_index(10))
 	ENV.call("pause_co_op_menu_nav_right")
+	ENV.eq(#H.cfg_sets, 1, "staging eos over saved steam writes nothing")
+	ENV.eq(CFG.mode, "steam", "saved mode still steam while staged")
+	ENV.eq(S.coop_pending.mode, "eos", "right stages eos when steam unavailable")
+	ENV.eq(mode_row().current_value, 2, "row shows staged eos")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, 2, "F2 applies staged eos once")
+	ENV.eq(H.cfg_sets[2].value, "eos", "eos applied over unoffered saved steam")
 	ENV.eq(CFG.mode, "eos", "right picks eos when steam unavailable")
 	ENV.eq(mode_row().current_value, 2, "rebuilt row shows eos selected")
 
@@ -1227,6 +1336,7 @@ function TESTS.pause_coop_mode_availability()
 
 	-- Language row moved to the regular Settings -> SR4 FIX submenu
 	ENV.eq(find_row_index(16), nil, "no language row in co-op list")
+	ENV.eq(#H.cfg_sets, 2, "mode list rebuilds never wrote extra config keys")
 end
 
 function TESTS.pause_coop_layout_hints_mouse()
@@ -1317,9 +1427,12 @@ function TESTS.pause_coop_layout_hints_mouse()
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_selection(), mode_pos, "nav_down moves cursor down")
 	ENV.eq(ENV.LIST:get_id(), 10, "mode row selected")
-	ENV.eq(#ENV.HINTBAR.hints, 2, "cfg row shows B + X")
+	ENV.eq(#ENV.HINTBAR.hints, 3, "cfg row shows B + X + Apply")
 	ENV.eq(ENV.HINTBAR.hints[2][1], CTRL_BUTTON_X, "second hint X")
 	ENV.eq(ENV.HINTBAR.hints[2][2], "MENU_RESTORE_DEFAULTS", "X hint label")
+	ENV.eq(ENV.HINTBAR.hints[3][1], CTRL_BUTTON_Y, "third hint Y apply")
+	ENV.eq(ENV.HINTBAR.hints[3][2], "PLT_MENU_APPLY", "apply hint label")
+	ENV.eq(ENV.HINTBAR.hints[3][3], "F2", "apply hint key F2")
 	ENV.eq(ENV.HINTBAR.visible, true, "native hint bar visible on cfg row")
 	ENV.truthy(tip_visible(), "tooltip visible on mode row")
 	ENV.contains(tip_text(), "Online mode", "mode description in tooltip")
@@ -1329,13 +1442,14 @@ function TESTS.pause_coop_layout_hints_mouse()
 	ENV.eq(ENV.LIST:get_id(), 11, "stability row selected")
 	ENV.truthy(tip_visible(), "tooltip visible on stability row")
 	ENV.contains(tip_text(), "Stability patches", "stability description in tooltip")
-	ENV.eq(#ENV.HINTBAR.hints, 2, "stability row native hints B + X")
+	ENV.eq(#ENV.HINTBAR.hints, 3, "stability row native hints B + X + Apply")
+	ENV.eq(ENV.HINTBAR.hints[3][1], CTRL_BUTTON_Y, "stability row apply hint Y")
 	ENV.call("pause_co_op_menu_nav_up")
 	ENV.eq(ENV.LIST:get_id(), 10, "nav_up returns to mode row")
 	ENV.eq(tip_visible(), true, "tooltip remains visible on mode row")
 	ENV.call("pause_co_op_menu_nav_up")
 	ENV.eq(ENV.LIST:get_id(), 7, "nav_up returns to crossplay toggle row")
-	ENV.eq(#ENV.HINTBAR.hints, 1, "non-setting toggle row hides X hint")
+	ENV.eq(#ENV.HINTBAR.hints, 1, "non-setting toggle row hides X and Apply hints")
 	ENV.eq(tip_visible(), false, "non-setting row hides tooltip")
 	ENV.eq(#H.coop_infos, 0, "no overlay info calls during navigation")
 	ENV.eq(ENV.HINTBAR.visible, true, "native hint bar stays visible on non-setting row")
@@ -1344,12 +1458,12 @@ function TESTS.pause_coop_layout_hints_mouse()
 	ENV.LIST:set_selection(find_row_index(11))
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 12, "non-PC nav moves to loading row")
-	ENV.eq(#ENV.HINTBAR.hints, 1, "non-PC setting row has no X hint")
+	ENV.eq(#ENV.HINTBAR.hints, 1, "non-PC setting row has no X or Apply hint")
 	ENV.truthy(tip_visible(), "tooltip still works on non-PC cfg row")
 	CONF.platform = "PC"
 	ENV.call("pause_co_op_menu_nav_up")
 	ENV.eq(ENV.LIST:get_id(), 11, "PC nav returns to stability row")
-	ENV.eq(#ENV.HINTBAR.hints, 2, "PC setting row shows X hint again")
+	ENV.eq(#ENV.HINTBAR.hints, 3, "PC setting row shows X and Apply hints again")
 	ENV.LIST:set_selection(1)
 	ENV.call("pause_co_op_menu_nav_up")
 	ENV.eq(ENV.LIST:get_selection(), 1, "nav_up clamps at top row")
@@ -1359,22 +1473,37 @@ function TESTS.pause_coop_layout_hints_mouse()
 	ENV.call("pause_co_op_menu_mouse_move", 0, 701)
 	ENV.eq(ENV.LIST:get_selection(), stab_index, "mouse hover selects row")
 	ENV.eq(ENV.LIST:get_id(), 11, "hovered row is stability")
-	ENV.eq(#ENV.HINTBAR.hints, 2, "hover cfg row refreshes hints")
+	ENV.eq(#ENV.HINTBAR.hints, 3, "hover cfg row refreshes hints")
 	ENV.truthy(tip_visible(), "hover cfg row shows tooltip")
 	ENV.contains(tip_text(), "Stability patches", "hover cfg row refreshes tooltip")
 	ENV.eq(ENV.HINTBAR.highlight, 0, "mouse move clears hint bar highlight")
-	-- mouse click on toggle row toggles and preserves selection
+	-- mouse click on a cfg toggle row only stages the value (native Display
+	-- staging): no ini write and no list redraw until F2 / Apply
+	local sets_before_mouse = #H.cfg_sets
+	local draws_before_mouse = #H.draws
 	ENV.call("pause_co_op_menu_mouse_click", 0, 701)
-	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "stability", "mouse click toggles stability")
-	ENV.eq(CFG.stability, "0", "stability now OFF")
+	ENV.eq(#H.cfg_sets, sets_before_mouse, "mouse click stages stability without writing")
+	ENV.eq(CFG.stability, "1", "saved stability unchanged by mouse staging")
+	ENV.eq(S.coop_pending.stability, "0", "mouse click stages stability OFF")
+	ENV.eq(S.coop_dirty, true, "mouse click marks screen dirty")
 	ENV.eq(ENV.LIST:get_selection(), stab_index, "mouse toggle keeps selection index")
 	ENV.eq(ENV.LIST:get_id(), 11, "mouse toggle keeps selected row id")
-	ENV.truthy(tip_visible(), "tooltip stays visible after toggle redraw")
-	ENV.contains(tip_text(), "Stability patches", "tooltip refreshed after toggle redraw")
-	-- mouse click on left arrow toggles back on
+	ENV.eq(#H.draws, draws_before_mouse, "mouse staging does not redraw the list")
+	ENV.truthy(tip_visible(), "tooltip stays visible after mouse staging")
+	ENV.contains(tip_text(), "Stability patches", "tooltip stays on stability after mouse staging")
+	-- mouse click on left arrow stages back on (unchanged from saved)
 	ENV.arrow_targets[702] = "left"
 	ENV.call("pause_co_op_menu_mouse_click", 0, 702)
-	ENV.eq(CFG.stability, "1", "left arrow click toggles stability back ON")
+	ENV.eq(S.coop_pending.stability, "1", "left arrow stages stability back ON")
+	ENV.eq(CFG.stability, "1", "saved stability still unchanged")
+	ENV.eq(#H.cfg_sets, sets_before_mouse, "mouse staging still writes nothing")
+	-- mouse click on hint bar 3 (Apply) applies staged values; value equals
+	-- the saved one so no write is needed and dirty clears
+	ENV.hint_targets[705] = 3
+	ENV.call("pause_co_op_menu_mouse_click", 0, 705)
+	ENV.eq(S.coop_dirty, false, "mouse Apply hint clears dirty")
+	ENV.eq(S.coop_pending, nil, "mouse Apply hint clears pending")
+	ENV.eq(#H.cfg_sets, sets_before_mouse, "mouse Apply hint skips unchanged staged value")
 	-- mouse scroll: only matching scroll-region handle scrolls and rebinds mouse
 	local scrolls_before = #H.list_scrolls
 	ENV.call("pause_co_op_menu_mouse_scroll", 0, 9999, 0, 0, 2)
@@ -1429,6 +1558,7 @@ function TESTS.pause_coop_layout_hints_mouse()
 	ENV.eq(S.coop_menu_open, false, "coop_menu_open cleared on button_b")
 	ENV.eq(ENV.coop_info(), "", "button_b cleanup resets legacy overlay state")
 	ENV.eq(#H.coop_infos, 1, "button_b only emits the cleanup overlay reset")
+	ENV.eq(#H.cfg_sets, 0, "mouse staging/apply in this scenario wrote no config keys")
 end
 
 function TESTS.pause_coop_reset_defaults()
@@ -1446,7 +1576,11 @@ function TESTS.pause_coop_reset_defaults()
 	CFG.verbose = "1"
 	CFG.language = "uk"
 	ENV.call("pause_co_op_menu_init")
-	ENV.eq(ENV.LIST.drawn[find_row_index(10)].label, "МЕРЕЖЕВИЙ РЕЖИМ", "uk labels on init")
+	local S = ENV.getg("Sr4_state")
+	local function row(id)
+		return ENV.LIST.drawn[find_row_index(id)]
+	end
+	ENV.eq(row(10).label, "МЕРЕЖЕВИЙ РЕЖИМ", "uk labels on init")
 	-- X on non-setting row is ignored
 	ENV.LIST:set_selection(1)
 	ENV.call("pause_co_op_menu_button_x")
@@ -1459,21 +1593,49 @@ function TESTS.pause_coop_reset_defaults()
 	ENV.eq(last_dialog().body, "OPTIONS_MENU_DEFAULTS_DESC", "confirmation body")
 	ENV.eq(last_dialog().cb, "pause_co_op_menu_revert", "confirmation callback")
 	ENV.eq(last_dialog().confirmation, true, "confirmation dialog flag")
-	-- cancel (result 1) keeps all values
-	local sets_before = #H.cfg_sets
+	-- cancel (result 1) keeps all values and leaves no staging
 	ENV.call("pause_co_op_menu_revert", 1, 1)
-	ENV.eq(#H.cfg_sets, sets_before, "cancel does not save anything")
+	ENV.eq(#H.cfg_sets, 0, "cancel does not save anything")
 	ENV.eq(CFG.mode, "steam", "cancel keeps mode")
 	ENV.eq(CFG.language, "uk", "cancel keeps language")
-	-- confirm (result 0) resets every co-op key to defaults and rebuilds live
+	ENV.eq(S.coop_dirty, false, "cancel leaves screen clean")
+	ENV.eq(S.coop_pending, nil, "cancel leaves no pending table")
+	-- confirm (result 0) stages defaults only (native options_display_revert):
+	-- writes nothing until F2 Apply / dialog Apply
 	ENV.call("pause_co_op_menu_revert", 0, 1)
+	ENV.eq(#H.cfg_sets, 0, "confirm stages defaults without writing")
+	ENV.eq(CFG.mode, "steam", "confirm keeps saved mode until Apply")
+	ENV.eq(CFG.stability, "0", "confirm keeps saved stability until Apply")
+	ENV.eq(CFG.loading, "1", "confirm keeps saved loading until Apply")
+	ENV.eq(S.coop_dirty, true, "confirm marks dirty")
+	ENV.eq(S.coop_pending_defaults, true, "confirm marks staged values as defaults")
+	local p = S.coop_pending
+	ENV.truthy(p ~= nil, "confirm creates pending table")
+	ENV.eq(p.mode, "auto", "pending mode default")
+	ENV.eq(p.stability, "1", "pending stability default")
+	ENV.eq(p.loading, "0", "pending loading default")
+	ENV.eq(p.loading_async, "0", "pending async loading default")
+	ENV.eq(p.diagnostics, "0", "pending diagnostics default")
+	ENV.eq(p.verbose, "0", "pending verbose default")
+	ENV.eq(ENV.LIST:get_id(), 11, "staged reset keeps selected setting row")
+	ENV.eq(row(10).label, "МЕРЕЖЕВИЙ РЕЖИМ", "labels follow language after staged reset")
+	ENV.eq(row(10).current_value, 1, "mode row shows staged auto")
+	ENV.eq(row(11).current_value, 2, "stability row shows staged ON")
+	ENV.eq(row(12).current_value, 1, "loading row shows staged OFF")
+	ENV.eq(row(13).current_value, 1, "async row shows staged OFF")
+	ENV.eq(row(14).current_value, 1, "diagnostics row shows staged OFF")
+	ENV.eq(row(15).current_value, 1, "verbose row shows staged OFF")
+	ENV.eq(ENV.HINTBAR.visible, true, "hint bar visible after staged reset")
+	ENV.eq(tip_text(), "Стабільність: збої, розриви, завантаження.", "tooltip kept on stability row after staged reset")
+	-- F2 applies every staged default (all six differ from saved values)
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, 6, "apply writes all six staged defaults")
 	local keys = {}
 	for i = 1, 6 do
-		local s = H.cfg_sets[sets_before + i]
-		ENV.truthy(s ~= nil, "reset save " .. i)
+		local s = H.cfg_sets[i]
 		keys[#keys + 1] = s.key .. "=" .. s.value
 	end
-	ENV.eq(table.concat(keys, ","), "mode=auto,stability=1,loading=0,loading_async=0,diagnostics=0,verbose=0", "reset writes all co-op defaults")
+	ENV.eq(table.concat(keys, ","), "mode=auto,stability=1,loading=0,loading_async=0,diagnostics=0,verbose=0", "reset apply writes all co-op defaults")
 	ENV.eq(CFG.mode, "auto", "mode reset")
 	ENV.eq(CFG.stability, "1", "stability reset")
 	ENV.eq(CFG.loading, "0", "loading reset")
@@ -1481,17 +1643,35 @@ function TESTS.pause_coop_reset_defaults()
 	ENV.eq(CFG.diagnostics, "0", "diagnostics reset")
 	ENV.eq(CFG.verbose, "0", "verbose reset")
 	ENV.eq(CFG.language, "uk", "co-op reset does not touch language (owned by Settings)")
+	ENV.eq(S.coop_dirty, false, "apply clears dirty after reset")
+	ENV.eq(S.coop_pending, nil, "apply clears pending after reset")
+	ENV.eq(S.coop_pending_defaults, false, "apply clears defaults flag after reset")
 	ENV.eq(ENV.LIST:get_id(), 11, "reset keeps selected setting row")
 	ENV.eq(ENV.LIST.drawn[find_row_index(10)].label, "МЕРЕЖЕВИЙ РЕЖИМ", "labels follow language after reset")
-	ENV.eq(ENV.LIST.drawn[find_row_index(11)].current_value, 2, "stability row back ON")
-	ENV.eq(ENV.LIST.drawn[find_row_index(12)].current_value, 1, "loading row back OFF")
-	-- reset save failure warns and mentions sr4fix.ini
+	ENV.eq(row(11).current_value, 2, "stability row back ON")
+	ENV.eq(row(12).current_value, 1, "loading row back OFF")
+	-- failure on staged defaults: only keys differing from saved are written
+	local sets_before_fail = #H.cfg_sets
+	CFG.loading = "1"
+	ENV.call("pause_co_op_menu_gained_focus")
+	ENV.eq(row(12).current_value, 2, "focus rebuild reflects manually saved loading ON")
+	ENV.eq(S.coop_dirty, false, "focus rebuild has no pending edits")
 	CONF.cfg_save_ok = false
 	ENV.LIST:set_selection(find_row_index(12))
 	ENV.call("pause_co_op_menu_button_x")
+	ENV.eq(last_dialog().cb, "pause_co_op_menu_revert", "confirmation opens for reset failure test")
 	ENV.call("pause_co_op_menu_revert", 0, 1)
+	ENV.eq(#H.cfg_sets, sets_before_fail, "staging defaults still writes nothing")
+	ENV.eq(S.coop_pending.loading, "0", "staged default loading OFF")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, sets_before_fail + 1, "failed reset apply attempts only the changed key")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "loading", "failed key is loading")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].value, "0", "failed value is default OFF")
 	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "reset save failure warning")
+	ENV.contains(last_dialog().body, "типові налаштування SR4 Fix", "reset failure keeps defaults wording (uk)")
 	ENV.contains(last_dialog().body, "sr4fix.ini", "reset failure mentions ini")
+	ENV.eq(S.coop_dirty, false, "failed reset apply clears dirty")
+	ENV.eq(S.coop_pending, nil, "failed reset apply clears pending")
 	CONF.cfg_save_ok = true
 	-- non-PC: X does nothing
 	CONF.platform = "PS3"
@@ -1518,13 +1698,19 @@ function TESTS.pause_coop_live_mode_guards()
 	CONF.cfg_save_ok = true
 	CONF.mode_switch_status = 0
 	ENV.call("pause_co_op_menu_init")
-	-- Active co-op session: changing mode is blocked before any cfg_set
+	local S = ENV.getg("Sr4_state")
+	local function row(id)
+		return ENV.LIST.drawn[find_row_index(id)]
+	end
+	-- Active co-op session: changing mode is blocked before any cfg_set (at staging)
 	local before = #H.cfg_sets
 	ENV.LIST:set_selection(find_row_index(10))
 	ENV.call("pause_co_op_menu_nav_right")
 	ENV.eq(#H.cfg_sets, before, "mode change blocked during active co-op (no cfg_set)")
 	ENV.eq(CFG.mode, "steam", "mode value kept during active co-op")
-	ENV.eq(ENV.LIST.drawn[find_row_index(10)].current_value, 2, "mode row snapped back to saved value")
+	ENV.eq(row(10).current_value, 2, "mode row snapped back to saved value")
+	ENV.eq(S.coop_dirty, false, "blocked mode change does not dirty screen")
+	ENV.eq(S.coop_pending, nil, "blocked mode change leaves no pending mode")
 	ENV.eq(ENV.LIST:get_id(), 10, "selection kept on mode row after blocked toggle")
 	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "blocked mode change warning")
 	ENV.contains(last_dialog().body, "co-op session", "blocked mode warning explains co-op session")
@@ -1532,11 +1718,19 @@ function TESTS.pause_coop_live_mode_guards()
 	-- Left on the mode row is blocked the same way
 	ENV.call("pause_co_op_menu_nav_left")
 	ENV.eq(#H.cfg_sets, before, "left on mode row also blocked")
-	-- Other live settings still apply during an active co-op session
+	ENV.eq(S.coop_pending, nil, "blocked left leaves no pending mode")
+	-- Other settings stage during active co-op and apply with F2 without touching mode
 	ENV.LIST:set_selection(find_row_index(11))
 	ENV.call("pause_co_op_menu_nav_left")
-	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "stability", "stability still applies live in co-op")
+	ENV.eq(#H.cfg_sets, before, "stability stages in co-op without immediate write")
+	ENV.eq(S.coop_pending.stability, "0", "stability staged off in co-op")
+	ENV.eq(CFG.stability, "1", "saved stability kept until apply")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, before + 1, "stability applies with F2 in co-op")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "stability", "applied key stability")
 	ENV.eq(H.cfg_sets[#H.cfg_sets].value, "0", "stability toggled off in co-op")
+	ENV.eq(CFG.stability, "0", "saved stability now off")
+	ENV.eq(S.coop_dirty, false, "stability apply clears dirty")
 	-- Reset defaults is blocked while mode ~= auto during an active co-op session
 	before = #H.cfg_sets
 	ENV.LIST:set_selection(find_row_index(11))
@@ -1545,10 +1739,13 @@ function TESTS.pause_coop_live_mode_guards()
 	ENV.call("pause_co_op_menu_revert", 0, 1)
 	ENV.eq(#H.cfg_sets, before, "reset defaults blocked during active co-op (mode change)")
 	ENV.eq(CFG.mode, "steam", "reset blocked keeps mode")
-	ENV.eq(CFG.stability, "0", "reset blocked keeps other values")
+	ENV.eq(CFG.stability, "0", "reset blocked keeps other saved values")
+	ENV.eq(S.coop_dirty, false, "blocked reset leaves no pending edits")
+	ENV.eq(S.coop_pending, nil, "blocked reset leaves no pending table")
 	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "reset blocked warning title")
 	ENV.contains(last_dialog().body, "co-op session", "reset blocked warning explains co-op session")
-	-- Reset defaults is allowed in co-op when mode is already auto
+	-- Reset defaults is allowed in co-op when mode is already auto: confirm
+	-- stages defaults, F2 writes only changed keys
 	CFG.mode = "auto"
 	CFG.loading = "1"
 	ENV.call("pause_co_op_menu_init")
@@ -1556,8 +1753,45 @@ function TESTS.pause_coop_live_mode_guards()
 	ENV.LIST:set_selection(find_row_index(12))
 	ENV.call("pause_co_op_menu_button_x")
 	ENV.call("pause_co_op_menu_revert", 0, 1)
-	ENV.eq(#H.cfg_sets, before + 6, "reset allowed in co-op when mode already auto")
+	ENV.eq(#H.cfg_sets, before, "reset staging allowed in co-op when mode already auto")
+	ENV.eq(S.coop_pending.loading, "0", "loading default staged in co-op")
+	ENV.eq(CFG.loading, "1", "saved loading unchanged before apply")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, before + 2, "co-op reset apply writes only changed default keys")
 	ENV.eq(CFG.loading, "0", "reset loading back OFF")
+	ENV.eq(CFG.stability, "1", "reset stability back ON")
+	ENV.eq(S.coop_dirty, false, "reset apply clears dirty")
+	-- Mode staged outside co-op, then co-op becomes active before F2: mode is
+	-- blocked at apply while other staged keys still apply
+	CONF.coop_active = false
+	CFG.mode = "auto"
+	CFG.stability = "1"
+	CFG.loading = "0"
+	CFG.loading_async = "0"
+	CFG.diagnostics = "0"
+	CFG.verbose = "0"
+	ENV.call("pause_co_op_menu_init")
+	before = #H.cfg_sets
+	ENV.LIST:set_selection(find_row_index(10))
+	ENV.call("pause_co_op_menu_nav_right")
+	ENV.LIST:set_selection(find_row_index(12))
+	ENV.call("pause_co_op_menu_nav_right")
+	ENV.eq(#H.cfg_sets, before, "mode + loading staged outside co-op")
+	ENV.eq(S.coop_pending.mode, "steam", "mode steam staged")
+	ENV.eq(S.coop_pending.loading, "1", "loading 1 staged")
+	CONF.coop_active = true
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, before + 1, "apply during co-op skips blocked mode, writes loading")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "loading", "only non-mode staged key written")
+	ENV.eq(CFG.mode, "auto", "mode kept auto (blocked at apply)")
+	ENV.eq(CFG.loading, "1", "non-mode staged key still applied during co-op")
+	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "apply blocked mode warning title")
+	ENV.eq(last_dialog().args[3], "Sr4_coop_dialog_closed", "blocked apply warning callback")
+	ENV.contains(last_dialog().body, "co-op session", "blocked apply warning explains co-op session")
+	ENV.eq(S.coop_dirty, false, "apply clears dirty after blocked mode")
+	ENV.eq(S.coop_pending, nil, "apply clears pending after blocked mode")
+	ENV.eq(row(10).current_value, 1, "mode row rebuilt saved auto")
+	ENV.eq(row(12).current_value, 2, "loading row rebuilt applied ON")
 	-- Outside co-op: failed live mode switch shows the switch warning, not the save warning
 	CONF.coop_active = false
 	CFG.mode = "auto"
@@ -1567,29 +1801,332 @@ function TESTS.pause_coop_live_mode_guards()
 	CFG.diagnostics = "0"
 	CFG.verbose = "0"
 	ENV.call("pause_co_op_menu_init")
+	before = #H.cfg_sets
 	CONF.cfg_save_ok = false
 	CONF.mode_switch_status = -2
 	ENV.LIST:set_selection(find_row_index(10))
 	ENV.call("pause_co_op_menu_nav_right")
-	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "mode", "mode change attempted outside co-op")
+	ENV.eq(#H.cfg_sets, before, "failed mode switch stage does not write yet")
+	ENV.eq(S.coop_pending.mode, "steam", "mode steam staged before failed apply")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, before + 1, "mode change attempted with F2 outside co-op")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "mode", "attempted key mode")
 	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "mode switch failure warning title")
 	ENV.contains(last_dialog().body, "switch the online mode", "mode switch failure text")
 	ENV.eq(string.find(last_dialog().body, "sr4fix.ini", 1, true), nil, "mode switch failure is not the generic ini warning")
-	ENV.eq(ENV.LIST.drawn[find_row_index(10)].current_value, 1, "failed mode switch row rebuilt to saved auto")
+	ENV.eq(row(10).current_value, 1, "failed mode switch row rebuilt to saved auto")
+	ENV.eq(S.coop_dirty, false, "failed apply clears dirty")
 	-- Generic save failure on a non-mode key still mentions sr4fix.ini
 	CONF.mode_switch_status = 0
 	ENV.LIST:set_selection(find_row_index(11))
 	ENV.call("pause_co_op_menu_nav_left")
+	ENV.eq(#H.cfg_sets, before + 1, "stability stage does not write")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, before + 2, "failed stability apply attempts one write")
 	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "non-mode save failure title")
 	ENV.contains(last_dialog().body, "sr4fix.ini", "non-mode save failure mentions ini")
-	-- Successful live mode switch (status 1, save ok) rebuilds the row live
+	-- Successful live mode switch (status 1, save ok) rebuilds the row live after F2
 	CONF.cfg_save_ok = true
 	CONF.mode_switch_status = 1
 	ENV.LIST:set_selection(find_row_index(10))
 	ENV.call("pause_co_op_menu_nav_right")
+	ENV.eq(#H.cfg_sets, before + 2, "successful mode stage does not write yet")
+	ENV.eq(S.coop_pending.mode, "steam", "mode steam staged")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, before + 3, "F2 attempts mode switch once")
 	ENV.eq(CFG.mode, "steam", "mode saved to steam on live switch OK")
-	ENV.eq(ENV.LIST.drawn[find_row_index(10)].current_value, 2, "mode row shows steam after live switch")
+	ENV.eq(row(10).current_value, 2, "mode row shows steam after live switch")
+	ENV.eq(S.coop_dirty, false, "dirty cleared after live switch")
 	CONF.mode_switch_status = 0
+end
+
+function TESTS.pause_coop_staged_inputs_esc()
+	load_pause()
+	pause_reset_widgets()
+	CONF.steam_mode = false
+	CONF.pc_epicstore = true
+	CONF.steam_available = true
+	CONF.eos_available = true
+	CFG.mode = "auto"
+	CFG.stability = "1"
+	CFG.loading = "0"
+	CFG.loading_async = "0"
+	CFG.diagnostics = "0"
+	CFG.verbose = "0"
+	CFG.language = "auto"
+	ENV.call("pause_co_op_menu_init")
+	local S = ENV.getg("Sr4_state")
+	-- PC init registers native Display-style apply inputs: F2 scancode 60
+	-- {false, 60} and gamepad_y, next to the normal menu inputs.
+	local applies = {}
+	for _, i in ipairs(H.inputs) do
+		if i.fn == "pause_co_op_menu_apply" then applies[#applies + 1] = i end
+	end
+	ENV.eq(#applies, 2, "PC init registers exactly two apply inputs")
+	ENV.eq(applies[1].ev, "scancode", "apply input 1 is scancode")
+	ENV.eq(applies[1].pri, 50, "apply scancode priority 50")
+	ENV.eq(applies[1].extra[1], false, "apply scancode repeat flag false")
+	ENV.eq(applies[1].extra[2], 60, "apply scancode F2 keycode 60")
+	ENV.eq(applies[2].ev, "gamepad_y", "apply input 2 is gamepad_y")
+	ENV.eq(applies[2].pri, 50, "apply gamepad_y priority 50")
+	ENV.truthy(ENV.find_input("pause_co_op_menu_button_a") ~= nil, "select input still registered")
+	ENV.truthy(ENV.find_input("pause_co_op_menu_button_b") ~= nil, "back input still registered")
+	ENV.truthy(ENV.find_input("pause_co_op_menu_button_x") ~= nil, "PC alt_select input registered")
+	ENV.eq(ENV.getg("In_pause_menu"), true, "pause instance active")
+
+	-- Clean Esc (dirty == false) leaves immediately: no dialog, List:button_b,
+	-- cleanup, native slide-out active anchors and pop.
+	ENV.call("pause_co_op_menu_button_b")
+	ENV.eq(#H.dialogs, 0, "clean Esc opens no dialog")
+	ENV.eq(H.list_button_b, 1, "clean Esc calls List:button_b once")
+	ENV.eq(S.coop_active, false, "clean Esc cleans up screen")
+	ENV.eq(S.coop_dirty, false, "clean Esc leaves clean state")
+	ENV.eq(S.coop_pending, nil, "clean Esc leaves no pending")
+	ENV.eq(S.coop_pending_defaults, false, "clean Esc leaves no defaults flag")
+	ENV.eq(#H.transitions, 1, "clean Esc adds one transition")
+	ENV.truthy(ENV.has_transition("pop", 1), "clean Esc pops screen")
+	ENV.eq(ENV.tween_value("screen_slide_out_twn2", "start_value", 2), 140, "leave sets list slide-out active anchor 140")
+	ENV.eq(ENV.tween_value("screen_slide_out_twn3", "start_value", 2), 83, "leave sets header slide-out active anchor 83")
+	ENV.eq(ENV.tween_value("back_in_twn2", "start_value", 2), 267, "cleanup restored back_in list rest anchor")
+	ENV.eq(ENV.tween_value("screen_slide_in_twn2", "start_value", 2), 267, "cleanup restored slide_in list rest anchor")
+	ENV.eq(ENV.tween_value("screen_slide_in_twn3", "start_value", 2), 210, "cleanup restored slide_in header rest anchor")
+
+	-- Dirty Esc opens the native Display unsaved-changes dialog.
+	ENV.call("pause_co_op_menu_init")
+	local sets_before = #H.cfg_sets
+	ENV.LIST:set_selection(find_row_index(11))
+	ENV.call("pause_co_op_menu_nav_left")
+	ENV.eq(S.coop_dirty, true, "staged edit marks dirty")
+	ENV.eq(S.coop_pending.stability, "0", "staged stability OFF")
+	ENV.eq(#H.cfg_sets, sets_before, "staging writes nothing")
+	ENV.call("pause_co_op_menu_button_b")
+	ENV.eq(#H.dialogs, 1, "dirty Esc opens unsaved-changes dialog")
+	local d = last_dialog()
+	ENV.eq(d.title, "MENU_CHANGES_MADE_TITLE", "dialog title tag")
+	ENV.eq(d.body, "MENU_CHANGES_MADE_BODY", "dialog body tag")
+	ENV.truthy(d.options ~= nil, "dialog options present")
+	ENV.eq(#d.options, 3, "dialog has three options")
+	ENV.eq(d.options[1], "PLT_MENU_APPLY", "dialog option 1 Apply")
+	ENV.eq(d.options[2], "MENU_DISCARD", "dialog option 2 Discard")
+	ENV.eq(d.options[3], "CONTROL_CANCEL", "dialog option 3 Cancel")
+	ENV.eq(d.cb, "pause_co_op_menu_accept_cancel", "dialog callback")
+	ENV.eq(d.default_result, 2, "dialog default result Cancel (2)")
+	ENV.eq(d.priority, DIALOG_PRIORITY_SYSTEM_CRITICAL, "dialog priority system critical")
+	ENV.eq(d.open[7], false, "dialog arg 7 false")
+	ENV.eq(d.open[9], false, "dialog arg 9 false")
+	ENV.eq(d.open[10], false, "dialog arg 10 false")
+	ENV.eq(d.open[12], 2, "dialog arg 12 is 2 (native Display call shape)")
+	ENV.eq(H.events[#H.events].name, "dialog_open", "dialog open event recorded")
+	ENV.eq(#H.cfg_sets, sets_before, "opening dialog writes nothing")
+	ENV.eq(S.coop_active, true, "dialog leaves screen active")
+	ENV.eq(S.coop_dirty, true, "dialog leaves dirty flag")
+	ENV.eq(S.coop_pending.stability, "0", "dialog leaves staged value")
+	ENV.eq(S.coop_pending_defaults, false, "manual staged edit not marked defaults")
+
+	-- Result 2 Cancel: stay with staged changes untouched.
+	ENV.call("pause_co_op_menu_accept_cancel", 2, 0)
+	ENV.eq(S.coop_active, true, "Cancel stays on screen")
+	ENV.eq(S.coop_dirty, true, "Cancel keeps dirty")
+	ENV.eq(S.coop_pending.stability, "0", "Cancel keeps staged value")
+	ENV.eq(H.list_button_b or 0, 1, "Cancel does not call List:button_b")
+	ENV.eq(#H.transitions, 1, "Cancel does not add transitions")
+	ENV.eq(#H.cfg_sets, sets_before, "Cancel writes nothing")
+
+	-- Result 1 Discard: leave without writing, cleanup clears staging.
+	ENV.call("pause_co_op_menu_button_b")
+	ENV.eq(#H.dialogs, 2, "dirty Esc reopens dialog after Cancel")
+	ENV.call("pause_co_op_menu_accept_cancel", 1, 0)
+	ENV.eq(#H.cfg_sets, sets_before, "Discard writes nothing")
+	ENV.eq(CFG.stability, "1", "Discard keeps saved stability")
+	ENV.eq(S.coop_active, false, "Discard cleans up screen")
+	ENV.eq(S.coop_dirty, false, "Discard cleanup clears dirty")
+	ENV.eq(S.coop_pending, nil, "Discard cleanup clears pending")
+	ENV.eq(H.list_button_b, 2, "Discard calls List:button_b once")
+	ENV.eq(#H.transitions, 2, "Discard adds one transition")
+	ENV.eq(H.transitions[#H.transitions][1], "pop", "Discard transition is pop")
+
+	-- Result 0 Apply success: write staged key once, cleanup and leave.
+	ENV.call("pause_co_op_menu_init")
+	ENV.LIST:set_selection(find_row_index(11))
+	ENV.call("pause_co_op_menu_nav_left")
+	ENV.call("pause_co_op_menu_button_b")
+	ENV.call("pause_co_op_menu_accept_cancel", 0, 0)
+	ENV.eq(#H.cfg_sets, sets_before + 1, "dialog Apply writes staged stability once")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "stability", "dialog Apply key stability")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].value, "0", "dialog Apply value OFF")
+	ENV.eq(CFG.stability, "0", "dialog Apply updates saved stability")
+	ENV.eq(S.coop_active, false, "dialog Apply cleans up and leaves")
+	ENV.eq(S.coop_dirty, false, "dialog Apply clears dirty")
+	ENV.eq(S.coop_pending, nil, "dialog Apply clears pending")
+	ENV.eq(H.list_button_b, 3, "dialog Apply calls List:button_b once")
+	ENV.eq(#H.transitions, 3, "dialog Apply adds one transition")
+	ENV.eq(H.transitions[#H.transitions][1], "pop", "dialog Apply transition is pop")
+
+	-- Result 0 Apply failure: write attempted, warning shown, refresh rows and
+	-- stay on screen (no pop / no List:button_b).
+	CFG.stability = "1"
+	ENV.call("pause_co_op_menu_init")
+	ENV.LIST:set_selection(find_row_index(11))
+	ENV.call("pause_co_op_menu_nav_left")
+	CONF.cfg_save_ok = false
+	local sets_before_fail = #H.cfg_sets
+	ENV.call("pause_co_op_menu_button_b")
+	ENV.call("pause_co_op_menu_accept_cancel", 0, 0)
+	ENV.eq(#H.cfg_sets, sets_before_fail + 1, "failed dialog Apply attempts one write")
+	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "failed dialog Apply shows warning")
+	ENV.contains(last_dialog().body, "Could not save the SR4 Fix setting", "failed dialog Apply warning text")
+	ENV.eq(last_dialog().args[3], "Sr4_coop_dialog_closed", "failed dialog Apply warning callback")
+	ENV.eq(S.coop_active, true, "failed dialog Apply stays on screen")
+	ENV.eq(S.coop_dirty, false, "failed dialog Apply clears dirty")
+	ENV.eq(S.coop_pending, nil, "failed dialog Apply clears pending")
+	ENV.eq(ENV.LIST.drawn[find_row_index(11)].current_value, 2, "failed dialog Apply rebuilds saved row value")
+	ENV.eq(H.list_button_b, 3, "failed dialog Apply does not call List:button_b")
+	ENV.eq(#H.transitions, 3, "failed dialog Apply does not pop screen")
+	CONF.cfg_save_ok = true
+	-- Screen remains usable: clean Esc now leaves directly without dialog.
+	local dialogs_after_fail = #H.dialogs
+	ENV.call("pause_co_op_menu_button_b")
+	ENV.eq(#H.dialogs, dialogs_after_fail, "clean Esc after failed apply opens no dialog")
+	ENV.eq(S.coop_active, false, "clean Esc after failed apply leaves")
+
+	-- Non-PC init registers no PC-only X/F2/Y inputs and no settings rows.
+	CONF.platform = "PS3"
+	pause_reset_widgets()
+	ENV.clear_events()
+	ENV.call("pause_co_op_menu_init")
+	ENV.eq(ENV.find_input("pause_co_op_menu_apply"), nil, "non-PC registers no apply input")
+	ENV.eq(ENV.find_input("pause_co_op_menu_button_x"), nil, "non-PC registers no alt_select input")
+	ENV.eq(find_row_index(10), nil, "non-PC build has no co-op settings rows")
+	ENV.eq(#H.inputs, 6, "non-PC init registers only the six native inputs")
+end
+
+function TESTS.pause_coop_staged_preservation()
+	load_pause()
+	pause_reset_widgets()
+	CONF.steam_mode = false
+	CONF.pc_epicstore = true
+	CONF.steam_available = true
+	CONF.eos_available = true
+	CFG.mode = "auto"
+	CFG.stability = "1"
+	CFG.loading = "0"
+	CFG.loading_async = "0"
+	CFG.diagnostics = "0"
+	CFG.verbose = "0"
+	CFG.language = "auto"
+	ENV.call("pause_co_op_menu_init")
+	local S = ENV.getg("Sr4_state")
+	local function row(id)
+		return ENV.LIST.drawn[find_row_index(id)]
+	end
+	-- Stage two values.
+	ENV.LIST:set_selection(find_row_index(11))
+	ENV.call("pause_co_op_menu_nav_left")
+	ENV.LIST:set_selection(find_row_index(12))
+	ENV.call("pause_co_op_menu_nav_right")
+	ENV.eq(S.coop_dirty, true, "staged edits mark dirty")
+	ENV.eq(S.coop_pending.stability, "0", "staged stability OFF")
+	ENV.eq(S.coop_pending.loading, "1", "staged loading ON")
+	ENV.eq(#H.cfg_sets, 0, "staging writes nothing")
+	-- gained_focus rebuild keeps staged values and dirty flag.
+	ENV.call("pause_co_op_menu_gained_focus")
+	ENV.eq(S.coop_dirty, true, "gained_focus keeps dirty")
+	ENV.eq(S.coop_pending_defaults, false, "gained_focus keeps non-defaults source")
+	ENV.eq(S.coop_pending.stability, "0", "gained_focus keeps staged stability")
+	ENV.eq(S.coop_pending.loading, "1", "gained_focus keeps staged loading")
+	ENV.eq(#H.cfg_sets, 0, "gained_focus writes nothing")
+	ENV.eq(row(11).current_value, 1, "gained_focus row shows staged stability OFF")
+	ENV.eq(row(12).current_value, 2, "gained_focus row shows staged loading ON")
+
+	-- Live language refresh rebuild keeps staged values, selection and labels.
+	ENV.LIST:set_selection(find_row_index(11))
+	local sel_before = ENV.LIST:get_selection()
+	ENV.clear_events()
+	CFG.language = "uk"
+	ENV.call("Sr4_coop_loc_refresh")
+	ENV.eq(S.coop_dirty, true, "loc_refresh keeps dirty")
+	ENV.eq(S.coop_pending.stability, "0", "loc_refresh keeps staged stability")
+	ENV.eq(S.coop_pending.loading, "1", "loc_refresh keeps staged loading")
+	ENV.eq(#H.cfg_sets, 0, "loc_refresh writes nothing")
+	ENV.eq(ENV.LIST:get_selection(), sel_before, "loc_refresh preserves selection index")
+	ENV.eq(ENV.LIST:get_id(), 11, "loc_refresh keeps stability row selected")
+	ENV.eq(row(11).label, "ПАТЧІ СТАБІЛЬНОСТІ", "loc_refresh rebuilds UK labels")
+	ENV.eq(row(11).current_value, 1, "loc_refresh row shows staged stability OFF")
+	ENV.eq(row(12).label, "ПАТЧІ ЗАВАНТАЖЕННЯ", "loc_refresh rebuilds UK loading label")
+	ENV.eq(row(12).current_value, 2, "loc_refresh row shows staged loading ON")
+	ENV.contains(tip_text(), "Стабільність", "loc_refresh tooltip uses UK description")
+	ENV.eq(#ENV.HINTBAR.hints, 3, "loc_refresh restores staged-row hints")
+	ENV.eq(ENV.HINTBAR.hints[3][2], "PLT_MENU_APPLY", "loc_refresh keeps Apply hint")
+
+	-- Kick rebuild keeps staged values and dirty flag.
+	ENV.LIST:set_selection(find_row_index(12))
+	local draws_before_kick = #H.draws
+	ENV.call("pause_co_op_kick_complete", true)
+	ENV.eq(#H.draws, draws_before_kick + 1, "kick rebuild redraws once")
+	ENV.eq(S.coop_dirty, true, "kick rebuild keeps dirty")
+	ENV.eq(S.coop_pending.stability, "0", "kick rebuild keeps staged stability")
+	ENV.eq(S.coop_pending.loading, "1", "kick rebuild keeps staged loading")
+	ENV.eq(#H.cfg_sets, 0, "kick rebuild writes nothing")
+	ENV.eq(row(11).current_value, 1, "kick rebuild row shows staged stability OFF")
+	ENV.eq(row(12).current_value, 2, "kick rebuild row shows staged loading ON")
+
+	-- F2 apply writes only the two staged keys in canonical order.
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, 2, "F2 apply writes only staged keys")
+	ENV.eq(H.cfg_sets[1].key, "stability", "apply key 1 stability")
+	ENV.eq(H.cfg_sets[1].value, "0", "apply value 1 stability OFF")
+	ENV.eq(H.cfg_sets[2].key, "loading", "apply key 2 loading")
+	ENV.eq(H.cfg_sets[2].value, "1", "apply value 2 loading ON")
+	ENV.eq(CFG.stability, "0", "saved stability updated")
+	ENV.eq(CFG.loading, "1", "saved loading updated")
+	ENV.eq(S.coop_dirty, false, "apply clears dirty")
+	ENV.eq(S.coop_pending, nil, "apply clears pending")
+	ENV.eq(S.coop_pending_defaults, false, "apply clears defaults flag")
+	ENV.eq(row(11).current_value, 1, "applied row stability OFF")
+	ENV.eq(row(12).current_value, 2, "applied row loading ON")
+	ENV.eq(row(11).label, "ПАТЧІ СТАБІЛЬНОСТІ", "applied rows keep UK labels")
+
+	-- cleanup resets staged defaults too.
+	ENV.LIST:set_selection(find_row_index(11))
+	ENV.call("pause_co_op_menu_button_x")
+	ENV.call("pause_co_op_menu_revert", 0, 1)
+	ENV.eq(S.coop_dirty, true, "staged defaults mark dirty")
+	ENV.eq(S.coop_pending_defaults, true, "staged defaults mark defaults flag")
+	ENV.eq(S.coop_pending.stability, "1", "staged defaults stability ON")
+	ENV.call("pause_co_op_menu_cleanup")
+	ENV.eq(S.coop_active, false, "cleanup clears active")
+	ENV.eq(S.coop_dirty, false, "cleanup clears dirty")
+	ENV.eq(S.coop_pending, nil, "cleanup clears pending")
+	ENV.eq(S.coop_pending_defaults, false, "cleanup clears defaults flag")
+
+	-- re-init resets dirty/pending and rebuilds rows from saved values.
+	ENV.call("pause_co_op_menu_init")
+	ENV.LIST:set_selection(find_row_index(11))
+	ENV.call("pause_co_op_menu_nav_right")
+	ENV.eq(S.coop_dirty, true, "staged edit before re-init")
+	ENV.eq(S.coop_pending.stability, "1", "staged stability ON before re-init")
+	local sets_before_reinit = #H.cfg_sets
+	ENV.call("pause_co_op_menu_init")
+	ENV.eq(S.coop_dirty, false, "re-init resets dirty")
+	ENV.eq(S.coop_pending, nil, "re-init resets pending")
+	ENV.eq(S.coop_pending_defaults, false, "re-init resets defaults flag")
+	ENV.eq(#H.cfg_sets, sets_before_reinit, "re-init writes nothing")
+	ENV.eq(row(11).current_value, 1, "re-init row shows saved stability OFF")
+
+	-- Mouse hint 3 runs the same apply path for a changed staged value.
+	ENV.LIST:set_selection(find_row_index(11))
+	ENV.call("pause_co_op_menu_nav_right")
+	ENV.eq(S.coop_pending.stability, "1", "staged stability ON for mouse apply")
+	ENV.eq(#H.cfg_sets, sets_before_reinit, "staging before mouse apply writes nothing")
+	ENV.hint_targets[777] = 3
+	ENV.call("pause_co_op_menu_mouse_click", 0, 777)
+	ENV.eq(#H.cfg_sets, sets_before_reinit + 1, "mouse hint 3 applies staged stability once")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "stability", "mouse apply key stability")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].value, "1", "mouse apply value ON")
+	ENV.eq(CFG.stability, "1", "mouse apply updates saved stability")
+	ENV.eq(S.coop_dirty, false, "mouse apply clears dirty")
+	ENV.eq(S.coop_pending, nil, "mouse apply clears pending")
+	ENV.eq(row(11).current_value, 2, "mouse apply rebuilds row ON")
 end
 
 function TESTS.pause_coop_invite_transitions()
@@ -1666,8 +2203,11 @@ function TESTS.pause_coop_invite_transitions()
 	ENV.eq(S.coop_tip_h, tip_h, "tooltip handle kept across invite roundtrip")
 	ENV.truthy(tip_visible(), "gained_focus shows tooltip for restored cfg row")
 	ENV.contains(tip_text(), "Stability patches", "gained_focus refreshes tooltip text")
-	ENV.eq(#ENV.HINTBAR.hints, 2, "gained_focus refreshes hints (B+X)")
+	ENV.eq(#ENV.HINTBAR.hints, 3, "gained_focus refreshes hints (B+X+Apply)")
 	ENV.eq(ENV.HINTBAR.hints[2][1], CTRL_BUTTON_X, "gained_focus X hint")
+	ENV.eq(ENV.HINTBAR.hints[3][1], CTRL_BUTTON_Y, "gained_focus Y apply hint")
+	ENV.eq(ENV.HINTBAR.hints[3][2], "PLT_MENU_APPLY", "gained_focus apply hint tag")
+	ENV.eq(ENV.HINTBAR.hints[3][3], "F2", "gained_focus apply hint key F2")
 	ENV.truthy(#H.mouse_adds > madds_before, "gained_focus rebinds mouse inputs")
 	-- stale saved selection clamps to last row
 	S.coop_last_sel = 99
@@ -1777,8 +2317,11 @@ function TESTS.pause_coop_main_menu_unaffected()
 	ENV.LIST:set_selection(find_row_index(10))
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 11, "main-menu nav works on settings")
-	ENV.eq(#ENV.HINTBAR.hints, 2, "main-menu cfg row shows B + X")
+	ENV.eq(#ENV.HINTBAR.hints, 3, "main-menu cfg row shows B + X + Apply")
 	ENV.eq(ENV.HINTBAR.hints[2][1], CTRL_BUTTON_X, "main-menu cfg row X hint")
+	ENV.eq(ENV.HINTBAR.hints[3][1], CTRL_BUTTON_Y, "main-menu cfg row Y apply hint")
+	ENV.eq(ENV.HINTBAR.hints[3][2], "PLT_MENU_APPLY", "main-menu cfg row apply hint tag")
+	ENV.eq(ENV.HINTBAR.hints[3][3], "F2", "main-menu cfg row apply hint key F2")
 	ENV.eq(prop1("logged_in_text", "visible"), true, "logged_in_text shown on cfg row")
 	ENV.eq(prop1("logged_in_text", "word_wrap"), true, "logged_in_text word_wrap enabled")
 	ENV.eq(prop1("logged_in_text", "wrap_width"), 830, "logged_in_text wrap_width 830")
@@ -1812,7 +2355,7 @@ function TESTS.pause_coop_main_menu_unaffected()
 	ENV.call("pause_co_op_menu_nav_up")
 	ENV.eq(ENV.LIST:get_id(), 10, "main-menu nav_up to mode row")
 	ENV.eq(prop1("logged_in_text", "visible"), true, "mode cfg row shows native description")
-	ENV.eq(ENV.obj_prop("logged_in_text", "text_tag")[1], "Online mode: auto, Steam or EOS. Applies immediately.",
+	ENV.eq(ENV.obj_prop("logged_in_text", "text_tag")[1], "Online mode: auto, Steam or EOS.",
 		"mode description written into native slot")
 	ENV.call("pause_co_op_menu_nav_up")
 	ENV.eq(ENV.LIST:get_id(), 7, "main-menu nav_up to non-setting disable-xplay row")
@@ -1919,16 +2462,19 @@ function TESTS.localization_pause_uk()
 	ENV.eq(ENV.LIST:get_id(), 10, "mode row selected")
 	ENV.truthy(tip_visible(), "uk pause tooltip visible on cfg row")
 	ENV.contains(tip_text(), "Мережевий режим", "uk mode description")
-	ENV.contains(tip_text(), "Діє одразу", "uk mode applies-immediately notice")
+	ENV.eq(string.find(tip_text(), "Діє одразу", 1, true), nil, "uk mode description no longer says applies immediately")
+	ENV.contains(tip_text(), "EOS", "uk mode description lists modes")
 	ENV.eq(string.find(tip_text(), "[Esc]", 1, true), nil, "uk tooltip has no custom Back legend")
 	ENV.eq(string.find(tip_text(), "[X]", 1, true), nil, "uk tooltip has no custom Reset legend")
 	ENV.eq(ENV.HEADER.crumb, nil, "uk pause tooltip leaves header crumb untouched")
 	ENV.eq(ENV.HINTBAR.visible, true, "uk native hint bar visible")
-	ENV.eq(#ENV.HINTBAR.hints, 2, "uk cfg row native hints B + X")
+	ENV.eq(#ENV.HINTBAR.hints, 3, "uk cfg row native hints B + X + Apply")
+	ENV.eq(ENV.HINTBAR.hints[3][1], CTRL_BUTTON_Y, "uk cfg row apply hint Y")
+	ENV.eq(ENV.HINTBAR.hints[3][2], "PLT_MENU_APPLY", "uk cfg row apply hint tag")
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.truthy(tip_visible(), "uk stability tooltip visible")
 	ENV.contains(tip_text(), "Стабільність", "uk stability description")
-	ENV.eq(#ENV.HINTBAR.hints, 2, "hints unaffected by language")
+	ENV.eq(#ENV.HINTBAR.hints, 3, "hints unaffected by language")
 	-- switch uk -> auto (done in Settings -> SR4 FIX) and rebuild on focus
 	CFG.language = "auto"
 	ENV.getg("Sr4_state").coop_last_sel = find_row_index(11)
@@ -4001,6 +4547,10 @@ function TESTS.pause_coop_issue10_draws()
 	CONF.eos_available = true
 	CFG.mode = "auto"
 	CFG.stability = "1"
+	CFG.loading = "0"
+	CFG.loading_async = "0"
+	CFG.diagnostics = "0"
+	CFG.verbose = "0"
 	ENV.simulate_intro_anim = true
 	-- Every co-op (re)draw goes through Sr4_coop_redraw: set_properties(...,
 	-- true) to include the scrollbar width, then draw_items(..., 10) with the
@@ -4021,12 +4571,13 @@ function TESTS.pause_coop_issue10_draws()
 		ENV.truthy(draw_idx ~= nil, label .. " draw_items recorded")
 		ENV.eq(H.order[draw_idx - 1], "set_properties", label .. " set_properties precedes draw_items")
 	end
+	local S = ENV.getg("Sr4_state")
 	ENV.call("pause_co_op_menu_init")
 	check_redraw("coop init")
 	ENV.eq(ENV.LIST.intro_anim, true, "coop init still animates in simulation")
 	ENV.LIST:finish_intro_anim()
-	-- 12 rapid co-op cfg switches: every press writes once and redraws with
-	-- native default animation while including scrollbar width.
+	-- 12 rapid co-op cfg changes stage values without writing or redrawing the
+	-- list (native Display staging): no per-press animation work / lag.
 	ENV.LIST:set_selection(find_row_index(11))
 	ENV.eq(ENV.LIST:get_id(), 11, "stability row selected")
 	local sets_before = #H.cfg_sets
@@ -4034,24 +4585,55 @@ function TESTS.pause_coop_issue10_draws()
 	for i = 1, 12 do
 		local want_on = (i % 2 == 0)
 		ENV.call("pause_co_op_menu_nav_left")
-		ENV.eq(#H.cfg_sets, sets_before + i, "coop toggle " .. i .. " writes exactly once")
-		ENV.eq(H.cfg_sets[#H.cfg_sets].key, "stability", "coop toggle " .. i .. " key")
-		ENV.eq(H.cfg_sets[#H.cfg_sets].value, want_on and "1" or "0", "coop toggle " .. i .. " value")
-		ENV.eq(CFG.stability, want_on and "1" or "0", "coop toggle " .. i .. " cfg updated")
-		ENV.eq(ENV.LIST.drawn[find_row_index(11)].current_value, want_on and 2 or 1, "coop toggle " .. i .. " row redrawn")
-		ENV.eq(#H.draws, redraws_before + i, "coop toggle " .. i .. " one redraw")
-		check_redraw("coop toggle " .. i)
-		ENV.LIST:finish_intro_anim()
-		ENV.eq(ENV.LIST:get_id(), 11, "coop toggle " .. i .. " keeps selection on stability")
-		ENV.eq(ENV.LIST:get_selection(), find_row_index(11), "coop toggle " .. i .. " selection index")
+		ENV.eq(#H.cfg_sets, sets_before, "coop stage " .. i .. " writes nothing")
+		ENV.eq(CFG.stability, "1", "coop stage " .. i .. " keeps saved stability")
+		ENV.eq(S.coop_pending.stability, want_on and "1" or "0", "coop stage " .. i .. " pending value")
+		ENV.eq(S.coop_dirty, true, "coop stage " .. i .. " dirty flag")
+		ENV.eq(#H.draws, redraws_before, "coop stage " .. i .. " redraws nothing")
+		ENV.eq(ENV.LIST:get_id(), 11, "coop stage " .. i .. " keeps selection on stability")
 	end
-	-- reset defaults redraw uses the same native redraw pattern
+	-- After 12 presses the staged value equals the saved one: F2 Apply writes
+	-- nothing but rebuilds once with the native redraw pattern.
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, sets_before, "F2 with staged value == saved writes nothing")
+	ENV.eq(#H.draws, redraws_before + 1, "F2 rebuild redraws once")
+	check_redraw("coop apply unchanged")
+	ENV.eq(S.coop_dirty, false, "F2 apply clears dirty")
+	ENV.eq(S.coop_pending, nil, "F2 apply clears pending")
+	ENV.LIST:finish_intro_anim()
+	ENV.eq(ENV.LIST:get_id(), 11, "F2 apply keeps selection on stability")
+	-- One staged change + F2: exactly one write and one native-pattern redraw.
+	local redraws_before_apply = #H.draws
+	ENV.call("pause_co_op_menu_nav_left")
+	ENV.eq(#H.cfg_sets, sets_before, "single staged toggle writes nothing")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, sets_before + 1, "F2 apply writes the staged toggle once")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].key, "stability", "applied toggle key")
+	ENV.eq(H.cfg_sets[#H.cfg_sets].value, "0", "applied toggle value")
+	ENV.eq(CFG.stability, "0", "applied toggle updates cfg")
+	ENV.eq(ENV.LIST.drawn[find_row_index(11)].current_value, 1, "applied toggle row shows OFF")
+	ENV.eq(#H.draws, redraws_before_apply + 1, "apply redraws once")
+	check_redraw("coop apply changed")
+	ENV.LIST:finish_intro_anim()
+	ENV.eq(ENV.LIST:get_id(), 11, "apply keeps selection on stability")
+	ENV.eq(ENV.LIST:get_selection(), find_row_index(11), "apply selection index")
+	-- reset defaults staging + apply redraw uses the same native redraw pattern
 	ENV.clear_events()
 	ENV.LIST:set_selection(find_row_index(11))
 	ENV.call("pause_co_op_menu_revert", 0, 1)
+	ENV.eq(#H.cfg_sets, 0, "coop reset staging writes nothing")
+	ENV.eq(CFG.stability, "0", "coop reset keeps saved stability until apply")
+	ENV.eq(S.coop_pending.stability, "1", "coop reset stages stability ON")
+	check_redraw("coop reset stage")
+	ENV.eq(ENV.LIST:get_id(), 11, "coop reset stage keeps stability row selected")
+	ENV.LIST:finish_intro_anim()
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, 1, "coop reset apply writes only changed default")
+	ENV.eq(H.cfg_sets[1].value, "1", "coop reset apply writes stability ON")
 	ENV.eq(CFG.stability, "1", "coop reset restores stability default")
-	check_redraw("coop reset")
-	ENV.eq(ENV.LIST:get_id(), 11, "coop reset keeps stability row selected")
+	check_redraw("coop reset apply")
+	ENV.eq(ENV.LIST:get_id(), 11, "coop reset apply keeps stability row selected")
+	ENV.LIST:finish_intro_anim()
 	-- kick_complete redraw uses the same pattern
 	CONF.coop_active = true
 	ENV.call("pause_co_op_menu_init")
@@ -4083,12 +4665,12 @@ function TESTS.pause_coop_dialog_info()
 	CONF.pc_epicstore = true
 	CONF.steam_available = true
 	CONF.eos_available = true
-	CFG.mode = "auto"
-	CFG.stability = "1"
-	CFG.loading = "0"
-	CFG.loading_async = "0"
-	CFG.diagnostics = "0"
-	CFG.verbose = "0"
+	CFG.mode = "steam"
+	CFG.stability = "0"
+	CFG.loading = "1"
+	CFG.loading_async = "1"
+	CFG.diagnostics = "1"
+	CFG.verbose = "1"
 	ENV.call("pause_co_op_menu_init")
 	local S = ENV.getg("Sr4_state")
 	local tip_h = tip_handle()
@@ -4114,7 +4696,7 @@ function TESTS.pause_coop_dialog_info()
 	ENV.eq(ENV.LIST:get_id(), 10, "mode row selected")
 	ENV.truthy(tip_visible(), "mode row shows native tooltip")
 	local mode_info = tip_text()
-	ENV.eq(mode_info, "Online mode: auto, Steam or EOS. Applies immediately.", "coop mode description EN")
+	ENV.eq(mode_info, "Online mode: auto, Steam or EOS.", "coop mode description EN")
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 11, "stability row selected")
 	ENV.truthy(tip_visible(), "stability row shows native tooltip")
@@ -4136,16 +4718,22 @@ function TESTS.pause_coop_dialog_info()
 	-- cancel callback keeps everything untouched (refresh restores tooltip)
 	ENV.call("pause_co_op_menu_revert", 1, 1)
 	ENV.eq(#H.cfg_sets, 0, "cancel writes nothing")
+	ENV.eq(S.coop_dirty, false, "cancel leaves screen clean")
+	ENV.eq(S.coop_pending_defaults, false, "cancel creates no defaults staging")
 	ENV.eq(tip_visible(), true, "cancel keeps tooltip visible")
 	ENV.eq(tip_text(), stab_info, "cancel restores current row tooltip")
 	ENV.eq(ENV.coop_info(), nil, "cancel writes no overlay")
 	ENV.eq(has_coop_info_event(), false, "cancel emits no overlay event")
-	-- confirm callback resets values, rebuilds and refreshes tooltip for kept row
+	-- confirm callback stages defaults, rebuilds and refreshes tooltip for kept
+	-- row; nothing is written until F2 Apply (native Display restore defaults).
 	ENV.clear_events()
 	ENV.call("pause_co_op_menu_button_x")
 	ENV.call("pause_co_op_menu_revert", 0, 1)
-	ENV.eq(CFG.mode, "auto", "confirm resets mode")
-	ENV.eq(#H.cfg_sets, 6, "confirm resets six settings")
+	ENV.eq(#H.cfg_sets, 0, "confirm stages defaults without writing")
+	ENV.eq(S.coop_dirty, true, "confirm marks screen dirty")
+	ENV.eq(S.coop_pending_defaults, true, "confirm marks staged defaults")
+	ENV.eq(CFG.mode, "steam", "confirm keeps saved mode until apply")
+	ENV.eq(CFG.stability, "0", "confirm keeps saved stability until apply")
 	ENV.eq(ENV.LIST:get_id(), 11, "confirm keeps stability row selected")
 	ENV.eq(tip_visible(), true, "confirm keeps tooltip visible")
 	ENV.eq(tip_text(), stab_info, "confirm restores tooltip after rebuild")
@@ -4160,12 +4748,30 @@ function TESTS.pause_coop_dialog_info()
 		end
 	end
 	ENV.truthy(redraw_events >= 1, "confirm reset redrew list")
-	-- apply failure: redraw/refresh tooltip, then warning dialog with callback
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, 6, "F2 apply writes the six staged defaults")
+	ENV.eq(CFG.mode, "auto", "apply resets mode")
+	ENV.eq(CFG.stability, "1", "apply resets stability")
+	ENV.eq(CFG.loading, "0", "apply resets loading")
+	ENV.eq(CFG.loading_async, "0", "apply resets loading_async")
+	ENV.eq(CFG.diagnostics, "0", "apply resets diagnostics")
+	ENV.eq(CFG.verbose, "0", "apply resets verbose")
+	ENV.eq(S.coop_dirty, false, "apply clears dirty after reset")
+	ENV.eq(S.coop_pending, nil, "apply clears pending after reset")
+	ENV.eq(S.coop_pending_defaults, false, "apply clears defaults flag")
+	ENV.eq(ENV.LIST:get_id(), 11, "apply keeps stability row selected")
+	ENV.eq(tip_visible(), true, "apply keeps tooltip visible")
+	ENV.eq(tip_text(), stab_info, "apply keeps stability tooltip")
+	-- apply failure on staged non-mode change: redraw/refresh tooltip, then
+	-- warning dialog with callback
 	CONF.cfg_save_ok = false
 	ENV.clear_events()
 	ENV.call("pause_co_op_menu_nav_left")
-	ENV.eq(#H.cfg_sets, 1, "failed co-op toggle attempts one write")
-	ENV.eq(#H.dialogs, 1, "failed co-op toggle shows warning")
+	ENV.eq(#H.cfg_sets, 0, "failed toggle stage writes nothing")
+	ENV.eq(S.coop_pending.stability, "0", "failed toggle pending OFF")
+	ENV.call("pause_co_op_menu_apply")
+	ENV.eq(#H.cfg_sets, 1, "failed co-op apply attempts one write")
+	ENV.eq(#H.dialogs, 1, "failed co-op apply shows warning")
 	ENV.eq(last_dialog().title, "MENU_TITLE_WARNING", "coop save failure dialog title")
 	ENV.contains(last_dialog().body, "Could not save the SR4 Fix setting", "coop save failure dialog body")
 	ENV.eq(last_dialog().args[3], "Sr4_coop_dialog_closed", "coop save failure dialog close callback")
@@ -4186,11 +4792,23 @@ function TESTS.pause_coop_dialog_info()
 	ENV.eq(tip_text(), stab_info, "dialog close callback refreshes tooltip")
 	ENV.eq(ENV.coop_info(), nil, "dialog close callback writes no overlay")
 	CONF.cfg_save_ok = true
-	-- reset defaults failure: rebuild/refresh, then warning dialog with callback
+	-- reset defaults failure: save non-default values, then stage defaults and
+	-- apply; rebuild/refresh, then warning dialog with defaults wording
+	CFG.mode = "steam"
+	CFG.stability = "0"
+	CFG.loading = "1"
+	CFG.loading_async = "1"
+	CFG.diagnostics = "1"
+	CFG.verbose = "1"
+	ENV.call("pause_co_op_menu_gained_focus")
+	ENV.LIST:set_selection(find_row_index(11))
 	CONF.cfg_save_ok = false
 	ENV.clear_events()
 	ENV.call("pause_co_op_menu_button_x")
 	ENV.call("pause_co_op_menu_revert", 0, 1)
+	ENV.eq(#H.cfg_sets, 0, "reset failure staging writes nothing")
+	ENV.eq(S.coop_pending_defaults, true, "reset failure staged defaults flag")
+	ENV.call("pause_co_op_menu_apply")
 	ENV.eq(#H.cfg_sets, 6, "reset failure attempted six writes")
 	ENV.eq(#H.dialogs, 2, "reset failure adds warning dialog after confirmation")
 	local last_dlg = last_dialog()
@@ -4578,8 +5196,10 @@ function TESTS.loc_refresh_pause_coop_and_invite()
 	ENV.eq(H.draws[#H.draws].max_buttons, 10, "coop refresh keeps 10-row cap")
 	ENV.eq(ENV.LIST:get_selection(), mode_pos, "coop refresh preserves selection")
 	ENV.eq(ENV.LIST:get_id(), 10, "coop refresh keeps mode row selected")
-	ENV.eq(#ENV.HINTBAR.hints, 2, "coop refresh restores B+X hints on setting row")
+	ENV.eq(#ENV.HINTBAR.hints, 3, "coop refresh restores B+X+Apply hints on setting row")
 	ENV.eq(ENV.HINTBAR.hints[2][1], CTRL_BUTTON_X, "coop refresh keeps X hint")
+	ENV.eq(ENV.HINTBAR.hints[3][1], CTRL_BUTTON_Y, "coop refresh restores Apply hint")
+	ENV.eq(ENV.HINTBAR.hints[3][2], "PLT_MENU_APPLY", "coop refresh Apply hint tag")
 	ENV.truthy(tip_visible(), "native tooltip stays visible after coop refresh")
 	ENV.truthy(tip_text() ~= desc_before, "coop refresh re-applies localized description")
 	ENV.contains(tip_text(), "FR:", "coop refresh description uses bridge")
