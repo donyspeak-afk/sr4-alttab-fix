@@ -197,6 +197,9 @@ function ENV.clear_events()
 		crumbs = {}, tween_props = {}, tween_last = {}, mouse_adds = {},
 		inputs = {}, highlights = {}, confirm_calls = {}, coop_infos = {},
 		trl_calls = {},
+		list_props = {}, list_scrolls = {}, list_mouse_updates = {},
+		scrollbar_drags = {}, scrollbar_releases = {}, order = {},
+		menu_calls = {},
 		search_begin = {}, search_show = {}, search_end = {},
 		search = { active = false, x = 0, y = 0, w = 0, placeholder = "", query = "", revision = 0 },
 		events = {},
@@ -209,9 +212,12 @@ function ENV.reset()
 	FRIENDS = {}
 	EPIC_FRIENDS = {}
 	EPIC_REMOTE = {}
-	ENV.obj_handles = { header = 101, list = 102, text_crumb = 103, logged_in_text = 104 }
+	ENV.obj_handles = { header = 101, list = 102, text_crumb = 103, logged_in_text = 104, screen_grp = 105 }
 	ENV.obj_props = {}
+	ENV.created_objects = {}
+	ENV.destroyed_objects = {}
 	ENV.next_handle = 1000
+	ENV.scrollbar_drag_result = nil
 	ENV.hint_targets = {}
 	ENV.arrow_targets = {}
 	ENV.button_targets = {}
@@ -353,6 +359,7 @@ function LIST:draw_items(data, selection, width, max_buttons, ...)
 		name = "draw_items", selection = selection, animate_list = animate_list,
 		count = #data, max_buttons = max_buttons,
 	}
+	H.order[#H.order + 1] = "draw_items"
 end
 function LIST:finish_intro_anim()
 	self.intro_anim = false
@@ -420,9 +427,47 @@ function LIST:get_data_from_id(id)
 	end
 	return nil
 end
-function LIST:update_mouse_inputs() end
-function LIST:scroll_list() end
-function LIST:get_visible_indices() return 1 end
+function LIST:update_mouse_inputs(prefix, tracker)
+	H.list_mouse_updates[#H.list_mouse_updates + 1] = { prefix = prefix, tracker = tracker }
+end
+function LIST:scroll_list(scroll_lines, new_start_index)
+	H.list_scrolls[#H.list_scrolls + 1] = { scroll_lines = scroll_lines, new_start_index = new_start_index }
+	if new_start_index ~= nil then
+		self.visible_start_idx = new_start_index
+	elseif scroll_lines ~= nil then
+		local max_start = (self.num_buttons or 0) - ((self.max_buttons or 1) - 1)
+		if max_start < 1 then max_start = 1 end
+		local idx = (self.visible_start_idx or 1) + scroll_lines
+		if idx > max_start then idx = max_start elseif idx < 1 then idx = 1 end
+		self.visible_start_idx = idx
+	end
+end
+function LIST:get_visible_indices()
+	return self.visible_start_idx or 1, self.visible_end_idx or self.num_buttons or 0
+end
+function LIST:set_properties(highlight_color, non_highlight_color, max_buttons, font_scale, width, force_width, include_scrollbar_in_width)
+	local args = { highlight_color, non_highlight_color, max_buttons, font_scale, width, force_width, include_scrollbar_in_width }
+	self.props = {
+		highlight_color = highlight_color, non_highlight_color = non_highlight_color,
+		max_buttons = max_buttons, font_scale = font_scale, width = width,
+		force_width = force_width, include_scrollbar_in_width = include_scrollbar_in_width,
+	}
+	H.list_props[#H.list_props + 1] = { args = args }
+	H.order[#H.order + 1] = "set_properties"
+	if max_buttons ~= nil then self.max_buttons = max_buttons end
+end
+function LIST:get_scroll_region_handle()
+	return self.clip_h
+end
+
+local SCROLLBAR = { tab_grp = { handle = 202 } }
+function SCROLLBAR:drag_scrolltab(mouse_y, max_range)
+	H.scrollbar_drags[#H.scrollbar_drags + 1] = { mouse_y = mouse_y, max_range = max_range }
+	return ENV.scrollbar_drag_result or 1
+end
+function SCROLLBAR:release_scrolltab(start_index, max_range)
+	H.scrollbar_releases[#H.scrollbar_releases + 1] = { start_index = start_index, max_range = max_range }
+end
 
 local HEADER = { texts = {}, handle = 1, doc_handle = 1 }
 function HEADER:set_text(s, w)
@@ -485,6 +530,13 @@ function ENV.reset_widgets()
 	LIST.visible = nil
 	LIST.on_move_cursor = nil
 	LIST.intro_anim = false
+	LIST.num_buttons = 0
+	LIST.max_buttons = 999
+	LIST.visible_start_idx = 1
+	LIST.visible_end_idx = nil
+	LIST.clip_h = 201
+	LIST.scrollbar = SCROLLBAR
+	LIST.props = nil
 	HEADER.text = nil
 	HEADER.crumb = nil
 	HEADER.handle = 1
@@ -492,6 +544,13 @@ function ENV.reset_widgets()
 	HINTBAR.hints = nil
 	HINTBAR.highlight = 0
 	HINTBAR.visible = nil
+	-- Reset synthetic VINT object registry (tool_tip_text created by the co-op
+	-- screen, logged_in_text/crumb props, screen_grp parent handle).
+	ENV.obj_handles = { header = 101, list = 102, text_crumb = 103, logged_in_text = 104, screen_grp = 105 }
+	ENV.created_objects = {}
+	ENV.destroyed_objects = {}
+	ENV.next_handle = 1000
+	ENV.scrollbar_drag_result = nil
 	-- Document defaults for text_crumb (anchor relative to header, scale 1.0)
 	-- and the main-menu CO-OP OPTIONS native bottom slot (logged_in_text).
 	ENV.obj_props = {
@@ -507,6 +566,26 @@ function ENV.obj_prop(name, prop)
 	local h = ENV.obj_handles and ENV.obj_handles[name]
 	local p = h and ENV.obj_props and ENV.obj_props[h]
 	return p and p[prop]
+end
+
+function ENV.obj_prop_handle(h, prop)
+	local p = ENV.obj_props and ENV.obj_props[h]
+	return p and p[prop]
+end
+
+function ENV.created(name)
+	for i = #(ENV.created_objects or {}), 1, -1 do
+		local o = ENV.created_objects[i]
+		if o.name == name then return o end
+	end
+	return nil
+end
+
+function ENV.is_destroyed(h)
+	for _, d in _ipairs(ENV.destroyed_objects or {}) do
+		if d == h then return true end
+	end
+	return false
 end
 
 function ENV.tween_value(name, prop, idx)
@@ -1001,8 +1080,14 @@ function menu_common_stack_remove()
 	return nil
 end
 function menu_common_stack_get_index() return 1 end
-function menu_common_set_list_style(...) end
-function menu_common_set_screen_data(...) end
+function menu_common_set_list_style(...)
+	H.menu_calls[#H.menu_calls + 1] = "list_style"
+	H.order[#H.order + 1] = "set_list_style"
+end
+function menu_common_set_screen_data(...)
+	H.menu_calls[#H.menu_calls + 1] = "screen_data"
+	H.order[#H.order + 1] = "set_screen_data"
+end
 function menu_common_anim_in_cb() end
 function menu_common_anim_out_cb() end
 function pause_menu_accept_options() H.misc[#H.misc + 1] = { "accept_options" } end
@@ -1037,6 +1122,61 @@ function vint_object_find(name, ...)
 		ENV.next_handle = ENV.next_handle + 1
 	end
 	return ENV.obj_handles[name]
+end
+INVALID_VDO_HANDLE = -1
+function vint_object_create(name, kind, parent)
+	local h = ENV.next_handle
+	ENV.next_handle = ENV.next_handle + 1
+	ENV.obj_handles[name] = h
+	if ENV.obj_props[h] == nil then ENV.obj_props[h] = {} end
+	ENV.created_objects[#ENV.created_objects + 1] = { name = name, kind = kind, parent = parent, handle = h }
+	return h
+end
+function vint_object_destroy(h)
+	ENV.destroyed_objects[#ENV.destroyed_objects + 1] = h
+	local drop = {}
+	for name, name_h in _pairs(ENV.obj_handles) do
+		if name_h == h then
+			drop[#drop + 1] = name
+		end
+	end
+	for _, name in _ipairs(drop) do
+		ENV.obj_handles[name] = nil
+	end
+	return 0
+end
+-- Minimal Vdo_base_object wrapper (legacy/interface/vdo_base_object.lua).
+Vdo_base_object = {}
+function Vdo_base_object:new_base(obj_handle, doc_handle, ...)
+	local obj = { handle = obj_handle or INVALID_VDO_HANDLE, doc_handle = doc_handle }
+	_setmetatable(obj, self)
+	self.__index = self
+	return obj
+end
+function Vdo_base_object:new(obj_name, parent_handle, doc_handle, ...)
+	local handle = vint_object_find(obj_name, parent_handle, doc_handle)
+	return self:new_base(handle, doc_handle, ...)
+end
+function Vdo_base_object:object_destroy()
+	local handle = self.handle
+	self.handle = INVALID_VDO_HANDLE
+	self.doc_handle = nil
+	return vint_object_destroy(handle)
+end
+function Vdo_base_object:get_property(prop_name) return vint_get_property(self.handle, prop_name) end
+function Vdo_base_object:set_property(prop_name, ...) return vint_set_property(self.handle, prop_name, ...) end
+function Vdo_base_object:set_text(s)
+	if _type(s) == "string" then return vint_set_property(self.handle, "text_tag", s) end
+	return vint_set_property(self.handle, "text_tag_crc", s)
+end
+function Vdo_base_object:set_anchor(x, y) return vint_set_property(self.handle, "anchor", x, y) end
+function Vdo_base_object:set_depth(d) return vint_set_property(self.handle, "depth", d) end
+function Vdo_base_object:set_alpha(a) return vint_set_property(self.handle, "alpha", a) end
+function Vdo_base_object:set_visible(v) return vint_set_property(self.handle, "visible", v) end
+function Vdo_base_object:set_scale(x, y) return vint_set_property(self.handle, "scale", x, y) end
+function Vdo_base_object:set_color(r, g, b)
+	if _type(r) == "number" then return vint_set_property(self.handle, "tint", r, g, b) end
+	return vint_set_property(self.handle, "tint", r.R, r.G, r.B)
 end
 function vint_document_find() return 1 end
 function vint_document_set_depth() end

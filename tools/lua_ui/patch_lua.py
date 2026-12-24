@@ -75,7 +75,7 @@ HELPER_BLOCK = r'''
 -- _CatchNilAssignment when it returns nil (__newindex fires even for nil).
 -- Only create the global once; later loads reuse it via _GetDynamicGlobal.
 if _GetAnyGlobalSilent("Sr4_state") == nil then
-	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false, fix_lang_page = false, fix_last_sel = 1, coop_active = false, invite_active = false, lobby_active = false, coop_top_active = false, fix_active = false, loc_epoch = nil }
+	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, coop_tip_h = -1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false, fix_lang_page = false, fix_last_sel = 1, coop_active = false, invite_active = false, lobby_active = false, coop_top_active = false, fix_active = false, loc_epoch = nil }
 end
 
 function Sr4_is_steam_mode()
@@ -326,19 +326,20 @@ function Sr4_invite_hint_data(allow_filter)
 	return hint_data
 end
 
--- Compact co-op pause layout: header (130,64), list (100,121) so 10 rows fit
--- above the bottom info line. Invite screens return to these anchors when the co-op
+-- Pause co-op layout while open: native settings-style anchors header
+-- (130,83), list (100,140) (same as pause_options_display_pc). Rest values
+-- stay native 267/210. Invite screens return to these anchors when the co-op
 -- screen is the pause-menu one currently open underneath.
 function Sr4_coop_back_y()
 	if Sr4_state.coop_menu_open == true then
-		return 121
+		return 140
 	end
 	return 267
 end
 
 function Sr4_coop_back_header_y()
 	if Sr4_state.coop_menu_open == true then
-		return 64
+		return 83
 	end
 	return 210
 end
@@ -2359,22 +2360,9 @@ local function Sr4_current_doc()
 	return doc
 end
 
-local function Sr4_set_anchor(doc, name, x, y)
-	if vint_object_find == nil or vint_set_property == nil then
-		return
-	end
-	local h = vint_object_find(name, 0, doc)
-	if h ~= nil and h ~= 0 and h ~= -1 then
-		vint_set_property(h, "anchor", x, y)
-	end
-end
-
--- Pause CO-OP bottom info line. The header VDO's text_crumb is clipped to the
--- header area (moving it off the header hides it) and the native hint bar is
--- not drawn in this build, so the description + key legend are handed to the
--- DirectWrite overlay (sr4fix_coop_info -> sr4_unicode_set_info_utf8), which
--- draws them at the bottom-left of the frame on every Present. Plain UTF-8
--- text; "" hides the line. No-op on the main-menu instance.
+-- Pause CO-OP bottom info line. Kept only to clear any leftover DirectWrite
+-- overlay state from older builds; descriptions now use the native VINT
+-- tool_tip_text slot (pause) / logged_in_text slot (main menu).
 local function Sr4_coop_info(txt)
 	if txt == nil then
 		txt = ""
@@ -2418,83 +2406,143 @@ local function Sr4_coop_mainmenu_info(id)
 	return true
 end
 
--- Compact pause co-op layout: header (130,64), list (100,121) so 10 rows fit
--- above the bottom info line. No-op on the main-menu instance (In_pause_menu
--- false).
-local function Sr4_coop_layout()
+-- Native pause CO-OP description: create the same text object the game's
+-- Display settings document has (tool_tip_text under screen_grp), with the
+-- Display global text properties, anchored at the pause description spot
+-- (screen_grp global anchor 118,0 -> effective 254,576).
+local function Sr4_coop_tip_create()
+	if In_pause_menu ~= true or game_get_platform() ~= "PC" then
+		return
+	end
+	if Sr4_state.coop_tip_h ~= nil and Sr4_state.coop_tip_h ~= -1 and Sr4_state.coop_tip_h ~= 0 then
+		return
+	end
+	if vint_object_create == nil or vint_object_find == nil or vint_set_property == nil then
+		return
+	end
+	local doc = nil
+	if _GetAnyGlobalSilent ~= nil then
+		doc = _GetAnyGlobalSilent("Pause_menu_common_doc_h")
+	end
+	if doc == nil or doc == 0 or doc == -1 then
+		doc = Sr4_current_doc()
+	end
+	if doc == nil or doc == 0 or doc == -1 then
+		return
+	end
+	local grp = vint_object_find("screen_grp", 0, doc)
+	if grp == nil or grp == 0 or grp == -1 then
+		return
+	end
+	local h = vint_object_create("tool_tip_text", "text", grp)
+	if h == nil or h == 0 or h == -1 then
+		return
+	end
+	Sr4_state.coop_tip_h = h
+	vint_set_property(h, "depth", -100)
+	vint_set_property(h, "mouse_depth", -100)
+	vint_set_property(h, "font", "thin")
+	vint_set_property(h, "text_tag", Sr4_make_label(""))
+	vint_set_property(h, "word_wrap", true)
+	vint_set_property(h, "wrap_width", 600)
+	vint_set_property(h, "text_scale", 0.8, 0.8)
+	vint_set_property(h, "leading", -5)
+	vint_set_property(h, "anchor", 136, 576)
+	vint_set_property(h, "auto_offset", "sw")
+	vint_set_property(h, "offset", 0, -49.6)
+	vint_set_property(h, "tint", 0.6667, 0.6667, 0.6667)
+	vint_set_property(h, "shadow_offset", 0, 0)
+	vint_set_property(h, "line_frame_w", "")
+	vint_set_property(h, "line_frame_m", "")
+	vint_set_property(h, "line_frame_e", "")
+	vint_set_property(h, "visible", false)
+end
+
+local function Sr4_coop_tip_show(id)
 	if In_pause_menu ~= true then
 		return
 	end
-	local doc = Sr4_current_doc()
-	Sr4_set_anchor(doc, "header", 130, 64)
-	Sr4_set_anchor(doc, "list", 100, 121)
-end
-
-local function Sr4_coop_set_tweens(y, header_y)
-	if Vdo_tween_object == nil then
+	local h = Sr4_state.coop_tip_h
+	if h == nil or h == -1 or h == 0 then
 		return
 	end
-	if Screen_back_in_anim ~= nil and Screen_back_in_anim.handle ~= nil then
-		local list_back_in = Vdo_tween_object:new("back_in_twn2", Screen_back_in_anim.handle)
-		local header_back_in = Vdo_tween_object:new("back_in_twn3", Screen_back_in_anim.handle)
-		if list_back_in ~= nil then
-			list_back_in:set_property("start_value", 100, y)
-			list_back_in:set_property("end_value", 100, y)
-		end
-		if header_back_in ~= nil then
-			header_back_in:set_property("start_value", 130, header_y)
-			header_back_in:set_property("end_value", 130, header_y)
-		end
-	end
-	if Screen_slide_out_anim ~= nil and Screen_slide_out_anim.handle ~= nil then
-		local list_slide_out = Vdo_tween_object:new("screen_slide_out_twn2", Screen_slide_out_anim.handle)
-		local header_slide_out = Vdo_tween_object:new("screen_slide_out_twn3", Screen_slide_out_anim.handle)
-		if list_slide_out ~= nil then
-			list_slide_out:set_property("start_value", 100, y)
-			list_slide_out:set_property("end_value", 100, y)
-		end
-		if header_slide_out ~= nil then
-			header_slide_out:set_property("start_value", 130, header_y)
-			header_slide_out:set_property("end_value", 130, header_y)
-		end
-	end
-	if Screen_slide_in_anim ~= nil and Screen_slide_in_anim.handle ~= nil then
-		local list_slide_in = Vdo_tween_object:new("screen_slide_in_twn2", Screen_slide_in_anim.handle)
-		local header_slide_in = Vdo_tween_object:new("screen_slide_in_twn3", Screen_slide_in_anim.handle)
-		if list_slide_in ~= nil then
-			list_slide_in:set_property("start_value", 100, y)
-			list_slide_in:set_property("end_value", 100, y)
-		end
-		if header_slide_in ~= nil then
-			header_slide_in:set_property("start_value", 130, header_y)
-			header_slide_in:set_property("end_value", 130, header_y)
-		end
+	if id ~= nil and Sr4_is_cfg_id(id) then
+		vint_set_property(h, "text_tag", Sr4_make_label(Sr4_cfg_description(id)))
+		vint_set_property(h, "visible", true)
+	else
+		vint_set_property(h, "visible", false)
 	end
 end
 
-local function Sr4_coop_set_back_out(y, header_y)
-	if Vdo_tween_object == nil then
+local function Sr4_coop_tip_destroy()
+	local h = Sr4_state.coop_tip_h
+	Sr4_state.coop_tip_h = -1
+	if h ~= nil and h ~= -1 and h ~= 0 and vint_object_destroy ~= nil then
+		vint_object_destroy(h)
+	end
+end
+
+-- Shared screen tween slots (pause_menu_common / main_menu_common):
+-- back_in_twn2/3, screen_slide_out_twn2/3 and screen_slide_in_twn2/3 carry
+-- the active layout while the screen is open (list 100,140 / header 130,83);
+-- back_out_twn2 is the header and back_out_twn3 the list (swapped names).
+-- Rest values are native 100,267 / 130,210. Mirrors pause_options_display_pc.
+local function Sr4_coop_set_tween(anim, name, x, y)
+	if Vdo_tween_object == nil or anim == nil or anim.handle == nil then
 		return
 	end
-	if Screen_back_out_anim == nil or Screen_back_out_anim.handle == nil then
+	local t = Vdo_tween_object:new(name, anim.handle)
+	if t ~= nil then
+		t:set_property("start_value", x, y)
+		t:set_property("end_value", x, y)
+	end
+end
+
+local function Sr4_coop_set_active(list_y, header_y)
+	Sr4_coop_set_tween(Screen_back_in_anim, "back_in_twn2", 100, list_y)
+	Sr4_coop_set_tween(Screen_back_in_anim, "back_in_twn3", 130, header_y)
+	Sr4_coop_set_tween(Screen_slide_out_anim, "screen_slide_out_twn2", 100, list_y)
+	Sr4_coop_set_tween(Screen_slide_out_anim, "screen_slide_out_twn3", 130, header_y)
+	Sr4_coop_set_tween(Screen_slide_in_anim, "screen_slide_in_twn2", 100, list_y)
+	Sr4_coop_set_tween(Screen_slide_in_anim, "screen_slide_in_twn3", 130, header_y)
+end
+
+local function Sr4_coop_set_slide_out_active(list_y, header_y)
+	Sr4_coop_set_tween(Screen_slide_out_anim, "screen_slide_out_twn2", 100, list_y)
+	Sr4_coop_set_tween(Screen_slide_out_anim, "screen_slide_out_twn3", 130, header_y)
+end
+
+local function Sr4_coop_set_back_out(list_y, header_y)
+	Sr4_coop_set_tween(Screen_back_out_anim, "back_out_twn3", 100, list_y)
+	Sr4_coop_set_tween(Screen_back_out_anim, "back_out_twn2", 130, header_y)
+end
+
+local function Sr4_coop_reset_tweens()
+	Sr4_coop_set_active(267, 210)
+	Sr4_coop_set_back_out(267, 210)
+end
+
+local function Sr4_coop_redraw(sel)
+	if List == nil or Data == nil then
 		return
 	end
-	local list_back_out = Vdo_tween_object:new("back_out_twn3", Screen_back_out_anim.handle)
-	local header_back_out = Vdo_tween_object:new("back_out_twn2", Screen_back_out_anim.handle)
-	if list_back_out ~= nil then
-		list_back_out:set_property("start_value", 100, y)
-		list_back_out:set_property("end_value", 100, y)
+	if type(sel) ~= "number" or sel < 1 then
+		sel = 1
 	end
-	if header_back_out ~= nil then
-		header_back_out:set_property("start_value", 130, header_y)
-		header_back_out:set_property("end_value", 130, header_y)
+	if sel > #Data then
+		sel = #Data
 	end
+	if sel < 1 then
+		sel = 1
+	end
+	List:set_properties(nil, nil, nil, nil, nil, nil, true)
+	List:draw_items(Data, sel, Screen_width, 10)
 end
 
 -- Native hint bar (Vdo_hint_bar keycaps): B back always; X (restore defaults)
 -- only on sr4fix.ini rows on PC, matching native Settings. The native bar
--- renders live; only the single description line goes to the C overlay at the
--- native description position.
+-- renders live; descriptions use the native VINT tooltip object (pause) or
+-- logged_in_text slot (main menu), never the DirectWrite overlay.
 local function Sr4_coop_refresh_hints()
 	if Menu_hint_bar == nil or Menu_hint_bar.set_hints == nil then
 		return
@@ -2521,27 +2569,13 @@ local function Sr4_coop_refresh_crumb()
 		id = List:get_id()
 	end
 	if In_pause_menu == true then
-		-- Bottom description line drawn by the C overlay at the native
-		-- description spot: only for sr4fix.ini rows, cleared otherwise.
-		if id ~= nil and Sr4_is_cfg_id(id) then
-			Sr4_coop_info(Sr4_cfg_description(id))
-		else
-			Sr4_coop_info("")
-		end
+		-- Pause CO-OP: native VINT tooltip object for sr4fix.ini rows only.
+		Sr4_coop_tip_show(id)
 		return
 	end
 	-- Main-menu CO-OP OPTIONS: native bottom-left VINT slot (logged_in_text);
-	-- never write the header crumb. Keep the pause overlay empty here and only
-	-- fall back to it when the main-menu document is unavailable.
-	if not Sr4_coop_mainmenu_info(id) then
-		if id ~= nil and Sr4_is_cfg_id(id) then
-			Sr4_coop_info(Sr4_cfg_description(id))
-		else
-			Sr4_coop_info("")
-		end
-	else
-		Sr4_coop_info("")
-	end
+	-- never write the header crumb.
+	Sr4_coop_mainmenu_info(id)
 end
 
 local function Sr4_coop_refresh_ui()
@@ -2572,9 +2606,9 @@ end
 local function Sr4_coop_push_invite()
 	Sr4_state.coop_last_sel = List:get_selection()
 	if In_pause_menu == true then
-		-- Push animation of this screen uses back_out_twn2/3.
-		Sr4_coop_set_back_out(121, 64)
-		Sr4_coop_info("")
+		-- Push animation of this screen uses back_out_twn2/3 at the active layout.
+		Sr4_coop_set_back_out(140, 83)
+		Sr4_coop_tip_show(nil)
 	else
 		-- Hide the main-menu bottom description while the invite screen is up;
 		-- gained_focus restores it on return for cfg rows.
@@ -2593,13 +2627,7 @@ local function Sr4_coop_after_data_change(keep_id)
 			end
 		end
 	end
-	if sel > #Data then
-		sel = #Data
-	end
-	if sel < 1 then
-		sel = 1
-	end
-	List:draw_items(Data, sel, Screen_width, 10, nil, nil, false)
+	Sr4_coop_redraw(sel)
 	Sr4_coop_bind_mouse()
 	Sr4_coop_refresh_ui()
 end
@@ -2633,7 +2661,6 @@ local function Sr4_cfg_reset_defaults()
 		-- and cannot change while a co-op session is active: keep all values.
 		pause_co_op_build_data()
 		Sr4_coop_after_data_change(cur_id)
-		Sr4_coop_info("")
 		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
 			"Online mode cannot be changed during a co-op session. Leave the session and try again.",
 			"Мережевий режим не можна змінити під час кооперативної сесії. Вийдіть із сесії та спробуйте ще раз."),
@@ -2653,7 +2680,6 @@ local function Sr4_cfg_reset_defaults()
 	pause_co_op_build_data()
 	Sr4_coop_after_data_change(cur_id)
 	if not ok then
-		Sr4_coop_info("")
 		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
 			"Could not save the SR4 Fix defaults to sr4fix.ini. Check that the game folder is writable.",
 			"Не вдалося зберегти типові налаштування SR4 Fix у sr4fix.ini. Перевірте, чи дозволено запис у теку гри."),
@@ -2670,7 +2696,6 @@ function Sr4_apply_cfg_option(id)
 		-- Native online shutdown/reinit cannot run inside an active co-op
 		-- session; put the row back and tell the player instead of switching.
 		Sr4_cfg_after_change()
-		Sr4_coop_info("")
 		dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
 			"Online mode cannot be changed during a co-op session. Leave the session and try again.",
 			"Мережевий режим не можна змінити під час кооперативної сесії. Вийдіть із сесії та спробуйте ще раз."),
@@ -2708,7 +2733,6 @@ function Sr4_apply_cfg_option(id)
 				switch_failed = true
 			end
 		end
-		Sr4_coop_info("")
 		if switch_failed then
 			dialog_box_message("MENU_TITLE_WARNING", Sr4_trl(
 				"Could not switch the online mode. The previous mode was kept.",
@@ -2727,13 +2751,11 @@ end
 local function Sr4_invite_checks(channel)
 	if game_is_connected_to_network() == false then
 		if game_get_platform() ~= "NX64" then
-			Sr4_coop_info("")
 			dialog_box_message("MENU_TITLE_WARNING", "NO_NETWORK_CONNECTION", nil, nil, "Sr4_coop_dialog_closed")
 		end
 		return false
 	end
 	if channel == "epic" and game_is_connected_to_service() == false then
-		Sr4_coop_info("")
 		if game_get_platform() == "NX64" then
 			dialog_box_message("MENU_TITLE_WARNING", "NOT_LOGGED_IN_NX64", nil, nil, "Sr4_coop_dialog_closed")
 		elseif game_is_pc_epicstore() == true then
@@ -2748,7 +2770,6 @@ local function Sr4_invite_checks(channel)
 		return false
 	end
 	if game_is_signed_in() == false then
-		Sr4_coop_info("")
 		if game_get_platform() == "NX64" then
 			dialog_box_message("MENU_TITLE_WARNING", "MULTI_NOT_SIGNED_IN_NX64", nil, nil, "Sr4_coop_dialog_closed")
 		elseif game_get_platform() == "PC" and (game_get_sub_platform() ~= "PCGP") then
@@ -2869,19 +2890,23 @@ PAUSE_COOP_INIT_NEW = r'''function pause_co_op_menu_init()
 		Screen_width = 840
 	end
 
-	-- SR4 Fix: remember whether the compact pause-menu instance is open so
-	-- invite/back transitions return to the right anchors.
+	-- SR4 Fix: remember whether the pause-menu instance is open so invite/back
+	-- transitions return to the active layout (140/83) instead of rest 267/210.
 	Sr4_state.coop_menu_open = (In_pause_menu == true)
 	
 	--Initialize Header
 	Header_obj:set_text("MAINMENU_COOP", Screen_width)
 
 	if In_pause_menu == true then
-		-- Shift the screen up (header 130,64 / list 100,121) so 10 rows fit
-		-- above the bottom info line; the shared pause tweens use the same anchors.
-		Sr4_coop_layout()
-		Sr4_coop_set_tweens(121, 64)
+		-- Native Display settings layout: list (100,140), header (130,83) via
+		-- the shared screen tween slots.
+		Sr4_coop_set_active(140, 83)
+	else
+		-- The main-menu top screen installs its own on_move_cursor tooltip
+		-- handler on the shared List; not used on the co-op settings screen.
+		List.on_move_cursor = nil
 	end
+	Sr4_coop_tip_create()
 
 	pause_co_op_build_data()
 
@@ -2891,10 +2916,8 @@ PAUSE_COOP_INIT_NEW = r'''function pause_co_op_menu_init()
 	-- cursor on the row that opened it.
 	local last_option_selected = menu_common_stack_get_index(Data)
 	
-	-- draw it up
-	List:draw_items(Data, last_option_selected, Screen_width, 10)
-	-- Hints (B back; X restore defaults on sr4fix.ini rows) + description crumb
-	Sr4_coop_refresh_ui()
+	-- draw it up (native Display init pattern: set_properties + draw_items)
+	Sr4_coop_redraw(last_option_selected)
 	
 	--Store some locals to the pause menu common for screen processing.
 	menu_common_set_list_style(List, Header_obj, Screen_width)
@@ -2905,6 +2928,8 @@ PAUSE_COOP_INIT_NEW = r'''function pause_co_op_menu_init()
 		Mouse_input_tracker = Vdo_input_tracker:new()
 		Sr4_coop_bind_mouse()
 	end
+	-- Hints (B back; X restore defaults on sr4fix.ini rows) + description
+	Sr4_coop_refresh_ui()
 	
 	if In_pause_menu then
 		Co_op_monitor_thread_h = thread_new("pause_co_op_monitor_co_op_active")
@@ -2912,6 +2937,11 @@ PAUSE_COOP_INIT_NEW = r'''function pause_co_op_menu_init()
 end'''
 
 PAUSE_COOP_CLEANUP_NEW = r'''function pause_co_op_menu_cleanup()
+	-- Idempotent: the screen code calls cleanup before its pop transition and
+	-- the engine may also invoke the cleanup lifecycle hook afterwards.
+	if Sr4_state.coop_active ~= true then
+		return
+	end
 	Sr4_state.coop_active = false
 	-- Nuke all button subscriptions
 	Input_tracker:subscribe(false)
@@ -2925,25 +2955,22 @@ PAUSE_COOP_CLEANUP_NEW = r'''function pause_co_op_menu_cleanup()
 		Co_op_monitor_thread_h = -1
 	end
 
-	-- SR4 Fix: leaving the pause co-op screen restores the native anchors and
-	-- clears the bottom info line for the screens underneath (mirrors
-	-- pause_options_controls_cleanup).
-	if In_pause_menu == true and Sr4_state.coop_menu_open == true then
-		Sr4_coop_set_tweens(267, 210)
-		Sr4_coop_set_back_out(267, 210)
-		Sr4_coop_info("")
+	-- SR4 Fix: pause instance restores the shared screen tween slots to their
+	-- native rest anchors (mirrors pause_options_display_pc_cleanup); the
+	-- main-menu instance never touches them. Destroy the pause description
+	-- object and restore the main-menu description/tooltip hook.
+	if In_pause_menu == true then
+		Sr4_coop_reset_tweens()
 	end
+	Sr4_coop_tip_destroy()
+	Sr4_coop_info("")
 	if In_pause_menu ~= true then
-		-- Restore the main-menu bottom slot before returning to the CO-OP top
-		-- screen and let its tooltip handler re-show the current row hint.
 		Sr4_coop_mainmenu_info(nil)
-		-- Also clear the C overlay fallback in case the main-menu document
-		-- was unavailable when a cfg description was shown.
-		Sr4_coop_info("")
-		if _GetAnyGlobalSilent ~= nil then
-			local refresh = _GetAnyGlobalSilent("main_menu_coop_top_update_tooltip")
-			if refresh ~= nil and type(refresh) == "function" then
-				refresh()
+		if game_get_platform() == "PC" and _GetAnyGlobalSilent ~= nil then
+			local handler = _GetAnyGlobalSilent("main_menu_coop_top_update_tooltip")
+			if handler ~= nil and type(handler) == "function" then
+				List.on_move_cursor = handler
+				handler()
 			end
 		end
 	end
@@ -2952,35 +2979,32 @@ end'''
 
 PAUSE_COOP_GAINED_FOCUS_NEW = r'''function pause_co_op_menu_gained_focus()
 	-- SR4 Fix: the engine calls this when an invite screen is popped back to
-	-- the co-op menu. Re-apply the compact layout, refresh localized rows and
-	-- restore hints, description, selection and mouse inputs.
+	-- the co-op menu. Mirror pause_options_display_pc_reset: re-apply the
+	-- active layout, rebuild localized rows, restore style/screen data, hints,
+	-- description, selection and mouse inputs.
 	Sr4_loc_sync_epoch()
 	if In_pause_menu == true then
 		Sr4_state.coop_menu_open = true
-		Sr4_coop_layout()
+		Sr4_coop_set_active(140, 83)
+	else
+		List.on_move_cursor = nil
 	end
+	if vint_is_std_res() then
+		Screen_width = 750
+	else
+		Screen_width = 840
+	end
+	Sr4_coop_tip_create()
 	pause_co_op_build_data()
 	local sel = Sr4_state.coop_last_sel
 	if type(sel) ~= "number" or sel < 1 then
 		sel = 1
 	end
-	if sel > #Data then
-		sel = #Data
-	end
-	if sel < 1 then
-		sel = 1
-	end
-	List:draw_items(Data, sel, Screen_width, 10)
+	Sr4_coop_redraw(sel)
+	menu_common_set_list_style(List, Header_obj, Screen_width)
+	menu_common_set_screen_data(List, Header_obj, Input_tracker, Screen_back_out_anim, Screen_slide_out_anim)
 	Sr4_coop_refresh_ui()
-	if Mouse_input_tracker ~= nil then
-		Mouse_input_tracker:remove_all()
-		Menu_hint_bar:add_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
-		List:add_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
-		Mouse_input_tracker:subscribe(true)
-	end
-	if Menu_hint_bar ~= nil and Menu_hint_bar.set_highlight ~= nil then
-		Menu_hint_bar:set_highlight(0)
-	end
+	Sr4_coop_bind_mouse()
 end'''
 
 PAUSE_COOP_NAV_UP_NEW = r'''function pause_co_op_menu_nav_up(event, acceleration)
@@ -3003,16 +3027,7 @@ PAUSE_COOP_KICK_COMPLETE_NEW = r'''function pause_co_op_kick_complete(kicked)
 		end
 		pause_co_op_build_data()
 		-- draw it up
-		if type(last_option_selected) ~= "number" or last_option_selected < 1 then
-			last_option_selected = 1
-		end
-		if last_option_selected > #Data then
-			last_option_selected = #Data
-		end
-		if last_option_selected < 1 then
-			last_option_selected = 1
-		end
-		List:draw_items(Data, last_option_selected, Screen_width, 10)
+		Sr4_coop_redraw(last_option_selected)
 		Sr4_coop_refresh_ui()
 		
 		if Mouse_input_tracker ~= nil then
@@ -3040,16 +3055,7 @@ PAUSE_COOP_MONITOR_NEW = r'''function pause_co_op_monitor_co_op_active()
 			end
 			pause_co_op_build_data()
 			-- draw it up
-			if type(last_option_selected) ~= "number" or last_option_selected < 1 then
-				last_option_selected = 1
-			end
-			if last_option_selected > #Data then
-				last_option_selected = #Data
-			end
-			if last_option_selected < 1 then
-				last_option_selected = 1
-			end
-			List:draw_items(Data, last_option_selected, Screen_width, 10)
+			Sr4_coop_redraw(last_option_selected)
 			Sr4_coop_refresh_ui()
 			
 			if Mouse_input_tracker ~= nil then
@@ -3067,6 +3073,27 @@ PAUSE_COOP_MONITOR_NEW = r'''function pause_co_op_monitor_co_op_active()
 
 end'''
 
+PAUSE_COOP_BUTTON_B_NEW = r'''function pause_co_op_menu_button_b(event, acceleration)
+	if Tween_done == true then
+		--pass off the input to the list
+		List:button_b()
+		-- Mirrors options_display_accept_cancel(1): cleanup first, then slide
+		-- out from the active layout before popping the screen.
+		pause_co_op_menu_cleanup()
+		if In_pause_menu == true then
+			Sr4_coop_set_slide_out_active(140, 83)
+		end
+		Input_tracker:subscribe(false)
+		if Mouse_input_tracker ~= nil then
+			Mouse_input_tracker:subscribe(false)
+		end
+		List:enable_toggle_input(false)
+		--Remove current menu from the stack
+		menu_common_stack_remove()
+		menu_common_transition_pop(1)
+	end
+end'''
+
 PAUSE_COOP_BUTTON_X_NEW = r'''function pause_co_op_menu_button_x(event, acceleration)
 	if game_get_platform() ~= "PC" then
 		return
@@ -3074,7 +3101,6 @@ PAUSE_COOP_BUTTON_X_NEW = r'''function pause_co_op_menu_button_x(event, accelera
 	if not Sr4_is_cfg_id(List:get_id()) then
 		return
 	end
-	Sr4_coop_info("")
 	dialog_box_confirmation("OPTIONS_MENU_DEFAULTS_TITLE", "OPTIONS_MENU_DEFAULTS_DESC", "pause_co_op_menu_revert", true, true, 1)
 end
 
@@ -3111,7 +3137,7 @@ function Sr4_coop_loc_refresh()
 	if sel < 1 then
 		sel = 1
 	end
-	List:draw_items(Data, sel, Screen_width, 10)
+	Sr4_coop_redraw(sel)
 	Sr4_coop_refresh_ui()
 	if Mouse_input_tracker ~= nil then
 		Mouse_input_tracker:remove_all()
@@ -3233,6 +3259,34 @@ PAUSE_COOP_MOUSE_MOVE_NEW = r'''function pause_co_op_menu_mouse_move(event, targ
 		Sr4_coop_refresh_ui()
 	end
 
+end'''
+
+PAUSE_COOP_MOUSE_SCROLL_NEW = r'''function pause_co_op_menu_mouse_scroll(event, target_handle, mouse_x, mouse_y, scroll_lines)
+	if scroll_lines ~= 0 then
+		if List:get_scroll_region_handle() == target_handle then
+			List:scroll_list(scroll_lines * -1)
+			List:update_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
+			Menu_hint_bar:add_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
+			Mouse_input_tracker:subscribe(true)
+		end
+	end
+end'''
+
+PAUSE_COOP_MOUSE_DRAG_NEW = r'''function pause_co_op_menu_mouse_drag(event, target_handle, mouse_x, mouse_y)
+	if List.scrollbar.tab_grp.handle == target_handle then
+		local new_start_index = List.scrollbar:drag_scrolltab(mouse_y, List.num_buttons - (List.max_buttons - 1))
+		List:scroll_list(0, new_start_index)
+	end
+end'''
+
+PAUSE_COOP_MOUSE_DRAG_RELEASE_NEW = r'''function pause_co_op_menu_mouse_drag_release(event, target_handle, mouse_x, mouse_y)
+	if List.scrollbar.tab_grp.handle == target_handle then
+		local start_index = List:get_visible_indices()
+		List.scrollbar:release_scrolltab(start_index, List.num_buttons - (List.max_buttons - 1))
+		List:update_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
+		Menu_hint_bar:add_mouse_inputs("pause_co_op_menu", Mouse_input_tracker)
+		Mouse_input_tracker:subscribe(true)
+	end
 end'''
 
 PAUSE_COOP_UPDATE_OPTION_NEW = r'''function update_option(option_id)
@@ -4084,6 +4138,7 @@ def patch_all(originals: dict[str, str]) -> dict[str, str]:
     s = _replace_function(s, "pause_co_op_menu_nav_left", PAUSE_COOP_NAV_LEFT_NEW, "pause_co_op_menu_nav_left")
     s = _replace_function(s, "pause_co_op_menu_nav_right", PAUSE_COOP_NAV_RIGHT_NEW, "pause_co_op_menu_nav_right")
     s = _replace_function(s, "pause_co_op_menu_button_a", PAUSE_COOP_BUTTON_A_NEW, "pause_co_op_menu_button_a")
+    s = _replace_function(s, "pause_co_op_menu_button_b", PAUSE_COOP_BUTTON_B_NEW, "pause_co_op_menu_button_b")
     s = _replace_function(s, "pause_co_op_kick_complete", PAUSE_COOP_KICK_COMPLETE_NEW, "pause_co_op_kick_complete")
     s = _replace_function(s, "update_option", PAUSE_COOP_UPDATE_OPTION_NEW, "update_option")
     s = _replace_function(s, "pause_co_op_menu_mouse_click", PAUSE_COOP_MOUSE_CLICK_NEW, "pause_co_op_menu_mouse_click")
@@ -4096,6 +4151,14 @@ def patch_all(originals: dict[str, str]) -> dict[str, str]:
     # X (restore defaults) confirmation handler (new global functions).
     if "function pause_co_op_menu_button_x(" not in s:
         s = s.rstrip("\n") + "\n\n" + PAUSE_COOP_BUTTON_X_NEW + "\n"
+    # Mouse scroll / scrollbar drag handlers bound by Vdo_mega_list:add_mouse_inputs.
+    for fname, fsrc in (
+        ("pause_co_op_menu_mouse_scroll", PAUSE_COOP_MOUSE_SCROLL_NEW),
+        ("pause_co_op_menu_mouse_drag", PAUSE_COOP_MOUSE_DRAG_NEW),
+        ("pause_co_op_menu_mouse_drag_release", PAUSE_COOP_MOUSE_DRAG_RELEASE_NEW),
+    ):
+        if f"function {fname}(" not in s:
+            s = s.rstrip("\n") + "\n\n" + fsrc + "\n"
     out["pause_co_op_menu.lua"] = s
 
     # ---- pause_options_display_cal.lua ----

@@ -304,7 +304,7 @@ end
 -- _CatchNilAssignment when it returns nil (__newindex fires even for nil).
 -- Only create the global once; later loads reuse it via _GetDynamicGlobal.
 if _GetAnyGlobalSilent("Sr4_state") == nil then
-	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false, fix_lang_page = false, fix_last_sel = 1, coop_active = false, invite_active = false, lobby_active = false, coop_top_active = false, fix_active = false, loc_epoch = nil }
+	Sr4_state = { pending_join_kind = "", pending_join_tag = "", coop_channel = "", invite_channel = "", list_filter = "all", coop_menu_open = false, coop_last_sel = 1, coop_tip_h = -1, invite_search_thread = -1, invite_search_active = false, lobby_search_thread = -1, lobby_search_active = false, fix_lang_page = false, fix_last_sel = 1, coop_active = false, invite_active = false, lobby_active = false, coop_top_active = false, fix_active = false, loc_epoch = nil }
 end
 
 function Sr4_is_steam_mode()
@@ -555,19 +555,20 @@ function Sr4_invite_hint_data(allow_filter)
 	return hint_data
 end
 
--- Compact co-op pause layout: header (130,64), list (100,121) so 10 rows fit
--- above the bottom info line. Invite screens return to these anchors when the co-op
+-- Pause co-op layout while open: native settings-style anchors header
+-- (130,83), list (100,140) (same as pause_options_display_pc). Rest values
+-- stay native 267/210. Invite screens return to these anchors when the co-op
 -- screen is the pause-menu one currently open underneath.
 function Sr4_coop_back_y()
 	if Sr4_state.coop_menu_open == true then
-		return 121
+		return 140
 	end
 	return 267
 end
 
 function Sr4_coop_back_header_y()
 	if Sr4_state.coop_menu_open == true then
-		return 64
+		return 83
 	end
 	return 210
 end

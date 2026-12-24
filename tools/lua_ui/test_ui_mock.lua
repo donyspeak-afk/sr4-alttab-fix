@@ -26,6 +26,14 @@ local function load_lobby()
 	ENV.reset_widgets()
 end
 
+-- Main-menu CO-OP OPTIONS runs inside main_menu_common / main_menu_coop_top
+-- with pause_co_op_menu.lua patched in place (no pause_menu_common needed).
+local function load_mainmenu_coop()
+	ENV.load({ "main_menu_common.lua", "main_menu_coop_top.lua", "main_menu_coop.lua", "pause_co_op_menu.lua" })
+	ENV.reset()
+	ENV.reset_widgets()
+end
+
 local function last_prop(prop)
 	for i = #H.props, 1, -1 do
 		local p = H.props[i]
@@ -69,6 +77,75 @@ local function has_event_after(after_idx, name)
 		if H.events[i].name == name then return true end
 	end
 	return false
+end
+
+-- Native VINT description slots used by the co-op settings screen:
+-- pause pc instance -> dynamically created tool_tip_text (under screen_grp);
+-- main-menu instance -> existing logged_in_text slot. No DirectWrite overlay.
+local function tip_handle()
+	return ENV.obj_handles and ENV.obj_handles.tool_tip_text
+end
+
+local function tip_prop(prop)
+	local h = tip_handle()
+	if h == nil then return nil end
+	local args = ENV.obj_prop_handle(h, prop)
+	if args == nil then return nil end
+	return args[1]
+end
+
+local function tip_visible()
+	return tip_prop("visible") == true
+end
+
+local function tip_text()
+	return tip_prop("text_tag")
+end
+
+local function prop1(name, prop)
+	local args = ENV.obj_prop(name, prop)
+	if args == nil then return nil end
+	return args[1]
+end
+
+local function coop_desc()
+	if tip_visible() then
+		local t = tip_text()
+		if t ~= nil then return t end
+	end
+	if prop1("logged_in_text", "visible") == true then
+		local t = ENV.obj_prop("logged_in_text", "text_tag")
+		if t ~= nil then return t[1] end
+	end
+	return nil
+end
+
+local function assert_tween_slot(name, x, y, label)
+	ENV.eq(ENV.tween_value(name, "start_value", 1), x, (label or name) .. " start x")
+	ENV.eq(ENV.tween_value(name, "start_value", 2), y, (label or name) .. " start y")
+	ENV.eq(ENV.tween_value(name, "end_value", 1), x, (label or name) .. " end x")
+	ENV.eq(ENV.tween_value(name, "end_value", 2), y, (label or name) .. " end y")
+end
+
+local function assert_active_tweens(list_y, header_y, label)
+	local list_slots = { "back_in_twn2", "screen_slide_out_twn2", "screen_slide_in_twn2" }
+	local header_slots = { "back_in_twn3", "screen_slide_out_twn3", "screen_slide_in_twn3" }
+	for _, n in ipairs(list_slots) do
+		assert_tween_slot(n, 100, list_y, (label or "") .. " " .. n)
+	end
+	for _, n in ipairs(header_slots) do
+		assert_tween_slot(n, 130, header_y, (label or "") .. " " .. n)
+	end
+end
+
+local function assert_back_out_tweens(list_y, header_y, label)
+	assert_tween_slot("back_out_twn3", 100, list_y, (label or "") .. " back_out list")
+	assert_tween_slot("back_out_twn2", 130, header_y, (label or "") .. " back_out header")
+end
+
+local function assert_rest_tweens(label)
+	assert_active_tweens(267, 210, label)
+	assert_back_out_tweens(267, 210, label)
 end
 
 -- ===========================================================================
@@ -321,6 +398,8 @@ local function pause_reset_widgets()
 	S.list_filter = "all"
 	S.coop_menu_open = false
 	S.coop_last_sel = 1
+	S.coop_tip_h = -1
+	S.coop_active = false
 end
 
 local function find_row_index(id)
@@ -1006,17 +1085,20 @@ function TESTS.pause_coop_config_rows()
 	ENV.eq(ENV.HINTBAR.hints[1][1], CTRL_MENU_BUTTON_B, "first hint B")
 	ENV.eq(ENV.HINTBAR.hints[2][1], CTRL_BUTTON_X, "second hint X")
 	ENV.eq(ENV.HINTBAR.hints[2][2], "MENU_RESTORE_DEFAULTS", "X hint tag")
-	ENV.contains(ENV.coop_info(), "Online mode", "EN mode description shown in info line")
-	ENV.contains(ENV.coop_info(), "Applies immediately", "mode description says applies immediately")
-	ENV.eq(string.find(ENV.coop_info(), "[Esc]", 1, true), nil, "EN info line has no custom Back legend")
-	ENV.eq(string.find(ENV.coop_info(), "[X]", 1, true), nil, "EN info line has no custom Reset legend")
+	ENV.contains(tip_text(), "Online mode", "EN mode description shown in pause tooltip")
+	ENV.contains(tip_text(), "Applies immediately", "mode description says applies immediately")
+	ENV.truthy(tip_visible(), "pause tooltip visible on cfg row")
+	ENV.eq(string.find(tip_text(), "[Esc]", 1, true), nil, "EN tooltip has no custom Back legend")
+	ENV.eq(string.find(tip_text(), "[X]", 1, true), nil, "EN tooltip has no custom Reset legend")
 	ENV.eq(ENV.HEADER.crumb, nil, "pause info line leaves header crumb untouched")
 	ENV.eq(ENV.HINTBAR.visible, true, "native hint bar visible (native keycaps show Back + Reset)")
+	ENV.eq(#H.coop_infos, 0, "pause tooltip path never calls C overlay")
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 11, "nav_down selects stability row")
-	ENV.contains(ENV.coop_info(), "Stability patches", "stability description shown")
-	ENV.eq(string.find(ENV.coop_info(), "Saved.", 1, true), nil, "stability description has no Saved suffix")
-	ENV.eq(string.find(ENV.coop_info(), "Restart required", 1, true), nil, "stability does not require restart")
+	ENV.truthy(tip_visible(), "pause tooltip stays visible on stability row")
+	ENV.contains(tip_text(), "Stability patches", "stability description shown")
+	ENV.eq(string.find(tip_text(), "Saved.", 1, true), nil, "stability description has no Saved suffix")
+	ENV.eq(string.find(tip_text(), "Restart required", 1, true), nil, "stability does not require restart")
 	ENV.call("pause_co_op_menu_nav_up")
 	ENV.eq(ENV.LIST:get_id(), 10)
 
@@ -1037,10 +1119,10 @@ function TESTS.pause_coop_config_rows()
 	ENV.eq(row(1).label, "COOP_MENU_INVITE", "uk combined invite row keeps native tag")
 	ENV.LIST:set_selection(find_row_index(10) - 1)
 	ENV.call("pause_co_op_menu_nav_down")
-	ENV.contains(ENV.coop_info(), "Мережевий режим", "uk mode description shown")
-	ENV.contains(ENV.coop_info(), "Діє одразу", "uk mode description applies-immediately notice")
-	ENV.eq(string.find(ENV.coop_info(), "[Esc]", 1, true), nil, "uk info line has no custom Back legend")
-	ENV.eq(string.find(ENV.coop_info(), "[X]", 1, true), nil, "uk info line has no custom Reset legend")
+	ENV.contains(tip_text(), "Мережевий режим", "uk mode description shown")
+	ENV.contains(tip_text(), "Діє одразу", "uk mode description applies-immediately notice")
+	ENV.eq(string.find(tip_text(), "[Esc]", 1, true), nil, "uk tooltip has no custom Back legend")
+	ENV.eq(string.find(tip_text(), "[X]", 1, true), nil, "uk tooltip has no custom Reset legend")
 	-- Save failure in Ukrainian
 	CONF.cfg_save_ok = false
 	ENV.LIST:set_selection(find_row_index(11))
@@ -1156,8 +1238,9 @@ function TESTS.pause_coop_layout_hints_mouse()
 	CONF.eos_available = true
 	CONF.epic_available = true
 	ENV.call("pause_co_op_menu_init")
-	ENV.eq(ENV.getg("Sr4_state").coop_menu_open, true, "coop_menu_open set for pause instance")
-	-- info line is drawn by the C overlay; header crumb stays native
+	local S = ENV.getg("Sr4_state")
+	ENV.eq(S.coop_menu_open, true, "coop_menu_open set for pause instance")
+	-- info line is drawn by the native VINT tooltip object (no C overlay)
 	local ca = ENV.obj_prop("text_crumb", "anchor")
 	local cs = ENV.obj_prop("text_crumb", "scale")
 	ENV.eq(ca[1], 2, "pause layout leaves crumb anchor x untouched")
@@ -1165,33 +1248,69 @@ function TESTS.pause_coop_layout_hints_mouse()
 	ENV.eq(cs[1], 1, "pause layout leaves crumb scale x untouched")
 	ENV.eq(cs[2], 1, "pause layout leaves crumb scale y untouched")
 	ENV.eq(ENV.HEADER.crumb, nil, "pause init does not write header crumb")
-	ENV.eq(ENV.coop_info(), "", "init info line empty on non-setting row")
-	ENV.eq(ENV.HINTBAR.visible, true, "native hint bar visible on compact pause")
+	ENV.eq(#H.coop_infos, 0, "pause init never calls C overlay info line")
+	-- pause tooltip object: created as native text child of screen_grp with
+	-- Display's global text properties
+	local grp = ENV.obj_handles.screen_grp
+	local created = ENV.created("tool_tip_text")
+	ENV.truthy(created ~= nil, "pause tooltip object created")
+	ENV.eq(created.kind, "text", "tooltip kind text")
+	ENV.eq(created.parent, grp, "tooltip parent is screen_grp")
+	ENV.eq(created.handle, S.coop_tip_h, "tooltip handle stored in Sr4_state")
+	ENV.eq(tip_prop("depth"), -100, "tooltip depth")
+	ENV.eq(tip_prop("mouse_depth"), -100, "tooltip mouse_depth")
+	ENV.eq(tip_prop("font"), "thin", "tooltip font")
+	ENV.eq(tip_prop("word_wrap"), true, "tooltip word_wrap")
+	ENV.eq(tip_prop("wrap_width"), 600, "tooltip wrap_width")
+	ENV.eq(tip_prop("leading"), -5, "tooltip leading")
+	ENV.eq(tip_prop("auto_offset"), "sw", "tooltip auto_offset")
+	ENV.eq(ENV.obj_prop_handle(created.handle, "anchor")[1], 136, "tooltip anchor x")
+	ENV.eq(ENV.obj_prop_handle(created.handle, "anchor")[2], 576, "tooltip anchor y")
+	ENV.eq(ENV.obj_prop_handle(created.handle, "text_scale")[1], 0.8, "tooltip scale x")
+	ENV.eq(ENV.obj_prop_handle(created.handle, "text_scale")[2], 0.8, "tooltip scale y")
+	ENV.eq(ENV.obj_prop_handle(created.handle, "offset")[1], 0, "tooltip offset x")
+	ENV.eq(ENV.obj_prop_handle(created.handle, "offset")[2], -49.6, "tooltip offset y")
+	ENV.eq(ENV.obj_prop_handle(created.handle, "tint")[1], 0.6667, "tooltip tint r")
+	ENV.eq(ENV.obj_prop_handle(created.handle, "tint")[2], 0.6667, "tooltip tint g")
+	ENV.eq(ENV.obj_prop_handle(created.handle, "tint")[3], 0.6667, "tooltip tint b")
+	ENV.eq(ENV.obj_prop_handle(created.handle, "shadow_offset")[1], 0, "tooltip shadow_offset x")
+	ENV.eq(ENV.obj_prop_handle(created.handle, "line_frame_w")[1], "", "tooltip line_frame_w")
+	ENV.eq(ENV.obj_prop_handle(created.handle, "line_frame_m")[1], "", "tooltip line_frame_m")
+	ENV.eq(ENV.obj_prop_handle(created.handle, "line_frame_e")[1], "", "tooltip line_frame_e")
+	ENV.eq(tip_visible(), false, "tooltip hidden on init non-setting invite row")
+	ENV.eq(ENV.HINTBAR.visible, true, "native hint bar visible on pause layout")
 	ENV.eq(#ENV.HINTBAR.hints, 1, "init non-setting row native hint B only")
 	local ah = ENV.obj_prop("header", "anchor")
 	local al = ENV.obj_prop("list", "anchor")
-	ENV.truthy(ah ~= nil and al ~= nil, "anchors set on pause coop init")
-	ENV.eq(ah[1], 130, "header anchor x")
-	ENV.eq(ah[2], 64, "header anchor y moved up")
-	ENV.eq(al[1], 100, "list anchor x")
-	ENV.eq(al[2], 121, "list anchor y moved up")
-	-- tweens for push/pop use the same compact anchors
-	for _, n in ipairs({ "back_in_twn2", "screen_slide_out_twn2", "screen_slide_in_twn2" }) do
-		ENV.eq(ENV.tween_value(n, "start_value", 2), 121, n .. " start y compact")
-		ENV.eq(ENV.tween_value(n, "end_value", 2), 121, n .. " end y compact")
-	end
-	for _, n in ipairs({ "back_in_twn3", "screen_slide_out_twn3", "screen_slide_in_twn3" }) do
-		ENV.eq(ENV.tween_value(n, "start_value", 2), 64, n .. " start header y compact")
-		ENV.eq(ENV.tween_value(n, "end_value", 2), 64, n .. " end header y compact")
-	end
+	ENV.eq(ah, nil, "header anchor not written directly")
+	ENV.eq(al, nil, "list anchor not written directly")
+	-- active layout lives in the six shared screen tween slots (140/83)
+	assert_active_tweens(140, 83, "pause init")
+	ENV.eq(ENV.tween_value("back_out_twn3", "start_value", 2), nil, "back_out list not touched on init")
+	ENV.eq(ENV.tween_value("back_out_twn2", "start_value", 2), nil, "back_out header not touched on init")
+	-- init draw order: set_properties(...,true) + draw_items (no animate arg),
+	-- then set_list_style before set_screen_data, then mouse bind + hints
 	ENV.eq(H.draws[#H.draws].max_buttons, 10, "max 10 rows visible in pause")
+	ENV.eq(H.draws[#H.draws].animate_list, nil, "init draw_items has no animate arg")
+	local lp = H.list_props[#H.list_props].args
+	ENV.eq(lp[7], true, "init set_properties include_scrollbar_in_width true")
+	local saw_draw_after_props = false
+	for i = #H.order, 2, -1 do
+		if H.order[i] == "draw_items" and H.order[i - 1] == "set_properties" then
+			saw_draw_after_props = true
+			break
+		end
+	end
+	ENV.truthy(saw_draw_after_props, "init set_properties precedes draw_items")
+	ENV.eq(#H.menu_calls >= 2, true, "init stores list style + screen data")
+	ENV.eq(H.menu_calls[#H.menu_calls - 1], "list_style", "set_list_style called before set_screen_data")
+	ENV.eq(H.menu_calls[#H.menu_calls], "screen_data", "set_screen_data called last")
 	-- first row = combined native invite (non-setting): B hint only
 	ENV.eq(ENV.LIST:get_id(), 1, "first row is combined invite")
 	ENV.eq(#ENV.HINTBAR.hints, 1, "non-setting row shows only back hint")
 	ENV.eq(ENV.HINTBAR.hints[1][1], CTRL_MENU_BUTTON_B, "back hint B")
 	ENV.eq(ENV.HINTBAR.hints[1][2], "MENU_BACK", "back hint tag")
-	ENV.eq(ENV.HINTBAR.visible, true, "native hint bar visible on compact pause")
-	ENV.eq(ENV.coop_info(), "", "non-setting row has empty info line (no custom legend)")
+	ENV.eq(ENV.HINTBAR.visible, true, "native hint bar visible on pause")
 	-- nav down to mode row: non-setting rows before it are invites/privacy/FF/crossplay
 	local mode_pos = find_row_index(10)
 	ENV.LIST:set_selection(mode_pos - 1)
@@ -1202,20 +1321,35 @@ function TESTS.pause_coop_layout_hints_mouse()
 	ENV.eq(ENV.HINTBAR.hints[2][1], CTRL_BUTTON_X, "second hint X")
 	ENV.eq(ENV.HINTBAR.hints[2][2], "MENU_RESTORE_DEFAULTS", "X hint label")
 	ENV.eq(ENV.HINTBAR.visible, true, "native hint bar visible on cfg row")
-	ENV.contains(ENV.coop_info(), "Online mode", "mode description in info line")
-	ENV.eq(string.find(ENV.coop_info(), "[Esc]", 1, true), nil, "cfg row info line has no custom Back legend")
-	ENV.eq(string.find(ENV.coop_info(), "[X]", 1, true), nil, "cfg row info line has no custom Reset legend")
+	ENV.truthy(tip_visible(), "tooltip visible on mode row")
+	ENV.contains(tip_text(), "Online mode", "mode description in tooltip")
+	ENV.eq(string.find(tip_text(), "[Esc]", 1, true), nil, "cfg tooltip has no custom Back legend")
+	ENV.eq(string.find(tip_text(), "[X]", 1, true), nil, "cfg tooltip has no custom Reset legend")
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 11, "stability row selected")
-	ENV.contains(ENV.coop_info(), "Stability patches", "stability description in info line")
+	ENV.truthy(tip_visible(), "tooltip visible on stability row")
+	ENV.contains(tip_text(), "Stability patches", "stability description in tooltip")
 	ENV.eq(#ENV.HINTBAR.hints, 2, "stability row native hints B + X")
 	ENV.call("pause_co_op_menu_nav_up")
 	ENV.eq(ENV.LIST:get_id(), 10, "nav_up returns to mode row")
+	ENV.eq(tip_visible(), true, "tooltip remains visible on mode row")
 	ENV.call("pause_co_op_menu_nav_up")
 	ENV.eq(ENV.LIST:get_id(), 7, "nav_up returns to crossplay toggle row")
 	ENV.eq(#ENV.HINTBAR.hints, 1, "non-setting toggle row hides X hint")
-	ENV.eq(ENV.coop_info(), "", "non-setting row keeps empty info line")
+	ENV.eq(tip_visible(), false, "non-setting row hides tooltip")
+	ENV.eq(#H.coop_infos, 0, "no overlay info calls during navigation")
 	ENV.eq(ENV.HINTBAR.visible, true, "native hint bar stays visible on non-setting row")
+	-- non-PC: no X hint even on a setting row
+	CONF.platform = "PS3"
+	ENV.LIST:set_selection(find_row_index(11))
+	ENV.call("pause_co_op_menu_nav_down")
+	ENV.eq(ENV.LIST:get_id(), 12, "non-PC nav moves to loading row")
+	ENV.eq(#ENV.HINTBAR.hints, 1, "non-PC setting row has no X hint")
+	ENV.truthy(tip_visible(), "tooltip still works on non-PC cfg row")
+	CONF.platform = "PC"
+	ENV.call("pause_co_op_menu_nav_up")
+	ENV.eq(ENV.LIST:get_id(), 11, "PC nav returns to stability row")
+	ENV.eq(#ENV.HINTBAR.hints, 2, "PC setting row shows X hint again")
 	ENV.LIST:set_selection(1)
 	ENV.call("pause_co_op_menu_nav_up")
 	ENV.eq(ENV.LIST:get_selection(), 1, "nav_up clamps at top row")
@@ -1226,7 +1360,8 @@ function TESTS.pause_coop_layout_hints_mouse()
 	ENV.eq(ENV.LIST:get_selection(), stab_index, "mouse hover selects row")
 	ENV.eq(ENV.LIST:get_id(), 11, "hovered row is stability")
 	ENV.eq(#ENV.HINTBAR.hints, 2, "hover cfg row refreshes hints")
-	ENV.contains(ENV.coop_info(), "Stability patches", "hover cfg row refreshes info line")
+	ENV.truthy(tip_visible(), "hover cfg row shows tooltip")
+	ENV.contains(tip_text(), "Stability patches", "hover cfg row refreshes tooltip")
 	ENV.eq(ENV.HINTBAR.highlight, 0, "mouse move clears hint bar highlight")
 	-- mouse click on toggle row toggles and preserves selection
 	ENV.call("pause_co_op_menu_mouse_click", 0, 701)
@@ -1234,11 +1369,47 @@ function TESTS.pause_coop_layout_hints_mouse()
 	ENV.eq(CFG.stability, "0", "stability now OFF")
 	ENV.eq(ENV.LIST:get_selection(), stab_index, "mouse toggle keeps selection index")
 	ENV.eq(ENV.LIST:get_id(), 11, "mouse toggle keeps selected row id")
+	ENV.truthy(tip_visible(), "tooltip stays visible after toggle redraw")
+	ENV.contains(tip_text(), "Stability patches", "tooltip refreshed after toggle redraw")
 	-- mouse click on left arrow toggles back on
 	ENV.arrow_targets[702] = "left"
 	ENV.call("pause_co_op_menu_mouse_click", 0, 702)
 	ENV.eq(CFG.stability, "1", "left arrow click toggles stability back ON")
-	-- mouse click on hint bar X opens restore-defaults confirmation
+	-- mouse scroll: only matching scroll-region handle scrolls and rebinds mouse
+	local scrolls_before = #H.list_scrolls
+	ENV.call("pause_co_op_menu_mouse_scroll", 0, 9999, 0, 0, 2)
+	ENV.eq(#H.list_scrolls, scrolls_before, "scroll ignores other handles")
+	ENV.call("pause_co_op_menu_mouse_scroll", 0, ENV.LIST.clip_h, 0, 0, 0)
+	ENV.eq(#H.list_scrolls, scrolls_before, "scroll ignores zero lines")
+	ENV.call("pause_co_op_menu_mouse_scroll", 0, ENV.LIST.clip_h, 0, 0, 2)
+	ENV.eq(#H.list_scrolls, scrolls_before + 1, "scroll on list clip handle")
+	ENV.eq(H.list_scrolls[#H.list_scrolls].scroll_lines, -2, "scroll lines inverted for list")
+	ENV.eq(#H.list_mouse_updates, 1, "scroll updates list mouse inputs")
+	ENV.eq(H.list_mouse_updates[#H.list_mouse_updates].prefix, "pause_co_op_menu", "scroll mouse prefix")
+	-- scrollbar drag + release: only matching tab handle drives the list
+	local drags_before = #H.scrollbar_drags
+	ENV.call("pause_co_op_menu_mouse_drag", 0, 12345, 0, 100)
+	ENV.eq(#H.scrollbar_drags, drags_before, "drag ignores other handles")
+	ENV.LIST.num_buttons = 14
+	ENV.LIST.max_buttons = 10
+	ENV.LIST.visible_start_idx = 3
+	ENV.scrollbar_drag_result = 4
+	ENV.call("pause_co_op_menu_mouse_drag", 0, ENV.LIST.scrollbar.tab_grp.handle, 0, 100)
+	ENV.eq(#H.scrollbar_drags, drags_before + 1, "drag on scrollbar handle")
+	ENV.eq(H.scrollbar_drags[#H.scrollbar_drags].mouse_y, 100, "drag receives mouse y")
+	ENV.eq(H.scrollbar_drags[#H.scrollbar_drags].max_range, 5, "drag max range num_buttons-(max-1)")
+	ENV.eq(H.list_scrolls[#H.list_scrolls].new_start_index, 4, "drag scrolls list to new start index")
+	local rel_before = #H.scrollbar_releases
+	ENV.call("pause_co_op_menu_mouse_drag_release", 0, 12345, 0, 100)
+	ENV.eq(#H.scrollbar_releases, rel_before, "drag release ignores other handles")
+	local lmu_before = #H.list_mouse_updates
+	ENV.call("pause_co_op_menu_mouse_drag_release", 0, ENV.LIST.scrollbar.tab_grp.handle, 0, 100)
+	ENV.eq(#H.scrollbar_releases, rel_before + 1, "drag release snaps scrollbar")
+	ENV.eq(H.scrollbar_releases[#H.scrollbar_releases].start_index, 4, "release uses current visible start index")
+	ENV.eq(H.scrollbar_releases[#H.scrollbar_releases].max_range, 5, "release max range")
+	ENV.eq(#H.list_mouse_updates, lmu_before + 1, "release updates mouse inputs")
+	-- mouse click on hint bar X opens restore-defaults confirmation and leaves
+	-- the native tooltip visible behind the dialog
 	ENV.hint_targets[703] = 2
 	ENV.call("pause_co_op_menu_mouse_click", 0, 703)
 	local dlg = last_dialog()
@@ -1246,18 +1417,18 @@ function TESTS.pause_coop_layout_hints_mouse()
 	ENV.eq(dlg.title, "OPTIONS_MENU_DEFAULTS_TITLE", "confirmation title")
 	ENV.eq(dlg.body, "OPTIONS_MENU_DEFAULTS_DESC", "confirmation body")
 	ENV.eq(dlg.cb, "pause_co_op_menu_revert", "confirmation callback")
-	-- mouse click on hint bar B goes back
+	ENV.truthy(tip_visible(), "native tooltip stays visible behind X dialog")
+	ENV.contains(tip_text(), "Stability patches", "tooltip text unchanged behind X dialog")
+	-- mouse click on hint bar B goes back through native button_b cleanup
+	local tip_h = tip_handle()
 	ENV.hint_targets[704] = 1
 	ENV.call("pause_co_op_menu_mouse_click", 0, 704)
 	ENV.truthy(ENV.has_transition("pop", 1), "B hint click pops pause menu")
-	-- non-PC: no X hint even on a setting row
-	CONF.platform = "PS3"
-	ENV.LIST:set_selection(find_row_index(11))
-	ENV.call("pause_co_op_menu_nav_down")
-	ENV.eq(#ENV.HINTBAR.hints, 1, "non-PC setting row has no X hint")
-	CONF.platform = "PC"
-	ENV.call("pause_co_op_menu_nav_up")
-	ENV.eq(#ENV.HINTBAR.hints, 2, "PC setting row shows X hint again")
+	ENV.truthy(ENV.is_destroyed(tip_h), "button_b destroys pause tooltip")
+	ENV.eq(S.coop_tip_h, -1, "tooltip handle reset on button_b")
+	ENV.eq(S.coop_menu_open, false, "coop_menu_open cleared on button_b")
+	ENV.eq(ENV.coop_info(), "", "button_b cleanup resets legacy overlay state")
+	ENV.eq(#H.coop_infos, 1, "button_b only emits the cleanup overlay reset")
 end
 
 function TESTS.pause_coop_reset_defaults()
@@ -1432,92 +1603,103 @@ function TESTS.pause_coop_invite_transitions()
 	ENV.call("pause_co_op_menu_init")
 	local S = ENV.getg("Sr4_state")
 	ENV.eq(S.coop_menu_open, true, "pause coop open flag")
-	-- select combined invite row and press A -> push invite screen from compact anchors
+	assert_active_tweens(140, 83, "coop init active")
+	local tip_h = tip_handle()
+	ENV.truthy(tip_h ~= nil, "pause tooltip created on init")
+	-- show description on a cfg row, then move selection to the invite row
+	-- without a navigation refresh so stale tooltip visibility is tested too
+	ENV.LIST:set_selection(find_row_index(11))
+	ENV.call("pause_co_op_menu_nav_down")
+	ENV.eq(ENV.LIST:get_id(), 12, "cfg loading row selected")
+	ENV.truthy(tip_visible(), "cfg row tooltip visible before push")
 	ENV.LIST:set_selection(find_row_index(1))
 	ENV.setg("Coop_connect_operation", ENV.getg("COOP_ONLINE_JOIN_LIST"))
 	ENV.call("pause_co_op_menu_button_a")
 	ENV.eq(S.invite_channel, "", "combined invite row clears invite channel override")
 	ENV.eq(S.coop_last_sel, find_row_index(1), "coop_last_sel remembered on push")
-	ENV.eq(ENV.tween_value("back_out_twn3", "start_value", 2), 121, "push list back_out starts at compact list y")
-	ENV.eq(ENV.tween_value("back_out_twn3", "end_value", 2), 121, "push list back_out ends at compact list y")
-	ENV.eq(ENV.tween_value("back_out_twn2", "start_value", 2), 64, "push header back_out starts at compact header y")
-	ENV.eq(ENV.tween_value("back_out_twn2", "end_value", 2), 64, "push header back_out ends at compact header y")
+	-- push animation: back_out_twn3 (list) / back_out_twn2 (header) at active 140/83
+	assert_back_out_tweens(140, 83, "push invite")
+	ENV.eq(tip_visible(), false, "push invite hides pause tooltip")
 	ENV.truthy(ENV.has_transition("push", "pause_invite_friends"), "invite screen pushed")
-	-- invite screen init + back: slide back to compact coop anchors
+	-- invite screen init + back: invite uses compact 151/64, slides back to active 140/83 underneath
 	ENV.call("pause_invite_friends_init")
 	ENV.eq(ENV.HEADER.text, "COOP_MENU_INVITE", "combined invite header native tag")
+	assert_active_tweens(151, 64, "invite init compact")
 	ENV.call("pause_invite_friends_button_b")
-	ENV.eq(ENV.tween_value("screen_slide_out_twn2", "start_value", 2), 151, "invite list slides out from own y 151")
-	ENV.eq(ENV.tween_value("screen_slide_out_twn3", "start_value", 2), 64, "invite header slides out from own y 64")
-	ENV.eq(ENV.tween_value("screen_slide_in_twn2", "start_value", 2), 121, "button_b slide_in list starts at compact y")
-	ENV.eq(ENV.tween_value("screen_slide_in_twn2", "end_value", 2), 121, "button_b slide_in list ends at compact y")
-	ENV.eq(ENV.tween_value("screen_slide_in_twn3", "start_value", 2), 64, "button_b slide_in header starts at compact y")
-	ENV.eq(ENV.tween_value("screen_slide_in_twn3", "end_value", 2), 64, "button_b slide_in header ends at compact y")
+	assert_tween_slot("screen_slide_out_twn2", 100, 151, "invite button_b slide_out list")
+	assert_tween_slot("screen_slide_out_twn3", 130, 64, "invite button_b slide_out header")
+	assert_tween_slot("screen_slide_in_twn2", 100, 140, "invite button_b slide_in list active")
+	assert_tween_slot("screen_slide_in_twn3", 130, 83, "invite button_b slide_in header active")
 	ENV.truthy(ENV.has_transition("pop", 1), "invite button_b pops 1")
-	-- invite exited with compact coop underneath: all 8 tweens return to compact anchors
+	-- invite exited with pause co-op open underneath: all 8 slots back to active 140/83
 	ENV.call("pause_invite_friends_exited")
-	for _, n in ipairs({ "back_in_twn2", "screen_slide_out_twn2", "screen_slide_in_twn2", "back_out_twn3" }) do
-		ENV.eq(ENV.tween_value(n, "start_value", 2), 121, n .. " start y compact")
-		ENV.eq(ENV.tween_value(n, "end_value", 2), 121, n .. " end y compact")
-	end
-	for _, n in ipairs({ "back_in_twn3", "screen_slide_out_twn3", "screen_slide_in_twn3", "back_out_twn2" }) do
-		ENV.eq(ENV.tween_value(n, "start_value", 2), 64, n .. " start header y compact")
-		ENV.eq(ENV.tween_value(n, "end_value", 2), 64, n .. " end header y compact")
-	end
-	-- invite exited with native parent (coop_menu_open false): native anchors
+	assert_active_tweens(140, 83, "invite exited coop open")
+	assert_back_out_tweens(140, 83, "invite exited coop open")
+	-- invite exited with native parent (coop_menu_open false): native rest 267/210
 	S.coop_menu_open = false
 	ENV.call("pause_invite_friends_exited")
-	ENV.eq(ENV.tween_value("screen_slide_in_twn2", "start_value", 2), 267, "native slide_in list y")
-	ENV.eq(ENV.tween_value("screen_slide_in_twn3", "start_value", 2), 210, "native slide_in header y")
-	ENV.eq(ENV.tween_value("back_in_twn2", "start_value", 2), 267, "native back_in list y")
-	ENV.eq(ENV.tween_value("back_in_twn3", "start_value", 2), 210, "native back_in header y")
-	ENV.eq(ENV.tween_value("back_out_twn3", "start_value", 2), 267, "native back_out list y")
-	ENV.eq(ENV.tween_value("back_out_twn2", "start_value", 2), 210, "native back_out header y")
-	-- gained_focus (after popping invite): layout + selection + hints + crumb + mouse
+	assert_rest_tweens("invite exited native parent")
+	-- gained_focus (after popping invite): re-apply active layout, rebuild rows,
+	-- restore style/screen-data order, selection, tooltip, hints and mouse
 	S.coop_menu_open = true
 	local stab_pos = find_row_index(11)
 	ENV.eq(stab_pos, 6, "stability row position in EOS pause list")
 	S.coop_last_sel = stab_pos
 	ENV.LIST:set_selection(1)
+	local draws_before = #H.draws
 	local madds_before = #H.mouse_adds
+	local mcall_before = #H.menu_calls
 	ENV.call("pause_co_op_menu_gained_focus")
 	ENV.eq(ENV.LIST:get_selection(), stab_pos, "gained_focus restores saved selection")
 	ENV.eq(ENV.LIST:get_id(), 11, "restored row is stability")
+	ENV.eq(#H.draws, draws_before + 1, "gained_focus redraws list once")
 	ENV.eq(H.draws[#H.draws].max_buttons, 10, "gained_focus redraws max 10")
-	ENV.eq(ENV.obj_prop("text_crumb", "anchor")[1], 2, "gained_focus leaves crumb anchor x untouched")
-	ENV.eq(ENV.obj_prop("text_crumb", "anchor")[2], 43 * -1, "gained_focus leaves crumb anchor y untouched")
-	ENV.eq(ENV.obj_prop("text_crumb", "scale")[1], 1, "gained_focus leaves crumb scale untouched")
-	ENV.eq(ENV.obj_prop("header", "anchor")[2], 64, "gained_focus re-applies header anchor")
-	ENV.eq(ENV.obj_prop("list", "anchor")[2], 121, "gained_focus re-applies list anchor")
+	ENV.eq(H.draws[#H.draws].animate_list, nil, "gained_focus draw_items has no animate arg")
+	ENV.eq(H.list_props[#H.list_props].args[7], true, "gained_focus set_properties include scrollbar width")
+	assert_active_tweens(140, 83, "gained_focus active")
+	ENV.eq(ENV.HEADER.crumb, nil, "gained_focus never writes header crumb")
+	ENV.eq(#H.crumbs, 0, "gained_focus leaves crumbs untouched")
+	ENV.eq(#H.menu_calls, mcall_before + 2, "gained_focus stores style + screen data")
+	ENV.eq(H.menu_calls[mcall_before + 1], "list_style", "gained_focus set_list_style before screen data")
+	ENV.eq(H.menu_calls[mcall_before + 2], "screen_data", "gained_focus set_screen_data after style")
+	ENV.eq(#ENV.created_objects, 1, "gained_focus reuses existing tooltip object")
+	ENV.eq(S.coop_tip_h, tip_h, "tooltip handle kept across invite roundtrip")
+	ENV.truthy(tip_visible(), "gained_focus shows tooltip for restored cfg row")
+	ENV.contains(tip_text(), "Stability patches", "gained_focus refreshes tooltip text")
 	ENV.eq(#ENV.HINTBAR.hints, 2, "gained_focus refreshes hints (B+X)")
-	ENV.contains(ENV.coop_info(), "Stability patches", "gained_focus refreshes info line")
+	ENV.eq(ENV.HINTBAR.hints[2][1], CTRL_BUTTON_X, "gained_focus X hint")
 	ENV.truthy(#H.mouse_adds > madds_before, "gained_focus rebinds mouse inputs")
 	-- stale saved selection clamps to last row
 	S.coop_last_sel = 99
 	ENV.call("pause_co_op_menu_gained_focus")
 	ENV.eq(ENV.LIST:get_selection(), #ENV.LIST.drawn, "stale selection clamped")
-	-- cleanup restores native tween anchors, clears the info line and leaves crumb
+	ENV.eq(ENV.LIST:get_id(), 15, "clamped selection lands on verbose row")
+	ENV.truthy(tip_visible(), "clamped cfg row tooltip visible")
+	ENV.contains(tip_text(), "Verbose log", "clamped cfg row tooltip text")
+	-- cleanup restores native tween anchors, destroys tooltip, resets legacy overlay, leaves crumb
 	local kt = #H.killed_threads
+	local d_before = #ENV.destroyed_objects
 	ENV.call("pause_co_op_menu_cleanup")
 	ENV.eq(S.coop_menu_open, false, "cleanup clears coop_menu_open")
+	ENV.eq(S.coop_active, false, "cleanup clears coop_active")
 	ENV.truthy(#H.killed_threads > kt, "cleanup kills monitor thread")
-	ENV.eq(ENV.coop_info(), "", "cleanup hides the bottom info line")
+	ENV.eq(S.coop_tip_h, -1, "cleanup resets tooltip handle")
+	ENV.eq(tip_handle(), nil, "cleanup removes tooltip name mapping")
+	ENV.truthy(ENV.is_destroyed(tip_h), "cleanup destroys tooltip object")
+	ENV.eq(#ENV.destroyed_objects, d_before + 1, "cleanup destroys exactly one object")
+	ENV.eq(ENV.coop_info(), "", "cleanup resets legacy overlay info")
+	ENV.eq(#H.coop_infos, 1, "cleanup emits only legacy overlay reset")
 	local rca = ENV.obj_prop("text_crumb", "anchor")
 	local rcs = ENV.obj_prop("text_crumb", "scale")
 	ENV.eq(rca[1], 2, "cleanup leaves crumb anchor x native")
 	ENV.eq(rca[2], -43, "cleanup leaves crumb anchor y native")
 	ENV.eq(rcs[1], 1.0, "cleanup leaves crumb scale x native")
 	ENV.eq(rcs[2], 1.0, "cleanup leaves crumb scale y native")
-	for _, n in ipairs({ "back_in_twn2", "screen_slide_out_twn2", "screen_slide_in_twn2" }) do
-		ENV.eq(ENV.tween_value(n, "start_value", 2), 267, n .. " restored list y")
-		ENV.eq(ENV.tween_value(n, "end_value", 2), 267, n .. " restored list end y")
-	end
-	for _, n in ipairs({ "back_in_twn3", "screen_slide_out_twn3", "screen_slide_in_twn3" }) do
-		ENV.eq(ENV.tween_value(n, "start_value", 2), 210, n .. " restored header y")
-		ENV.eq(ENV.tween_value(n, "end_value", 2), 210, n .. " restored header end y")
-	end
-	ENV.eq(ENV.tween_value("back_out_twn3", "start_value", 2), 267, "back_out list restored y")
-	ENV.eq(ENV.tween_value("back_out_twn2", "start_value", 2), 210, "back_out header restored y")
+	assert_rest_tweens("cleanup")
+	-- cleanup is idempotent (engine may also invoke the screen cleanup hook)
+	ENV.call("pause_co_op_menu_cleanup")
+	ENV.eq(#ENV.destroyed_objects, d_before + 1, "second cleanup destroys nothing")
+	ENV.eq(#H.killed_threads, kt + 1, "second cleanup does not kill monitor again")
 end
 
 function TESTS.pause_coop_kick_monitor()
@@ -1552,41 +1734,123 @@ function TESTS.pause_coop_kick_monitor()
 end
 
 function TESTS.pause_coop_main_menu_unaffected()
-	load_pause()
-	pause_reset_widgets()
+	-- Main-menu CO-OP OPTIONS instance (In_pause_menu=false) loaded together
+	-- with the real main-menu common/top scripts (native logged_in_text slot
+	-- and main_menu_coop_top_update_tooltip handler available).
+	load_mainmenu_coop()
 	CONF.steam_mode = false
 	CONF.pc_epicstore = true
 	CONF.steam_available = true
 	CONF.eos_available = true
-	ENV.setg("In_pause_menu", false)
+	CONF.epic_available = true
+	CFG.mode = "auto"
+	CFG.stability = "1"
+	ENV.eq(ENV.getg("In_pause_menu"), false, "main-menu instance is not pause")
+	ENV.setg("Main_menu_common_doc_h", 1)
+	ENV.eq(ENV.getg("Main_menu_common_doc_h"), 1, "main-menu common doc available")
+	local native_handler = ENV.getg("main_menu_coop_top_update_tooltip")
+	ENV.truthy(type(native_handler) == "function", "native main-menu tooltip handler loaded")
+	-- simulate the main-menu top screen having installed its on_move_cursor
+	ENV.LIST.on_move_cursor = native_handler
 	ENV.clear_events()
 	ENV.call("pause_co_op_menu_init")
-	ENV.eq(ENV.getg("Sr4_state").coop_menu_open, false, "main-menu coop options is not compact pause")
+	local S = ENV.getg("Sr4_state")
+	ENV.eq(S.coop_menu_open, false, "main-menu coop options is not compact pause")
+	ENV.eq(S.coop_tip_h, -1, "main-menu instance creates no pause tooltip")
+	ENV.eq(ENV.created("tool_tip_text"), nil, "no tool_tip_text object on main-menu instance")
+	ENV.eq(S.coop_active, true, "main-menu co-op screen active")
+	ENV.eq(ENV.LIST.on_move_cursor, nil, "init clears shared-list on_move_cursor")
+	ENV.eq(#H.tween_props, 0, "main-menu init touches no shared screen tweens")
 	ENV.eq(ENV.obj_prop("header", "anchor"), nil, "main-menu header anchor untouched")
 	ENV.eq(ENV.obj_prop("list", "anchor"), nil, "main-menu list anchor untouched")
 	local mca = ENV.obj_prop("text_crumb", "anchor")
 	ENV.eq(mca[1], 2, "main-menu crumb anchor x untouched")
 	ENV.eq(mca[2], -43, "main-menu crumb anchor y untouched")
 	ENV.eq(ENV.obj_prop("text_crumb", "scale")[1], 1, "main-menu crumb scale untouched")
-	local touched = false
-	for _, tp in ipairs(H.tween_props) do
-		if tp.name == "back_in_twn2" or tp.name == "screen_slide_in_twn2" then touched = true end
-	end
-	ENV.eq(touched, false, "main-menu coop init does not touch screen tweens")
+	ENV.eq(#H.crumbs, 0, "main-menu instance leaves header crumbs untouched")
 	ENV.eq(#H.draws[#H.draws].data, 9, "main-menu coop options rows (privacy, FF, disable xplay + 6 settings)")
-	-- cfg rows still show descriptions + X hint on main menu
+	ENV.eq(H.draws[#H.draws].max_buttons, 10, "main-menu draw uses max 10")
+	-- non-setting row hides the native bottom description slot
+	ENV.eq(prop1("logged_in_text", "visible"), false, "logged_in_text hidden on non-setting row")
+	ENV.eq(#H.coop_infos, 0, "no DirectWrite overlay info calls on main menu")
+	-- cfg rows show native logged_in_text description + X hint
 	ENV.LIST:set_selection(find_row_index(10))
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 11, "main-menu nav works on settings")
 	ENV.eq(#ENV.HINTBAR.hints, 2, "main-menu cfg row shows B + X")
+	ENV.eq(ENV.HINTBAR.hints[2][1], CTRL_BUTTON_X, "main-menu cfg row X hint")
+	ENV.eq(prop1("logged_in_text", "visible"), true, "logged_in_text shown on cfg row")
+	ENV.eq(prop1("logged_in_text", "word_wrap"), true, "logged_in_text word_wrap enabled")
+	ENV.eq(prop1("logged_in_text", "wrap_width"), 830, "logged_in_text wrap_width 830")
+	ENV.eq(ENV.obj_prop("logged_in_text", "text_tag")[1], "Stability patches: crashes, disconnects, loading.",
+		"main-menu cfg description written into native slot")
 	ENV.eq(ENV.HEADER.crumb, nil, "main-menu cfg row never writes header crumb")
 	ENV.eq(#H.crumbs, 0, "main-menu cfg row leaves crumbs untouched")
-	ENV.contains(ENV.coop_info(), "Stability patches", "main-menu cfg description shown (overlay fallback when main-menu doc unavailable)")
-	-- cleanup on main-menu does not rewrite tweens and still hides the overlay line
+	ENV.eq(#H.coop_infos, 0, "main-menu cfg row uses native slot only")
+	-- gained_focus rebuild on main menu: clears list handler, restores selection
+	-- + description, keeps tweens untouched, never creates a tooltip
+	local stab_pos = find_row_index(11)
+	ENV.eq(stab_pos, 5, "stability row position in main-menu list")
+	S.coop_last_sel = stab_pos
+	ENV.LIST.on_move_cursor = function() end
+	ENV.LIST:set_selection(1)
+	local draws_before = #H.draws
+	local tween_before = #H.tween_props
+	ENV.call("pause_co_op_menu_gained_focus")
+	ENV.eq(ENV.LIST.on_move_cursor, nil, "main-menu gained_focus clears on_move_cursor")
+	ENV.eq(ENV.LIST:get_selection(), stab_pos, "main-menu gained_focus restores saved selection")
+	ENV.eq(ENV.LIST:get_id(), 11, "restored main-menu row is stability")
+	ENV.eq(#H.draws, draws_before + 1, "main-menu gained_focus redraws once")
+	ENV.eq(H.draws[#H.draws].max_buttons, 10, "main-menu gained_focus max 10")
+	ENV.eq(#H.tween_props, tween_before, "main-menu gained_focus touches no tweens")
+	ENV.eq(ENV.created("tool_tip_text"), nil, "main-menu gained_focus creates no tooltip")
+	ENV.eq(prop1("logged_in_text", "visible"), true, "main-menu gained_focus shows description")
+	ENV.eq(ENV.obj_prop("logged_in_text", "text_tag")[1], "Stability patches: crashes, disconnects, loading.",
+		"main-menu gained_focus refreshes native description")
+	-- moving to a non-setting row hides the native description slot; moving
+	-- back to a cfg row shows its localized description again
+	ENV.call("pause_co_op_menu_nav_up")
+	ENV.eq(ENV.LIST:get_id(), 10, "main-menu nav_up to mode row")
+	ENV.eq(prop1("logged_in_text", "visible"), true, "mode cfg row shows native description")
+	ENV.eq(ENV.obj_prop("logged_in_text", "text_tag")[1], "Online mode: auto, Steam or EOS. Applies immediately.",
+		"mode description written into native slot")
+	ENV.call("pause_co_op_menu_nav_up")
+	ENV.eq(ENV.LIST:get_id(), 7, "main-menu nav_up to non-setting disable-xplay row")
+	ENV.eq(prop1("logged_in_text", "visible"), false, "non-setting row hides native description slot")
+	ENV.eq(#H.coop_infos, 0, "main-menu navigation emits no overlay event")
+	ENV.call("pause_co_op_menu_nav_down")
+	ENV.call("pause_co_op_menu_nav_down")
+	ENV.eq(ENV.LIST:get_id(), 11, "main-menu nav back to stability row")
+	ENV.eq(prop1("logged_in_text", "visible"), true, "stability row shows native description again")
+	ENV.eq(ENV.obj_prop("logged_in_text", "text_tag")[1], "Stability patches: crashes, disconnects, loading.",
+		"stability description restored on return")
+	ENV.eq(ENV.LIST.on_move_cursor, nil, "main-menu navigation does not reinstall list handler")
+	ENV.eq(#H.crumbs, 0, "main-menu navigation leaves header crumbs untouched")
+	-- cleanup restores and invokes the native main-menu tooltip handler
+	ENV.test_handler_calls = 0
+	ENV.set_dynamic_global("main_menu_coop_top.lua", "main_menu_coop_top_update_tooltip", function()
+		ENV.test_handler_calls = ENV.test_handler_calls + 1
+	end)
 	local before = #H.tween_props
+	local destroyed_before = #ENV.destroyed_objects
 	ENV.call("pause_co_op_menu_cleanup")
 	ENV.eq(#H.tween_props, before, "main-menu cleanup does not rewrite tweens")
-	ENV.eq(ENV.coop_info(), "", "main-menu cleanup clears overlay fallback")
+	ENV.eq(#ENV.destroyed_objects, destroyed_before, "main-menu cleanup destroys no tooltip")
+	ENV.eq(ENV.created("tool_tip_text"), nil, "main-menu cleanup leaves no tooltip object")
+	ENV.eq(S.coop_tip_h, -1, "main-menu cleanup keeps tooltip handle -1")
+	ENV.eq(S.coop_menu_open, false, "main-menu cleanup keeps coop_menu_open false")
+	ENV.eq(S.coop_active, false, "main-menu cleanup clears coop_active")
+	ENV.eq(prop1("logged_in_text", "visible"), false, "main-menu cleanup hides native description slot")
+	ENV.eq(ENV.test_handler_calls, 1, "main-menu cleanup calls restored native tooltip handler")
+	ENV.truthy(ENV.LIST.on_move_cursor ~= nil, "main-menu cleanup restores on_move_cursor handler")
+	ENV.LIST.on_move_cursor()
+	ENV.eq(ENV.test_handler_calls, 2, "restored on_move_cursor points at native handler")
+	ENV.eq(ENV.coop_info(), "", "main-menu cleanup clears legacy overlay reset")
+	ENV.eq(#H.coop_infos, 1, "main-menu flow emits only the cleanup overlay reset")
+	-- idempotent second cleanup: no extra handler call, no overlay event
+	ENV.call("pause_co_op_menu_cleanup")
+	ENV.eq(ENV.test_handler_calls, 2, "second main-menu cleanup does not call handler again")
+	ENV.eq(#H.coop_infos, 1, "second main-menu cleanup emits no extra overlay event")
 end
 
 function TESTS.localization_top_menu()
@@ -1653,21 +1917,27 @@ function TESTS.localization_pause_uk()
 	ENV.LIST:set_selection(find_row_index(10) - 1)
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 10, "mode row selected")
-	ENV.contains(ENV.coop_info(), "Мережевий режим", "uk mode description")
-	ENV.contains(ENV.coop_info(), "Діє одразу", "uk mode applies-immediately notice")
-	ENV.eq(string.find(ENV.coop_info(), "[Esc]", 1, true), nil, "uk info line has no custom Back legend")
-	ENV.eq(string.find(ENV.coop_info(), "[X]", 1, true), nil, "uk info line has no custom Reset legend")
-	ENV.eq(ENV.HEADER.crumb, nil, "uk pause info line leaves header crumb untouched")
+	ENV.truthy(tip_visible(), "uk pause tooltip visible on cfg row")
+	ENV.contains(tip_text(), "Мережевий режим", "uk mode description")
+	ENV.contains(tip_text(), "Діє одразу", "uk mode applies-immediately notice")
+	ENV.eq(string.find(tip_text(), "[Esc]", 1, true), nil, "uk tooltip has no custom Back legend")
+	ENV.eq(string.find(tip_text(), "[X]", 1, true), nil, "uk tooltip has no custom Reset legend")
+	ENV.eq(ENV.HEADER.crumb, nil, "uk pause tooltip leaves header crumb untouched")
 	ENV.eq(ENV.HINTBAR.visible, true, "uk native hint bar visible")
 	ENV.eq(#ENV.HINTBAR.hints, 2, "uk cfg row native hints B + X")
 	ENV.call("pause_co_op_menu_nav_down")
-	ENV.contains(ENV.coop_info(), "Стабільність", "uk stability description")
+	ENV.truthy(tip_visible(), "uk stability tooltip visible")
+	ENV.contains(tip_text(), "Стабільність", "uk stability description")
 	ENV.eq(#ENV.HINTBAR.hints, 2, "hints unaffected by language")
 	-- switch uk -> auto (done in Settings -> SR4 FIX) and rebuild on focus
 	CFG.language = "auto"
+	ENV.getg("Sr4_state").coop_last_sel = find_row_index(11)
 	ENV.call("pause_co_op_menu_gained_focus")
 	ENV.eq(row(10).label, "ONLINE MODE", "EN mode label after language switch")
 	ENV.eq(row(1).label, "COOP_MENU_INVITE", "EN invite label after language switch")
+	ENV.truthy(tip_visible(), "EN pause tooltip visible after language switch")
+	ENV.contains(tip_text(), "Stability patches", "EN stability tooltip after language switch")
+	ENV.eq(tip_text(), "Stability patches: crashes, disconnects, loading.", "exact EN tooltip after language switch")
 	-- invite headers use native tags on every channel
 	CFG.language = "uk"
 	local S = ENV.getg("Sr4_state")
@@ -3732,15 +4002,35 @@ function TESTS.pause_coop_issue10_draws()
 	CFG.mode = "auto"
 	CFG.stability = "1"
 	ENV.simulate_intro_anim = true
+	-- Every co-op (re)draw goes through Sr4_coop_redraw: set_properties(...,
+	-- true) to include the scrollbar width, then draw_items(..., 10) with the
+	-- native default animation (same sequence as pause_options_display_pc).
+	local function check_redraw(label)
+		ENV.eq(H.draws[#H.draws].max_buttons, 10, label .. " max_buttons 10")
+		ENV.eq(H.draws[#H.draws].animate_list, nil, label .. " draw_items has no animate arg")
+		ENV.eq(#H.draws[#H.draws].extra, 0, label .. " draw_items passes no extra args")
+		local lp = H.list_props[#H.list_props].args
+		ENV.eq(lp[7], true, label .. " set_properties include_scrollbar_in_width=true")
+		local draw_idx = nil
+		for i = #H.order, 1, -1 do
+			if H.order[i] == "draw_items" then
+				draw_idx = i
+				break
+			end
+		end
+		ENV.truthy(draw_idx ~= nil, label .. " draw_items recorded")
+		ENV.eq(H.order[draw_idx - 1], "set_properties", label .. " set_properties precedes draw_items")
+	end
 	ENV.call("pause_co_op_menu_init")
-	ENV.eq(H.draws[#H.draws].animate_list, nil, "coop init draw keeps default animation")
-	ENV.eq(H.draws[#H.draws].max_buttons, 10, "coop init still draws max 10 rows")
-	ENV.eq(ENV.LIST.intro_anim, true, "coop init animates in simulation")
+	check_redraw("coop init")
+	ENV.eq(ENV.LIST.intro_anim, true, "coop init still animates in simulation")
 	ENV.LIST:finish_intro_anim()
-	-- 12 rapid co-op cfg switches: every press writes once and redraws with animate=false
+	-- 12 rapid co-op cfg switches: every press writes once and redraws with
+	-- native default animation while including scrollbar width.
 	ENV.LIST:set_selection(find_row_index(11))
 	ENV.eq(ENV.LIST:get_id(), 11, "stability row selected")
 	local sets_before = #H.cfg_sets
+	local redraws_before = #H.draws
 	for i = 1, 12 do
 		local want_on = (i % 2 == 0)
 		ENV.call("pause_co_op_menu_nav_left")
@@ -3749,33 +4039,41 @@ function TESTS.pause_coop_issue10_draws()
 		ENV.eq(H.cfg_sets[#H.cfg_sets].value, want_on and "1" or "0", "coop toggle " .. i .. " value")
 		ENV.eq(CFG.stability, want_on and "1" or "0", "coop toggle " .. i .. " cfg updated")
 		ENV.eq(ENV.LIST.drawn[find_row_index(11)].current_value, want_on and 2 or 1, "coop toggle " .. i .. " row redrawn")
-		ENV.eq(H.draws[#H.draws].max_buttons, 10, "coop toggle " .. i .. " keeps max 10")
-		ENV.eq(H.draws[#H.draws].animate_list, false, "coop toggle " .. i .. " redraw disables intro animation")
-		ENV.eq(H.draws[#H.draws].extra[3], false, "coop toggle " .. i .. " draw_items 7th arg false")
-		ENV.eq(ENV.LIST.intro_anim, false, "coop toggle " .. i .. " leaves no intro animation")
+		ENV.eq(#H.draws, redraws_before + i, "coop toggle " .. i .. " one redraw")
+		check_redraw("coop toggle " .. i)
+		ENV.LIST:finish_intro_anim()
 		ENV.eq(ENV.LIST:get_id(), 11, "coop toggle " .. i .. " keeps selection on stability")
+		ENV.eq(ENV.LIST:get_selection(), find_row_index(11), "coop toggle " .. i .. " selection index")
 	end
-	-- reset defaults redraw also disables intro animation
+	-- reset defaults redraw uses the same native redraw pattern
 	ENV.clear_events()
+	ENV.LIST:set_selection(find_row_index(11))
 	ENV.call("pause_co_op_menu_revert", 0, 1)
-	ENV.eq(H.draws[#H.draws].animate_list, false, "coop reset redraw disables intro animation")
-	ENV.eq(H.draws[#H.draws].max_buttons, 10, "coop reset keeps max 10")
-	-- kick_complete redraw keeps native default animation
+	ENV.eq(CFG.stability, "1", "coop reset restores stability default")
+	check_redraw("coop reset")
+	ENV.eq(ENV.LIST:get_id(), 11, "coop reset keeps stability row selected")
+	-- kick_complete redraw uses the same pattern
 	CONF.coop_active = true
 	ENV.call("pause_co_op_menu_init")
-	ENV.eq(H.draws[#H.draws].animate_list, nil, "coop init keeps default animation after settings change")
+	check_redraw("coop re-init")
+	ENV.LIST:finish_intro_anim()
+	ENV.LIST:set_selection(2)
+	local kick_draws = #H.draws
 	ENV.call("pause_co_op_kick_complete", true)
-	ENV.eq(H.draws[#H.draws].animate_list, nil, "coop kick_complete redraw keeps default animation")
-	ENV.eq(H.draws[#H.draws].max_buttons, 10, "coop kick_complete draws max 10")
-	-- monitor redraw keeps native default animation
+	ENV.eq(#H.draws, kick_draws + 1, "kick_complete redraws once")
+	check_redraw("coop kick_complete")
+	-- monitor redraw uses the same pattern
 	CONF.coop_active = false
 	ENV.delay_stop = true
+	local monitor_draws = #H.draws
 	local ok, err = ENV.pcall("pause_co_op_monitor_co_op_active")
 	ENV.delay_stop = false
 	ENV.eq(ok, false, "monitor stopped by sentinel")
 	ENV.contains(tostring(err), "SR4_TEST_DELAY_STOP", "monitor reached delay")
-	ENV.eq(H.draws[#H.draws].animate_list, nil, "coop monitor redraw keeps default animation")
-	ENV.eq(H.draws[#H.draws].max_buttons, 10, "coop monitor draws max 10")
+	ENV.eq(#H.draws, monitor_draws + 1, "monitor redraws once after state change")
+	check_redraw("coop monitor")
+	ENV.eq(ENV.coop_info(), nil, "normal redraw flow never touches DirectWrite overlay")
+	ENV.eq(#H.coop_infos, 0, "no overlay info events emitted")
 end
 
 function TESTS.pause_coop_dialog_info()
@@ -3792,40 +4090,77 @@ function TESTS.pause_coop_dialog_info()
 	CFG.diagnostics = "0"
 	CFG.verbose = "0"
 	ENV.call("pause_co_op_menu_init")
-	-- exact descriptions unchanged (wording assertions)
+	local S = ENV.getg("Sr4_state")
+	local tip_h = tip_handle()
+	ENV.truthy(tip_h ~= nil, "pause tooltip created on init")
+	ENV.eq(tip_visible(), false, "tooltip hidden on initial non-setting row")
+	ENV.eq(#H.coop_infos, 0, "init does not touch legacy overlay")
+	local function has_coop_info_event()
+		for i = 1, #H.events do
+			if H.events[i].name == "coop_info" then return true end
+		end
+		return false
+	end
+	local function last_draw_before(limit)
+		local idx = nil
+		for i = 1, limit - 1 do
+			if H.events[i].name == "draw_items" then idx = i end
+		end
+		return idx
+	end
+	-- exact descriptions unchanged (wording assertions), now in native tooltip
 	ENV.LIST:set_selection(find_row_index(10) - 1)
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 10, "mode row selected")
-	local mode_info = ENV.coop_info()
+	ENV.truthy(tip_visible(), "mode row shows native tooltip")
+	local mode_info = tip_text()
 	ENV.eq(mode_info, "Online mode: auto, Steam or EOS. Applies immediately.", "coop mode description EN")
 	ENV.call("pause_co_op_menu_nav_down")
 	ENV.eq(ENV.LIST:get_id(), 11, "stability row selected")
-	local stab_info = ENV.coop_info()
+	ENV.truthy(tip_visible(), "stability row shows native tooltip")
+	local stab_info = tip_text()
 	ENV.eq(stab_info, "Stability patches: crashes, disconnects, loading.", "coop stability description EN")
-	-- X confirmation clears the info line immediately before the dialog
+	ENV.eq(#H.coop_infos, 0, "navigation uses tooltip only, no overlay")
+	-- X confirmation: native tooltip stays visible behind the dialog; no overlay
 	ENV.clear_events()
 	ENV.call("pause_co_op_menu_button_x")
 	ENV.eq(#H.dialogs, 1, "X opens confirmation dialog")
 	local dgi = last_dialog_event(1)
 	ENV.truthy(dgi ~= nil, "confirmation event recorded")
 	ENV.eq(H.events[dgi].name, "dialog_confirmation", "X dialog is a confirmation")
-	local prev = H.events[dgi - 1]
-	ENV.eq(prev.name, "coop_info", "info line updated immediately before X dialog")
-	ENV.eq(prev.value, "", "info line cleared before X dialog")
-	ENV.eq(ENV.coop_info(), "", "info line stays clear while X dialog open")
-	-- cancel callback restores info line via refresh
+	ENV.eq(H.dialogs[1].cb, "pause_co_op_menu_revert", "confirmation callback")
+	ENV.eq(tip_visible(), true, "tooltip stays visible behind X dialog")
+	ENV.eq(tip_text(), stab_info, "tooltip text unchanged behind X dialog")
+	ENV.eq(ENV.coop_info(), nil, "no legacy overlay value on X dialog")
+	ENV.eq(has_coop_info_event(), false, "X dialog emits no overlay event")
+	-- cancel callback keeps everything untouched (refresh restores tooltip)
 	ENV.call("pause_co_op_menu_revert", 1, 1)
-	ENV.eq(ENV.coop_info(), stab_info, "cancel restores current row info line")
 	ENV.eq(#H.cfg_sets, 0, "cancel writes nothing")
-	-- confirm callback resets values, rebuilds and restores info for the kept row
+	ENV.eq(tip_visible(), true, "cancel keeps tooltip visible")
+	ENV.eq(tip_text(), stab_info, "cancel restores current row tooltip")
+	ENV.eq(ENV.coop_info(), nil, "cancel writes no overlay")
+	ENV.eq(has_coop_info_event(), false, "cancel emits no overlay event")
+	-- confirm callback resets values, rebuilds and refreshes tooltip for kept row
+	ENV.clear_events()
 	ENV.call("pause_co_op_menu_button_x")
-	ENV.eq(ENV.coop_info(), "", "info cleared again for second X dialog")
 	ENV.call("pause_co_op_menu_revert", 0, 1)
 	ENV.eq(CFG.mode, "auto", "confirm resets mode")
+	ENV.eq(#H.cfg_sets, 6, "confirm resets six settings")
 	ENV.eq(ENV.LIST:get_id(), 11, "confirm keeps stability row selected")
-	ENV.eq(ENV.coop_info(), stab_info, "confirm restores info line after rebuild")
-	ENV.eq(ENV.coop_info(), "Stability patches: crashes, disconnects, loading.", "restored description exact")
-	-- apply failure: redraw/refresh, clear info, then dialog with callback
+	ENV.eq(tip_visible(), true, "confirm keeps tooltip visible")
+	ENV.eq(tip_text(), stab_info, "confirm restores tooltip after rebuild")
+	ENV.eq(tip_text(), "Stability patches: crashes, disconnects, loading.", "restored description exact")
+	ENV.eq(#H.coop_infos, 0, "confirm reset emits no overlay event")
+	local redraw_events = 0
+	for i = 1, #H.events do
+		if H.events[i].name == "draw_items" then
+			redraw_events = redraw_events + 1
+			ENV.eq(H.events[i].animate_list, nil, "confirm reset draw uses native default animation")
+			ENV.eq(H.events[i].max_buttons, 10, "confirm reset draw max 10")
+		end
+	end
+	ENV.truthy(redraw_events >= 1, "confirm reset redrew list")
+	-- apply failure: redraw/refresh tooltip, then warning dialog with callback
 	CONF.cfg_save_ok = false
 	ENV.clear_events()
 	ENV.call("pause_co_op_menu_nav_left")
@@ -3837,19 +4172,21 @@ function TESTS.pause_coop_dialog_info()
 	dgi = last_dialog_event(1)
 	ENV.truthy(dgi ~= nil, "save failure dialog event recorded")
 	ENV.eq(H.events[dgi].name, "dialog_message", "save failure event is message")
-	local last_draw = nil
-	for i = 1, dgi - 1 do
-		if H.events[i].name == "draw_items" then last_draw = i end
-	end
+	local last_draw = last_draw_before(dgi)
 	ENV.truthy(last_draw ~= nil, "redraw happened before failure dialog")
-	ENV.eq(H.events[last_draw].animate_list, false, "redraw before failure dialog disables intro animation")
-	ENV.eq(H.events[dgi - 1].name, "coop_info", "info line cleared right before failure dialog")
-	ENV.eq(H.events[dgi - 1].value, "", "cleared info line value empty")
+	ENV.eq(H.events[last_draw].animate_list, nil, "redraw before failure dialog uses native animation")
+	ENV.eq(H.events[last_draw].max_buttons, 10, "redraw before failure dialog max 10")
+	ENV.eq(tip_visible(), true, "tooltip stays visible behind failure dialog")
+	ENV.eq(tip_text(), stab_info, "tooltip refreshed before failure dialog")
+	ENV.eq(ENV.coop_info(), nil, "failure dialog uses no overlay")
+	ENV.eq(has_coop_info_event(), false, "failure dialog emits no overlay event")
 	ENV.eq(has_event_after(dgi, "draw_items"), false, "no redraw while failure dialog open")
 	ENV.call("Sr4_coop_dialog_closed", 0, 0)
-	ENV.eq(ENV.coop_info(), stab_info, "dialog close callback restores info line")
+	ENV.eq(tip_visible(), true, "dialog close callback keeps tooltip visible")
+	ENV.eq(tip_text(), stab_info, "dialog close callback refreshes tooltip")
+	ENV.eq(ENV.coop_info(), nil, "dialog close callback writes no overlay")
 	CONF.cfg_save_ok = true
-	-- reset defaults failure: rebuild/refresh, clear info right before dialog with callback
+	-- reset defaults failure: rebuild/refresh, then warning dialog with callback
 	CONF.cfg_save_ok = false
 	ENV.clear_events()
 	ENV.call("pause_co_op_menu_button_x")
@@ -3862,95 +4199,121 @@ function TESTS.pause_coop_dialog_info()
 	ENV.eq(last_dlg.args[3], "Sr4_coop_dialog_closed", "reset failure dialog close callback")
 	dgi = last_dialog_event(1)
 	ENV.eq(H.events[dgi].name, "dialog_message", "reset failure event message")
-	ENV.eq(H.events[dgi - 1].name, "coop_info", "info cleared right before reset failure dialog")
-	ENV.eq(H.events[dgi - 1].value, "", "reset failure info cleared value")
+	local reset_draw = last_draw_before(dgi)
+	ENV.truthy(reset_draw ~= nil, "reset redraw happened before failure dialog")
+	ENV.eq(tip_visible(), true, "tooltip visible after reset failure rebuild")
+	ENV.eq(tip_text(), stab_info, "reset failure refreshes tooltip for kept row")
 	ENV.eq(has_event_after(dgi, "draw_items"), false, "no redraw while reset failure dialog open")
+	ENV.eq(has_coop_info_event(), false, "reset failure emits no overlay event")
 	ENV.call("Sr4_coop_dialog_closed", 0, 0)
-	ENV.eq(ENV.coop_info(), stab_info, "reset failure dialog close restores info")
+	ENV.eq(tip_visible(), true, "reset failure dialog close keeps tooltip visible")
+	ENV.eq(tip_text(), stab_info, "reset failure dialog close restores tooltip")
 	CONF.cfg_save_ok = true
-	-- stale info + offline steam invite
+	-- stale tooltip + offline steam invite: direct set_selection leaves stale
+	-- description; dialog leaves it untouched; close refreshes to hidden row
 	ENV.LIST:set_selection(find_row_index(11))
 	ENV.call("Sr4_coop_dialog_closed", 0, 0)
-	ENV.eq(ENV.coop_info(), stab_info, "info restored on stability row before stale test")
+	ENV.eq(tip_visible(), true, "tooltip restored on stability row before stale test")
+	ENV.eq(tip_text(), stab_info, "stale test starts from stability tooltip")
 	local invite_pos = find_row_index(1)
 	ENV.truthy(invite_pos ~= nil, "combined invite row present")
 	ENV.LIST:set_selection(invite_pos)
-	ENV.eq(ENV.coop_info(), stab_info, "info line still shows previous row before invite check")
+	ENV.eq(tip_text(), stab_info, "tooltip stale until refreshed on invite row")
 	CONF.connected_network = false
 	ENV.clear_events()
 	ENV.call("pause_co_op_menu_button_a")
 	ENV.eq(#H.dialogs, 1, "offline steam invite dialog")
 	ENV.eq(last_dialog().body, "NO_NETWORK_CONNECTION", "offline steam invite body")
 	ENV.eq(last_dialog().args[3], "Sr4_coop_dialog_closed", "offline steam invite callback")
-	dgi = last_dialog_event(1)
-	ENV.eq(H.events[dgi - 1].name, "coop_info", "info cleared immediately before offline invite dialog")
-	ENV.eq(H.events[dgi - 1].value, "", "offline invite cleared info value")
+	ENV.eq(tip_visible(), true, "offline invite dialog leaves tooltip untouched")
+	ENV.eq(tip_text(), stab_info, "offline invite stale tooltip text untouched")
+	ENV.eq(ENV.coop_info(), nil, "offline invite dialog uses no overlay")
+	ENV.eq(has_coop_info_event(), false, "offline invite dialog emits no overlay event")
 	ENV.call("Sr4_coop_dialog_closed", 0, 0)
-	ENV.eq(ENV.coop_info(), "", "offline invite close refreshes info on non-setting row")
-	-- stale info + epic service offline
+	ENV.eq(tip_visible(), false, "offline invite close refreshes tooltip hidden on non-setting row")
+	ENV.eq(ENV.coop_info(), nil, "offline invite close writes no overlay")
+	-- stale tooltip + epic service offline
 	CONF.connected_network = true
+	CONF.connected_service = false
 	ENV.LIST:set_selection(find_row_index(11))
 	ENV.call("Sr4_coop_dialog_closed", 0, 0)
-	ENV.eq(ENV.coop_info(), stab_info, "info refreshed on stability row")
+	ENV.eq(tip_visible(), true, "tooltip refreshed on stability row before epic check")
 	ENV.LIST:set_selection(invite_pos)
-	CONF.connected_service = false
 	ENV.clear_events()
 	ENV.call("pause_co_op_menu_button_a")
 	ENV.eq(#H.dialogs, 1, "epic service offline dialog")
 	ENV.eq(last_dialog().body, "NOT_LOGGED_IN_EPIC", "epic service offline body")
 	ENV.eq(last_dialog().args[3], "Sr4_coop_dialog_closed", "epic service offline callback")
-	dgi = last_dialog_event(1)
-	ENV.eq(H.events[dgi - 1].name, "coop_info", "info cleared immediately before epic offline dialog")
-	ENV.eq(H.events[dgi - 1].value, "", "epic offline cleared info value")
+	ENV.eq(tip_visible(), true, "epic offline dialog leaves stale tooltip untouched")
+	ENV.eq(has_coop_info_event(), false, "epic offline dialog emits no overlay event")
 	ENV.call("Sr4_coop_dialog_closed", 0, 0)
-	ENV.eq(ENV.coop_info(), "", "epic offline close leaves non-setting row info empty")
-	-- stale info + not signed in (steam invite)
+	ENV.eq(tip_visible(), false, "epic offline close leaves non-setting row tooltip hidden")
+	-- stale tooltip + not signed in
 	CONF.connected_service = true
 	CONF.signed_in = false
 	ENV.LIST:set_selection(find_row_index(11))
 	ENV.call("Sr4_coop_dialog_closed", 0, 0)
-	ENV.eq(ENV.coop_info(), stab_info, "info refreshed again before signed-in check")
+	ENV.eq(tip_visible(), true, "tooltip refreshed again before signed-in check")
 	ENV.LIST:set_selection(invite_pos)
 	ENV.clear_events()
 	ENV.call("pause_co_op_menu_button_a")
 	ENV.eq(#H.dialogs, 1, "not signed in dialog")
 	ENV.eq(last_dialog().body, "MULTI_NOT_SIGNED_IN", "not signed in body")
 	ENV.eq(last_dialog().args[3], "Sr4_coop_dialog_closed", "not signed in callback")
-	dgi = last_dialog_event(1)
-	ENV.eq(H.events[dgi - 1].name, "coop_info", "info cleared immediately before signed-in dialog")
-	ENV.eq(H.events[dgi - 1].value, "", "signed-in dialog cleared info value")
+	ENV.eq(tip_visible(), true, "not-signed-in dialog leaves stale tooltip untouched")
+	ENV.eq(has_coop_info_event(), false, "not-signed-in dialog emits no overlay event")
 	CONF.signed_in = true
 	ENV.call("Sr4_coop_dialog_closed", 0, 0)
-	ENV.eq(ENV.coop_info(), "", "signed-in close leaves non-setting row info empty")
-	-- dialogs in other screens (invite list) do not touch the co-op info line
+	ENV.eq(tip_visible(), false, "signed-in close leaves non-setting row tooltip hidden")
+	-- push invite hides the native tooltip; dialogs on the invite screen never
+	-- touch the pause tooltip state or legacy overlay
 	CONF.connected_network = true
 	CONF.connected_service = true
 	CONF.signed_in = true
 	CONF.steam_mode = true
 	CONF.pc_epicstore = false
 	CONF.steam_available = true
-	FRIENDS = { { name = "Fail", tag = "500", online = true, joinable = true, invite_ok = false } }
+	ENV.call("pause_co_op_menu_cleanup")
+	ENV.eq(ENV.is_destroyed(tip_h), true, "cleanup destroys first tooltip before re-init")
+	ENV.eq(S.coop_tip_h, -1, "cleanup resets tooltip handle before re-init")
+	ENV.clear_events()
 	ENV.call("pause_co_op_menu_init")
+	tip_h = tip_handle()
+	ENV.truthy(tip_h ~= nil, "re-init creates a fresh tooltip object")
+	ENV.eq(#ENV.created_objects, 2, "two tooltip objects created across cleanup/re-init")
+	ENV.eq(S.coop_active, true, "re-init active")
+	ENV.LIST:set_selection(find_row_index(11))
+	ENV.call("Sr4_coop_dialog_closed", 0, 0)
+	ENV.eq(tip_visible(), true, "steam-mode stability row shows tooltip")
+	ENV.eq(tip_text(), stab_info, "steam-mode stability tooltip text")
 	ENV.LIST:set_selection(find_row_index(1))
+	ENV.eq(tip_visible(), true, "stale tooltip visible before invite push")
 	ENV.setg("Coop_connect_operation", ENV.getg("COOP_ONLINE_JOIN_LIST"))
 	ENV.clear_events()
 	ENV.call("pause_co_op_menu_button_a")
 	ENV.truthy(ENV.has_transition("push", "pause_invite_friends"), "steam invite pushes invite screen")
-	ENV.eq(ENV.coop_info(), "", "push clears info line")
-	ENV.clear_events()
+	ENV.eq(tip_visible(), false, "push invite hides native tooltip")
+	ENV.eq(S.coop_active, true, "push invite keeps co-op screen active")
+	ENV.eq(#H.coop_infos, 0, "push invite emits no overlay event")
+	ENV.eq(ENV.coop_info(), nil, "push invite leaves no overlay value")
+	assert_back_out_tweens(140, 83, "push invite")
+	FRIENDS = { { name = "Fail", tag = "500", online = true, joinable = true, invite_ok = false } }
 	ENV.getg("Sr4_state").invite_channel = "steam"
 	pause_init(ENV.getg("COOP_INVITE_LIST"))
 	ENV.call("pause_invite_friends_do_responder")
 	ENV.clear_events()
+	ENV.truthy(#ENV.LIST.drawn >= 1, "invite list populated with failing friend")
+	ENV.LIST:set_selection(1)
 	ENV.call("pause_invite_friends_button_a")
 	ENV.truthy(#H.dialogs > 0, "invite failure shows dialog on invite screen")
 	ENV.eq(last_dialog().title, "INVITE_FAILED_TITLE", "invite failure dialog title")
-	local saw_info = false
-	for i = 1, #H.events do
-		if H.events[i].name == "coop_info" then saw_info = true end
-	end
-	ENV.eq(saw_info, false, "invite-screen dialog never clears co-op info line")
 	ENV.eq(last_dialog().args[3], nil, "invite-screen dialog keeps native callback")
+	ENV.eq(has_coop_info_event(), false, "invite-screen dialog never touches overlay info")
+	ENV.eq(#H.coop_infos, 0, "invite-screen dialog emits no overlay event")
+	ENV.eq(ENV.coop_info(), nil, "invite-screen dialog leaves no overlay value")
+	ENV.eq(tip_visible(), false, "invite-screen dialog leaves pause tooltip hidden")
+	ENV.eq(tip_handle(), tip_h, "invite-screen dialog does not recreate tooltip")
+	ENV.eq(S.coop_tip_h, tip_h, "tooltip handle unchanged on invite screen")
 end
 
 -- ===========================================================================
@@ -4202,7 +4565,10 @@ function TESTS.loc_refresh_pause_coop_and_invite()
 		ENV.call("pause_co_op_menu_nav_down")
 	end
 	ENV.eq(ENV.LIST:get_id(), 10, "nav_down moves to mode row")
-	local desc_before = ENV.coop_info()
+	local tip_h = tip_handle()
+	ENV.truthy(tip_h ~= nil, "pause coop creates native tooltip object")
+	ENV.truthy(tip_visible(), "mode row native tooltip visible before refresh")
+	local desc_before = tip_text()
 	ENV.truthy(desc_before ~= nil and desc_before ~= "", "mode row description shown before refresh")
 	-- fake language change: bridge returns prefixed strings after the tick
 	ENV.trl = function(en, uk) return "FR:" .. en end
@@ -4214,12 +4580,21 @@ function TESTS.loc_refresh_pause_coop_and_invite()
 	ENV.eq(ENV.LIST:get_id(), 10, "coop refresh keeps mode row selected")
 	ENV.eq(#ENV.HINTBAR.hints, 2, "coop refresh restores B+X hints on setting row")
 	ENV.eq(ENV.HINTBAR.hints[2][1], CTRL_BUTTON_X, "coop refresh keeps X hint")
-	ENV.truthy(ENV.coop_info() ~= desc_before, "coop refresh re-applies localized description")
-	ENV.contains(ENV.coop_info(), "FR:", "coop refresh description uses bridge")
+	ENV.truthy(tip_visible(), "native tooltip stays visible after coop refresh")
+	ENV.truthy(tip_text() ~= desc_before, "coop refresh re-applies localized description")
+	ENV.contains(tip_text(), "FR:", "coop refresh description uses bridge")
+	ENV.eq(ENV.HEADER.crumb, nil, "coop refresh leaves header crumb untouched")
+	ENV.eq(ENV.coop_info(), nil, "coop refresh never calls legacy overlay")
+	ENV.eq(#H.coop_infos, 0, "coop refresh emits no overlay event")
 	ENV.eq(#H.mouse_adds >= 2, true, "coop refresh rebinds mouse inputs")
 	-- inactive after cleanup: reset body is a no-op
 	ENV.call("pause_co_op_menu_cleanup")
 	ENV.eq(S.coop_active, false, "coop cleanup clears active flag")
+	ENV.eq(S.coop_tip_h, -1, "coop cleanup resets tooltip handle")
+	ENV.eq(tip_handle(), nil, "coop cleanup removes tooltip name mapping")
+	ENV.truthy(ENV.is_destroyed(tip_h), "coop cleanup destroys native tooltip object")
+	ENV.eq(ENV.coop_info(), "", "coop cleanup emits only legacy overlay reset")
+	ENV.eq(#H.coop_infos, 1, "coop cleanup emits one overlay reset event")
 	ENV.clear_events()
 	ENV.call("Sr4_coop_loc_refresh")
 	ENV.eq(#H.draws, 0, "inactive coop refresh no-op")
