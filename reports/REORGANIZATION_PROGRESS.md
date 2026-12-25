@@ -243,3 +243,66 @@ and the next bounded action.
      `SC00_smoke_focus.ps1`).
 5. **Cleanup follow-up**: inspect `scripts/missions_flow`,
    `scripts/relected_online`, and `work/pylua` before deciding quarantine.
+
+## P10 — Canonical main updated, r131 backups quarantined, all 7 core notes complete
+
+### Done
+
+- User approved choices `1A, 2A, 3A` (no GitHub push, reversible quarantine,
+  no physical delete of raw data without separate approval).
+- Fast-forwarded local `main` from `15bed11` to `b606445` (ahead 31 of
+  `origin/main`, NOT pushed; `feat/v1.1.0-online` and safety refs untouched).
+- Quarantined **60 `*.bak` files (460.75 MB)** from `D:\sr4-test\r131` to
+  `D:\sr4-re\archive\quarantine\2026-12-25\sr4-test-r131-bak\` with SHA-256
+  verified before/after move (`verify.txt` + `manifest.json` + repo copy
+  `archive-manifests/2026-12-25-r131-bak-quarantine.json`). Active game files
+  in `D:\sr4-test\r131` were untouched; `0` `.bak` files remain in the clone.
+- Identified `D:\sr4-re\work\pylua` (21.6 MB) as `lupa 2.9` (NOT junk!) and
+  ran the full optional Lua mock UI suite with `PYTHONPATH=D:\sr4-re\work\pylua`:
+  **`ALL OK: 62/62 scenarios, 3783 checks`**. Updated its classification in
+  `archive-manifests/2026-12-25-sr4-re-inventory.json` to `keep-raw-dataset`.
+- Created branch `re/online-loc-notes` and added the 4 remaining core reverse
+  notes (all 7 high-risk subsystems now covered):
+  - `reverse/notes/font-vf3-uk-path.md`
+  - `reverse/notes/online-eos-shim-lifecycle.md`
+  - `reverse/notes/loc-live-language-switch.md`
+  - `reverse/notes/captions-hud-audio.md`
+- Resolved the open question in `reverse/notes/online-steam-overlay-present.md`:
+  `sr4_native_font_present()` is also called from `src/sr4_loc.c:365,1232` (and
+  `sr4_native_font_on_font_setup()` from `:810,934`), not only from `present_hook()`.
+- Inspected top level of `scripts/missions_flow` (105.9 MB) and
+  `scripts/relected_online` (89.5 MB): almost all size sits in `out/`
+  (`strings_reelected.jsonl` 34.8 MB, `calls_*.json` ~28.7 MB, old `sr4.db` 91.9 MB).
+- Updated `reports/STATUS.md` with all 7 notes and Lua mock test result.
+
+### Intentionally not done
+
+- Nothing was pushed to `origin` (`main` is local-only ahead 31; `feat/v1.1.0-online`
+  is untouched).
+- Nothing was physically deleted — `r131\*.bak` is safely quarantined (can be
+  deleted permanently later if user approves removing 60 files / 460.75 MB).
+- `reports/r13*_shots` (~500+ MB) and `scripts/*/out` (~195 MB) were NOT moved
+  yet (still waiting for separate approval).
+- No runtime source code (`src/`) was modified.
+- `test/display-focus-regression` clone scenario is not yet created.
+
+### Handoff — exact next actions for the next session
+
+1. **Optional cleanup approval**:
+   - Permanently delete already-quarantined `D:\sr4-re\archive\quarantine\2026-12-25\sr4-test-r131-bak\` (60 files, 460.75 MB) if no longer needed.
+   - Move `reports/r13*_shots` (~500+ MB) and/or `scripts/*/out` (~195 MB, including old `sr4.db` 91.9 MB) to quarantine using a manifest.
+   - Optionally delete `work/__pycache__` and `tools/**/__pycache__` caches.
+2. **Optional GitHub push** (ONLY if user explicitly asks):
+   - Push local `main` (and decide whether to retire/keep `feat/v1.1.0-online`).
+3. **Next test branch (`test/display-focus-regression`)**:
+   - Build a clone scenario in `tools/live_sweep/scenarios/` testing real Alt+Tab
+     focus loss/restore + Alt+Enter + Steam Overlay live UK font switch
+     (verifying `sr4_native_font_present()` fallback when `present_hook()` is skipped).
+4. **Known unverified live matrices**:
+   - Real two-account Steam↔Steam and Steam↔Epic co-op flow.
+   - Live campaign/cutscene/radio Ukrainian caption coverage.
+   - Hot-plug stress test with Display menu open (`SetWindowPos` worker affinity).
+5. **Cleanup of old docs/reports (only when needed)**:
+   - Audit `D:\sr4-re\reports\*.md` (top-level huge historical reports like
+     `WORK_REPORT.md` 506 KB, `steamworks_shim_spec.md` 453 KB) — keep as
+     historical archive; agents should read `reverse/notes/*.md` and `reports/STATUS.md` instead.

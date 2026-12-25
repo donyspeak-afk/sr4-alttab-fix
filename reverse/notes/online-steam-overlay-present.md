@@ -70,10 +70,10 @@ ensure_present_hook()
   Epic Overlay.
 - `confirmed-static`: коли Steam Overlay завантажений, non-native DirectWrite
   fallback overlay не малюється (наприклад, для raw Unicode ніків поза native VF3
-  шляхом); native UK шрифт/таблиця при цьому не залежать від DirectWrite?
-  (Потребує окремої перевірки `sr4_native_font_present()` — воно викликається
-  всередині `present_hook()`, тож під Steam Overlay цей fallback виклик також
-  пропускається — перевірити live у окремій note `font-vf3-uk-path.md`.)
+  шляхом). Водночас `sr4_native_font_present()` має додаткові виклики у
+  `src/sr4_loc.c:365` та `:1232` (а `sr4_native_font_on_font_setup()` — у `:810`
+  і `:934`), тому нативний VF3-шлях НЕ залежить виключно від `present_hook()`
+  (див. `reverse/notes/font-vf3-uk-path.md`).
 
 ## Пов'язані зміни
 

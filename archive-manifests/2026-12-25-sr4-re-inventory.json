@@ -320,7 +320,7 @@
       "bytes": 111034512,
       "file_count": 101,
       "category": "keep-raw-dataset",
-      "reason": "Historical RE scripts (101 files); review for promotion to tools/",
+      "reason": "RE scripts (~few KB) + out/ dumps (105.9 MB: strings_reelected.jsonl 34.8 MB, calls_*.json ~28.7 MB, etc.); split out/ for archive review",
       "replacement": "",
       "retention_until": null
     },
@@ -364,7 +364,7 @@
       "bytes": 93835160,
       "file_count": 245,
       "category": "keep-raw-dataset",
-      "reason": "Historical RE scripts (245 files); review for promotion to tools/",
+      "reason": "RE scripts (~few KB) + out/ dumps (89.5 MB, mostly superseded sr4.db 91.9 MB); review before archiving out/",
       "replacement": "",
       "retention_until": null
     },
@@ -462,8 +462,8 @@
       "sha256": "",
       "bytes": 22597900,
       "file_count": 41,
-      "category": "unknown",
-      "reason": "Local Lua tooling directory; classify before moving",
+      "category": "keep-raw-dataset",
+      "reason": "lupa 2.9 Lua 5.1 runtime required by tools/lua_ui/test_ui_mock.py (verified 62/62 scenarios, 3783 checks via PYTHONPATH=D:\\sr4-re\\work\\pylua)",
       "replacement": "",
       "retention_until": null
     },
@@ -887,12 +887,12 @@
     },
     {
       "original_path": "D:\\sr4-test\\r131\\*.bak (grouped summary)",
-      "archive_path": "",
+      "archive_path": "D:\\sr4-re\\archive\\quarantine\\2026-12-25\\sr4-test-r131-bak",
       "sha256": "",
       "bytes": 483143999,
       "file_count": 61,
       "category": "archive-only",
-      "reason": "61 backup DLL/INI/log files inside test clone (largest is sr4_fix.log.r134c.bak ~296 MB)",
+      "reason": "Quarantined 2026-12-25 with SHA-256 verification (see archive-manifests/2026-12-25-r131-bak-quarantine.json); reversible move, nothing deleted",
       "replacement": "",
       "retention_until": null
     },
