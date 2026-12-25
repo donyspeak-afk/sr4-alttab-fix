@@ -2788,10 +2788,34 @@ void ensure_kb_hook(void) {
     CloseHandle(th);
 }
 
+/* Layered Present-hook guard. Steam's overlay and our full-Unicode overlay
+ * both hook IDXGISwapChain::Present; during fullscreen swapchain recreation
+ * their hooks can call back into each other. draw_overlay has an ~18 KB stack
+ * frame, so recursion quickly exhausts the thread stack (0xC00000FD) and the
+ * engine's VEH terminates the process silently. Keep our overlay draw strictly
+ * non-reentrant, check stack headroom before entering its large frame, and cap
+ * nested chaining to break a mutual hook loop without crashing the game. */
+typedef void (WINAPI *fn_get_thread_stack_limits)(PULONG_PTR, PULONG_PTR);
+static fn_get_thread_stack_limits g_get_stack_limits = nullptr;
+static __declspec(thread) int t_present_depth = 0;
+static __declspec(thread) fn_present t_present_orig = nullptr;
+static __declspec(thread) IDXGISwapChain *t_present_swap = nullptr;
+static volatile LONG g_present_nested_logged = 0;
+static volatile LONG g_present_low_stack_logged = 0;
+
 HRESULT STDMETHODCALLTYPE present_hook(IDXGISwapChain *swap, UINT sync_interval, UINT flags) {
     fn_present orig = nullptr;
     void *vt = nullptr;
-    int i;
+    int i, depth;
+    volatile char sp_probe = 0;
+    HRESULT ret;
+    depth = ++t_present_depth;
+    if (depth > 8) {
+        /* Mutual hook loop (e.g. Steam overlay re-hooked our vtable slot):
+         * unwind instead of overflowing the stack. */
+        t_present_depth = depth - 1;
+        return S_OK;
+    }
     if (InterlockedExchange(&g_present_seen, 1) == 0) {
         sr4_log(SR4_LOG_INFO, "unicode: Present hook active");
     }
@@ -2803,21 +2827,57 @@ HRESULT STDMETHODCALLTYPE present_hook(IDXGISwapChain *swap, UINT sync_interval,
     if (!orig && g_patched_vt_count > 0) orig = g_patched_vt[0].orig_present;
     ReleaseSRWLockShared(&g_vt_lock);
 
-    /* Native UK text path: ensure loaded UK fonts are patched (same-index
-     * live switch fallback) and their glyph atlas is uploaded once per font
-     * generation. No-op outside [ui] language=uk and never throws. */
-    sr4_native_font_present();
-
-    __try {
-        draw_overlay(swap);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        if (InterlockedExchange(&g_d2d_error_logged, 2) == 0) {
-            sr4_log(SR4_LOG_INFO, "unicode: overlay draw exception caught; overlay disabled");
+    if (depth > 1 && orig && orig == t_present_orig && swap == t_present_swap) {
+        /* The outer call already chained into this exact Present implementation;
+         * re-entering it would loop back to our hook forever. Never call the
+         * hooked orig again from here - just unwind the nested Present. */
+        if (InterlockedCompareExchange(&g_present_nested_logged, 1, 0) == 0) {
+            sr4_log(SR4_LOG_INFO, "unicode: Present hook cycle broken (depth=%d, tid=%lu)",
+                    depth, (unsigned long)GetCurrentThreadId());
         }
-        InterlockedExchange(&g_overlay_failed, 1);
+        t_present_depth = depth - 1;
+        return S_OK;
     }
-    if (!orig) return E_FAIL;
-    return orig(swap, sync_interval, flags);
+    if (depth == 1) {
+        t_present_orig = orig;
+        t_present_swap = swap;
+        int stack_ok = 1;
+        if (!g_get_stack_limits) {
+            g_get_stack_limits = (fn_get_thread_stack_limits)(void *)GetProcAddress(
+                GetModuleHandleW(L"kernel32.dll"), "GetCurrentThreadStackLimits");
+        }
+        if (g_get_stack_limits) {
+            ULONG_PTR low = 0, high = 0;
+            g_get_stack_limits(&low, &high);
+            /* draw_overlay frame is ~18 KB; require 48 KB headroom for it and
+             * its Direct2D/DirectWrite callees before entering. */
+            if ((ULONG_PTR)&sp_probe < low + 49152u || (ULONG_PTR)&sp_probe > high) stack_ok = 0;
+        }
+        if (stack_ok) {
+            /* Native UK text path: ensure loaded UK fonts are patched (same-index
+             * live switch fallback) and their glyph atlas is uploaded once per font
+             * generation. No-op outside [ui] language=uk and never throws. */
+            sr4_native_font_present();
+            __try {
+                draw_overlay(swap);
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                if (InterlockedExchange(&g_d2d_error_logged, 2) == 0) {
+                    sr4_log(SR4_LOG_INFO, "unicode: overlay draw exception caught; overlay disabled");
+                }
+                InterlockedExchange(&g_overlay_failed, 1);
+            }
+        } else if (InterlockedCompareExchange(&g_present_low_stack_logged, 1, 0) == 0) {
+            sr4_log(SR4_LOG_INFO, "unicode: overlay draw skipped (low stack headroom, tid=%lu)",
+                    (unsigned long)GetCurrentThreadId());
+        }
+    } else if (InterlockedCompareExchange(&g_present_nested_logged, 1, 0) == 0) {
+        sr4_log(SR4_LOG_INFO, "unicode: nested Present hook (depth=%d, tid=%lu); overlay draw skipped",
+                depth, (unsigned long)GetCurrentThreadId());
+    }
+
+    ret = orig ? orig(swap, sync_interval, flags) : E_FAIL;
+    t_present_depth = depth - 1;
+    return ret;
 }
 
 /* Patches Present (slot 8) in a swap-chain vtable; returns true on success. */
@@ -2915,6 +2975,17 @@ void ensure_present_hook(void) {
     int ok = 0;
     if (InterlockedCompareExchange(&g_present_installed, 0, 0) != 0) return;
     if (InterlockedCompareExchange(&g_overlay_failed, 0, 0) != 0) return;
+    /* Steam's overlay installs its own inline + vtable Present hooks before our
+     * script-load-time install. A second vtable Present hook on that chain feeds
+     * Steam's inline detour straight back into our hook on fullscreen apply,
+     * overflowing the thread stack (0xC00000FD, engine VEH terminates silently).
+     * Let Steam own Present whenever its renderer is loaded; engine text stays
+     * native and all display/online/locale fixes remain active. */
+    if (GetModuleHandleW(L"GameOverlayRenderer64.dll")) {
+        InterlockedExchange(&g_overlay_failed, 1);
+        sr4_log(SR4_LOG_INFO, "unicode: Steam overlay owns Present; Unicode Present hook skipped");
+        return;
+    }
     __try {
         if (create_dummy_and_patch(DXGI_SWAP_EFFECT_DISCARD, "discard")) ok = 1;
         if (create_dummy_and_patch(DXGI_SWAP_EFFECT_FLIP_DISCARD, "flip")) ok = 1;
