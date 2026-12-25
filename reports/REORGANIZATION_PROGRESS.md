@@ -401,3 +401,10 @@ and the next bounded action.
    fallback) in `src/sr4_unicode.cpp`, or confirm native JP VF3 sizing if
    moving `UI_I18N` `jp` to native VF3 glyph codes (Option 1). Verify with
    side-by-side `1280×720` and `1920×1080` captures.
+6. **Separate follow-up branch `fix/fullscreen-auto-native-res`** (user request,
+   2026-12-25): packet created at `patches/fullscreen-auto-native-res/README.md`.
+   Currently `disp_validate_fullscreen()` (`src/sr4_display_fix.c:960-1035`)
+   only runs at startup and only fixes invalid modes; switching
+   Windowed → Fullscreen live leaves a small borderless window instead of
+   auto-picking the active monitor's native desktop resolution. Implement on its
+   own branch after `fix/ru-jp-overlay-and-log`.
