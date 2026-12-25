@@ -650,18 +650,31 @@ static int hp_read_game_mode(int disp, int mode, HpMode *out) {
     return (out->w > 0 && out->h > 0 && out->rd > 0);
 }
 
+/* The engine's pending display-apply byte (0x67F0A6D) is its own exclusive
+   protocol: every native producer gates on it (0xA13AB3, 0xA13B43, 0xA13BC3,
+   WndProc 0xA11EF8/0xA11F9C/0xA12015) and the consumer 0xA0EA70 clears it only
+   after 0xA0EB40/0xE4E2F0 finish. Respecting the same flag keeps all hotplug
+   mutations of the display table, pending request, window position and INI out
+   of the engine's apply window (the only safe synchronization available without
+   changing the engine's single-threaded contract). */
+static int hp_apply_in_flight(unsigned char *base) {
+    return base && *(volatile unsigned char *)(base + 0x67f0a6d) != 0;
+}
+
 static void hp_write_table(const HpTopo *t) {
     unsigned char *base = g_base;
     unsigned char *entries = base + 0x7a69770;
     unsigned char *msaa = base + 0x7a697f0;
     unsigned char *modes = base + 0x7a698f0;
     int i, total = 0;
-    if (!base) return;
+    if (!base || hp_apply_in_flight(base)) return;
     for (i = 0; i < HP_MAX_DISPLAYS; i++) {
         unsigned char *e = entries + i * 0x20;
         if (i < t->count) {
             const HpOutput *o = &t->out[i];
             int j, start = total, cnt = 0;
+            unsigned int msaa_cnt = *(unsigned int *)(e + 0x00);
+            if (!msaa_cnt) msaa_cnt = 4;
             for (j = 0; j < o->mode_count && total < HP_MAX_TOTAL_MODES; j++, total++, cnt++) {
                 const HpMode *m = &t->modes[o->mode_start + j];
                 unsigned char *dst = modes + total * 16;
@@ -670,11 +683,14 @@ static void hp_write_table(const HpTopo *t) {
                 *(int *)(dst + 8) = m->rn;
                 *(int *)(dst + 12) = m->rd;
             }
-            *(unsigned int *)(e + 0x00) = 4;
+            /* Publish the mode-array pointer before the mode count so a reader can
+               never see a new count with an old/zero pointer (+0x158 has no null check). */
+            *(unsigned int *)(e + 0x00) = msaa_cnt;
             *(unsigned int *)(e + 0x04) = 0;
             *(unsigned __int64 *)(e + 0x08) = (unsigned __int64)(ULONG_PTR)msaa;
-            *(unsigned int *)(e + 0x10) = (unsigned int)cnt;
             *(unsigned __int64 *)(e + 0x18) = (unsigned __int64)(ULONG_PTR)(modes + start * 16);
+            MemoryBarrier();
+            *(unsigned int *)(e + 0x10) = (unsigned int)cnt;
         } else {
             ZeroMemory(e, 0x20);
         }
@@ -684,13 +700,16 @@ static void hp_write_table(const HpTopo *t) {
     *(volatile unsigned int *)(base + 0x7a69764) = (unsigned int)t->count;
 }
 
-static void hp_trigger_switch(int disp, int mode, int fs) {
+/* Returns 1 when the native pending request was published, 0 when deferred
+   because the engine (or another producer) already has a display apply in flight. */
+static int hp_trigger_switch(int disp, int mode, int fs) {
     unsigned char *base = g_base;
     unsigned char *rend;
     unsigned char ms[16];
-    if (!base) return;
+    if (!base || disp < 0 || disp >= HP_MAX_DISPLAYS || mode < 0) return 0;
+    if (hp_apply_in_flight(base)) return 0;
     rend = *(unsigned char * volatile *)(base + 0x1b6fb50);
-    if (!rend) return;
+    if (!rend) return 0;
     CopyMemory(ms, rend + 0xf8, 16);
     ms[4] = fs ? 1 : 0;
     CopyMemory(base + 0x67f0a88, ms, 16);
@@ -698,7 +717,9 @@ static void hp_trigger_switch(int disp, int mode, int fs) {
     *(volatile int *)(base + 0x19131ec) = mode;
     *(volatile unsigned char *)(base + 0x67f0a6e) = 0;
     MemoryBarrier();
+    if (hp_apply_in_flight(base)) return 0;
     *(volatile unsigned char *)(base + 0x67f0a6d) = 1;
+    return 1;
 }
 
 static int hp_line_is_key(const char *s, const char *end, const char *key) {
@@ -718,6 +739,7 @@ static int hp_line_is_key(const char *s, const char *end, const char *key) {
 static void hp_update_ini(int disp, int width, int height, int refresh) {
     wchar_t exe[MAX_PATH];
     wchar_t path[MAX_PATH + 40];
+    wchar_t tmp[MAX_PATH + 40];
     DWORD n, size = 0, got = 0, wrote = 0;
     HANDLE h;
     char *buf, *out, *q;
@@ -772,10 +794,22 @@ static void hp_update_ini(int disp, int width, int height, int refresh) {
         }
     }
     *q = 0;
-    h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    /* Atomic replace: a reader (engine menu save 0x985B60) never sees a
+       truncated display.ini, even if a hotplug apply coincides with a menu save. */
+    wsprintfW(tmp, L"%s%s", exe, L"display.ini.tmp");
+    h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h != INVALID_HANDLE_VALUE) {
-        WriteFile(h, out, (DWORD)(q - out), &wrote, NULL);
-        CloseHandle(h);
+        if (WriteFile(h, out, (DWORD)(q - out), &wrote, NULL) &&
+            wrote == (DWORD)(q - out)) {
+            FlushFileBuffers(h);
+            CloseHandle(h);
+            if (!MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                DeleteFileW(tmp);
+            }
+        } else {
+            CloseHandle(h);
+            DeleteFileW(tmp);
+        }
     }
     HeapFree(GetProcessHeap(), 0, buf);
     HeapFree(GetProcessHeap(), 0, out);
@@ -791,7 +825,7 @@ static void hp_apply_change(const HpTopo *nt) {
     HpMode old_desc, new_desc;
     double old_hz, cur_hz;
 
-    if (!base || nt->count <= 0) return;
+    if (!base || nt->count <= 0 || hp_apply_in_flight(base)) return;
     rend = *(unsigned char * volatile *)(base + 0x1b6fb50);
     if (!rend) return;
     old_disp = *(volatile int *)(rend + 0xf0);
@@ -837,7 +871,9 @@ static void hp_apply_change(const HpTopo *nt) {
 
     if (need_apply) {
         int hz_int = new_desc.rd > 0 ? (int)((double)new_desc.rn / (double)new_desc.rd + 0.5) : 60;
-        hp_trigger_switch(new_disp, new_mode, fs);
+        /* Never write the pending display request or display.ini while the
+           engine's own apply is in flight; the polling loop retries once it clears. */
+        if (!hp_trigger_switch(new_disp, new_mode, fs)) return;
         hp_update_ini(new_disp, new_desc.w, new_desc.h, hz_int);
         log_append("hotplug: displays=%d, active display %d -> %d, mode=%d (%dx%d@%dHz) fullscreen=%d%s",
                    nt->count, old_disp, new_disp, new_mode, new_desc.w, new_desc.h, hz_int, fs,
@@ -861,7 +897,7 @@ static void hp_place_window(const HpTopo *t) {
     int fs, disp;
     RECT r;
     LONG left, top;
-    if (!base || !t) return;
+    if (!base || !t || hp_apply_in_flight(base)) return;
     rend = *(unsigned char * volatile *)(base + 0x1b6fb50);
     if (!rend) return;
     fs = *(rend + 0xfc) ? 1 : 0;
@@ -911,6 +947,7 @@ static DWORD WINAPI hotplug_thread(LPVOID param) {
             cand_count = 1;
         }
         if (cand_count >= 2) {
+            if (hp_apply_in_flight(g_base)) continue;
             hp_apply_change(&g_hp_cand);
             g_hp_stable = g_hp_cand;
             cand_count = 0;
