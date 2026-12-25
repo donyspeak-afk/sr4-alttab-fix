@@ -63,10 +63,10 @@ UK font reload under Steam Overlay still useful).
 
 ## Ризики та відкриті питання
 
-- `hypothesis`: під Steam Overlay (`present_hook()` пропущено) чи достатньо
-  викликів `sr4_native_font_present()` із `sr4_loc.c:365,1232` для коректної
-  заміни атласу при повторному live-перемиканні EN → UK → EN; перевірка: live
-  тест у `D:\sr4-test\r131` під запущеним Steam Overlay.
+- `confirmed-runtime` (user visual check, 2026-12-25): після зміни мови під
+  Steam Overlay літери `і`, `ї`, `є`, `г` візуально відображаються коректно
+  (без квадратів/пропусків); автоматизований тест повторного циклу
+  `EN → UK → EN` і `ґ` (єдине HUD-повідомлення) ще не проводились.
 - `confirmed-static`: raw Unicode ніки (поза кодами UK VF3) все ще потребують
   DirectWrite оверлею, який під Steam Overlay вимкнений (`265d917`).
 

@@ -306,3 +306,27 @@ and the next bounded action.
    - Audit `D:\sr4-re\reports\*.md` (top-level huge historical reports like
      `WORK_REPORT.md` 506 KB, `steamworks_shim_spec.md` 453 KB) — keep as
      historical archive; agents should read `reverse/notes/*.md` and `reports/STATUS.md` instead.
+
+## P11 — GitHub pushed & user live visual check of UK VF3 under Steam Overlay
+
+### Done
+
+- Verified zero secrets/PII in `265d917..main`.
+- Pushed `main` (`15bed11..fbfc97a`, fast-forward) and safety tag
+  `archive/pre-reorganization-20261225` (targets `265d917`) to `origin` using
+  one-shot Windows Credential Manager (`-c credential.helper= -c credential.helper=manager`;
+  `.git/config` left unmodified — local `.git/config` overrides it with `gh`,
+  whose saved tokens currently return HTTP 401).
+- User visually checked `і`, `ї`, `є`, `г` in-game after language switch under
+  Steam Overlay and reported everything looks good (`2026-12-25`).
+- Recorded this result honestly in `reverse/notes/font-vf3-uk-path.md` and
+  `reports/STATUS.md` (without claiming automated `EN→UK→EN` loop or `ґ` HUD
+  string verification).
+
+### Next
+
+- Next technical step: branch `test/display-focus-regression` for a dedicated
+  Alt+Tab loss/restore + Alt+Enter clone scenario (and/or automated repeat
+  `EN→UK→EN` under Steam Overlay).
+- Optional cleanup approval: delete quarantined `D:\sr4-re\archive\quarantine\2026-12-25\sr4-test-r131-bak\`
+  (60 files, 460.75 MB) or move `reports/r13*_shots` / `scripts/*/out` to quarantine.
