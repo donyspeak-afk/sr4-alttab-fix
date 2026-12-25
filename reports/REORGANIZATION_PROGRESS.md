@@ -187,3 +187,59 @@ and the next bounded action.
 - Commit `re/display-focus-notes`.
 - Run read-only inventory of `D:\sr4-re` and write draft
   `archive-manifests/2026-12-25-sr4-re-inventory.json` (no moves, no deletes).
+
+## P09 — Read-only cleanup inventory manifest and status update
+
+### Done
+
+- Committed `re/display-focus-notes` at `8c4a5b5`.
+- Executed read-only inventory of `D:\sr4-re`, `D:\sr4-alttab-fix` and
+  `D:\sr4-test\r131` backup files (NO files moved or deleted).
+- Wrote draft manifest `archive-manifests/2026-12-25-sr4-re-inventory.json`:
+  - `archive-only`: ~1,502.9 MB (5,759 files), led by `D:\sr4-test\r131\*.bak`
+    (460.8 MB) and historical screenshot runs (`r131_shots` 252.9 MB,
+    `r135_shots` 96.7 MB, `r133_shots` 78.1 MB, `r134_shots` 72.6 MB,
+    `r137_diag_bug2` 54.8 MB).
+  - `keep-raw-dataset`: ~1,301.2 MB (16,110 files: `extracted/*`,
+    `work/full_disasm`, `scripts/*`).
+  - `keep-canonical`: 70.9 MB (`work/sr4-alttab-fix-v110`).
+  - `unknown`: 21.6 MB (`work/pylua`, 41 files).
+  - `keep-historical-release`: 9.6 MB (`D:\sr4-alttab-fix`).
+  - `generated-rebuildable`: 5.5 MB (`work/compile_check`).
+  - Confirmed 5 real non-empty `sr4fix.ini.*.bak` SHA-256 duplicate candidates.
+- Updated `reports/STATUS.md` with reverse-index verification and links to the
+  3 new reverse notes.
+
+### Intentionally not done
+
+- No files were quarantined, moved, or deleted (requires user approval per §12.4).
+- Branches `chore/repository-foundation` (`b36e5bf`), `re/index-foundation`
+  (`94f88c7`), and `re/display-focus-notes` (`8c4a5b5`) remain local and unmerged
+  into `main` or `feat/v1.1.0-online` (requires user decision per §4.4/§10.2).
+- Remaining reverse notes NOT yet created: `online-eos-shim-lifecycle.md`,
+  `loc-live-language-switch.md`, `font-vf3-uk-path.md`, `captions-hud-audio.md`.
+- Regression clone branch `test/display-focus-regression` NOT yet created.
+- `scripts/missions_flow` (105.9 MB) and `scripts/relected_online` (89.5 MB)
+  have not yet been inspected inside to separate scripts from cached/raw dumps.
+- `work/pylua` (21.6 MB) remains `unknown` pending inspection.
+
+### Handoff — exact next actions (in priority order)
+
+1. **User decision**: approve merging/promoting branch chain
+   `feat/v1.1.0-online` (`265d917`) → `re/display-focus-notes` into `main`
+   (or keep as migration branch).
+2. **User approval**: approve which `archive-only` items from
+   `archive-manifests/2026-12-25-sr4-re-inventory.json` to move to
+   `D:\sr4-re\archive\quarantine\2026-12-25\` (largest safe win:
+   `D:\sr4-test\r131\*.bak` 460.8 MB).
+3. **Next reverse notes** (small topic branch `re/online-loc-notes`):
+   - `reverse/notes/font-vf3-uk-path.md` (specifically verify whether skipping
+     `present_hook()` under Steam Overlay affects `sr4_native_font_present()`).
+   - `reverse/notes/online-eos-shim-lifecycle.md`.
+   - `reverse/notes/loc-live-language-switch.md`.
+   - `reverse/notes/captions-hud-audio.md`.
+4. **Next test branch** (`test/display-focus-regression`):
+   - Dedicated Alt+Tab loss/restore + Alt+Enter clone scenario (beyond
+     `SC00_smoke_focus.ps1`).
+5. **Cleanup follow-up**: inspect `scripts/missions_flow`,
+   `scripts/relected_online`, and `work/pylua` before deciding quarantine.
