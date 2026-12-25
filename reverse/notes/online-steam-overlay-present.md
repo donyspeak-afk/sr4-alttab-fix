@@ -68,11 +68,19 @@ ensure_present_hook()
   RTSS, Discord) може знадобитись подібна перевірка, хоча defense-in-depth cycle
   guard вже захищає від безкінечної рекурсії; перевірка: live тест із увімкненим
   Epic Overlay.
+- `confirmed-runtime` (real `sr4_fix.log`, 2026-12-25): до фіксу на гілці
+  `fix/ru-jp-overlay-and-log` `install_layer_hooks()` і width hooks ставилися
+  **до** перевірки `GameOverlayRenderer64.dll` у `ensure_present_hook()`, тож
+  `doc_render_hook` / `quad_draw_hook` лишалися активними й забивали буфери
+  (`doc event buffer full (64)`, `quad event buffer full (512)`). Виправлено
+  перенесенням ранньої перевірки на початок `sr4_unicode_install()` і повним
+  rollback `g_layer_hooks_ok`/`g_width_ready`/width slots.
 - `confirmed-static`: коли Steam Overlay завантажений, non-native DirectWrite
-  fallback overlay не малюється (наприклад, для raw Unicode ніків поза native VF3
-  шляхом). Водночас `sr4_native_font_present()` має додаткові виклики у
+  fallback overlay не малюється — через це raw UTF-8 рядки `sr4_ui_i18n_data.c`
+  для `ru`/`jp` (не-VF3) стають невидимими (див. `patches/ru-jp-steam-overlay/`).
+  Водночас `sr4_native_font_present()` має додаткові виклики у
   `src/sr4_loc.c:365` та `:1232` (а `sr4_native_font_on_font_setup()` — у `:810`
-  і `:934`), тому нативний VF3-шлях НЕ залежить виключно від `present_hook()`
+  і `:934`), тому нативний VF3-шлях для `uk` НЕ залежить від `present_hook()`
   (див. `reverse/notes/font-vf3-uk-path.md`).
 
 ## Пов'язані зміни

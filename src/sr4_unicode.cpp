@@ -3228,6 +3228,15 @@ extern "C" int sr4_unicode_install(void) {
 
     if (InterlockedCompareExchange(&g_installed, 0, 0) != 0) return 1;
     if (InterlockedCompareExchange(&g_overlay_failed, 0, 0) != 0) return 0;
+    /* Check Steam Overlay before installing ANY overlay hook (text, DirectWrite,
+     * width, or doc/quad layer hooks). Previously ensure_present_hook() ran
+     * last, leaving doc_render_hook/quad_draw_hook and width hooks firing every
+     * frame with undrained buffers when Steam owned Present. */
+    if (GetModuleHandleW(L"GameOverlayRenderer64.dll")) {
+        InterlockedExchange(&g_overlay_failed, 1);
+        sr4_log(SR4_LOG_INFO, "unicode: Steam overlay owns Present; Unicode overlay hooks skipped");
+        return 0;
+    }
     if (InterlockedCompareExchange(&g_install_busy, 1, 0) != 0) return 0;
 
     base = (unsigned char *)GetModuleHandleW(nullptr);
@@ -3338,12 +3347,35 @@ extern "C" int sr4_unicode_install(void) {
         ensure_kb_hook();
         return 1;
     }
-    /* Roll back the text hook so the engine keeps drawing natively. */
+    /* Roll back text/width/layer hooks so the engine keeps drawing natively
+     * with zero per-frame overhead. */
+    InterlockedExchange(&g_layer_hooks_ok, 0);
+    InterlockedExchange(&g_width_ready, 0);
     if (VirtualProtect(base + kRvaTextCbSlot, sizeof(void *), PAGE_READWRITE, &old_prot)) {
         void *orig = (void *)(base + kRvaTextCb);
         memcpy(base + kRvaTextCbSlot, &orig, sizeof(orig));
         VirtualProtect(base + kRvaTextCbSlot, sizeof(void *), old_prot, &tmp_prot);
         FlushInstructionCache(GetCurrentProcess(), base + kRvaTextCbSlot, sizeof(void *));
+    }
+    if (VirtualProtect(base + kRvaTsSlotPair, sizeof(void *), PAGE_READWRITE, &old_prot)) {
+        void *orig_pair = (void *)(base + kRvaMeasurePair);
+        void *cur_pair = nullptr;
+        memcpy(&cur_pair, base + kRvaTsSlotPair, sizeof(cur_pair));
+        if (cur_pair == (void *)&measure_pair_hook) {
+            memcpy(base + kRvaTsSlotPair, &orig_pair, sizeof(orig_pair));
+            FlushInstructionCache(GetCurrentProcess(), base + kRvaTsSlotPair, sizeof(void *));
+        }
+        VirtualProtect(base + kRvaTsSlotPair, sizeof(void *), old_prot, &tmp_prot);
+    }
+    if (VirtualProtect(base + kRvaTsSlotString, sizeof(void *), PAGE_READWRITE, &old_prot)) {
+        void *orig_str = (void *)(base + kRvaMeasureString);
+        void *cur_str = nullptr;
+        memcpy(&cur_str, base + kRvaTsSlotString, sizeof(cur_str));
+        if (cur_str == (void *)&measure_string_hook) {
+            memcpy(base + kRvaTsSlotString, &orig_str, sizeof(orig_str));
+            FlushInstructionCache(GetCurrentProcess(), base + kRvaTsSlotString, sizeof(void *));
+        }
+        VirtualProtect(base + kRvaTsSlotString, sizeof(void *), old_prot, &tmp_prot);
     }
     InterlockedExchange(&g_install_busy, 0);
     return 0;

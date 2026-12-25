@@ -16,9 +16,13 @@ static HANDLE g_log_handle = INVALID_HANDLE_VALUE;
 static int g_log_verbose = 0;
 static int g_log_diag = 0;
 
+#define SR4_LOG_MAX_BYTES (10u * 1024u * 1024u)
+
 void sr4_log_open(void) {
     wchar_t exe[MAX_PATH];
     wchar_t path[MAX_PATH + 32];
+    wchar_t bak_path[MAX_PATH + 36];
+    WIN32_FILE_ATTRIBUTE_DATA fad;
     DWORD n;
     AcquireSRWLockExclusive(&g_log_lock);
     if (g_log_handle == INVALID_HANDLE_VALUE) {
@@ -28,6 +32,11 @@ void sr4_log_open(void) {
             if (n > 0) {
                 exe[n] = 0;
                 wsprintfW(path, L"%ssr4_fix.log", exe);
+                if (GetFileAttributesExW(path, GetFileExInfoStandard, &fad) &&
+                    (fad.nFileSizeHigh != 0 || fad.nFileSizeLow > SR4_LOG_MAX_BYTES)) {
+                    wsprintfW(bak_path, L"%ssr4_fix.log.1", exe);
+                    MoveFileExW(path, bak_path, MOVEFILE_REPLACE_EXISTING);
+                }
                 g_log_handle = CreateFileW(path, FILE_APPEND_DATA,
                                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                            NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);

@@ -330,3 +330,67 @@ and the next bounded action.
   `EN→UK→EN` under Steam Overlay).
 - Optional cleanup approval: delete quarantined `D:\sr4-re\archive\quarantine\2026-12-25\sr4-test-r131-bak\`
   (60 files, 460.75 MB) or move `reports/r13*_shots` / `scripts/*/out` to quarantine.
+
+## P12 — RU/JP Steam Overlay diagnosis, hook-order fix & 10 MB log rotation
+
+### Done
+
+- Diagnosed user bug report (*"RU and JP characters invisible and lag like UK
+  used to"*) from real install `sr4_fix.log` (found **1,221,626,411 bytes / 1.16 GB!**)
+  and source code:
+  - **BUG-A (`confirmed-static` for custom UI)**: `sr4_ui_i18n_data.c` holds
+    **raw UTF-8 Unicode** (`tools/loc/build_loc.py:97`: never VF3 glyph codes).
+    Under Steam Overlay (`265d917`), DirectWrite `present_hook()` is skipped and
+    `text_cb_hook` is rolled back, so raw Unicode RU/JP custom UI text falls
+    into the native RU/JP VF3 font (cannot draw raw Unicode -> invisible text).
+    UK still works because `sr4_loc_data.c` uses VF3 glyph codes + `sr4_native_font.c`.
+  - **BUG-B (`confirmed-runtime`, FIXED on `fix/ru-jp-overlay-and-log`)**:
+    `sr4_unicode_install()` installed `install_layer_hooks()` and width hooks
+    **before** `ensure_present_hook()` checked `GameOverlayRenderer64.dll`;
+    rollback only restored `kRvaTextCbSlot`, leaving `doc_render_hook` and
+    `quad_draw_hook` firing every frame with undrained buffers
+    (`doc event buffer full (64)`, `quad event buffer full (512)`).
+    Moved Steam Overlay check to top of `sr4_unicode_install()` and expanded
+    rollback to clear `g_layer_hooks_ok`, `g_width_ready`, and width hook slots.
+  - **BUG-C (`confirmed-runtime`, FIXED on `fix/ru-jp-overlay-and-log`)**:
+    `sr4_log.c` appended forever with no size limit (real log hit 1.16 GB).
+    Added 10 MB rotation on `sr4_log_open()` (`sr4_fix.log` -> `sr4_fix.log.1`).
+  - **Open Hypothesis 3**: During `US(0) -> JP(3)` (`20:43:37.417`),
+    `native font` did **not** log `reloaded outside UK mode` (unlike `RU` at
+    `20:43:38.471`); verify live whether `JP` leaves UK font/atlas state or
+    uses a separate font file.
+- Created patch packet `patches/ru-jp-steam-overlay/` (`README.md`,
+  `hypothesis.md`, `test-plan.md`).
+- Updated `reverse/notes/online-steam-overlay-present.md`.
+- Note: also synced `D:\sr4-test\r131\dinput8.dll` to final `r137` (`6C310464...`);
+  old diag DLL backed up to quarantine. Real install was already `6C310464...`.
+
+### Intentionally not done
+
+- `fix/ru-jp-overlay-and-log` is NOT yet built into `dist\dinput8.dll`, NOT
+  installed into clone or real game, and NOT merged into `main` or pushed.
+- BUG-A (native VF3 glyph encoding for RU/JP/PL `UI_I18N` OR ASCII fallback
+  when overlay is disabled) is NOT yet implemented — needs design choice +
+  live clone verification of `RU`/`JP` both with and without Steam Overlay.
+- Real game's existing 1.16 GB `sr4_fix.log` was NOT touched (will auto-rotate
+  to `sr4_fix.log.1` once the new DLL launches, or user can approve deleting it).
+
+### Handoff — exact next actions
+
+1. **BUG-A decision & implementation** on `fix/ru-jp-overlay-and-log`:
+   - **Option 1 (best, zero lag even under Steam Overlay)**: encode
+     `sr4_ui_i18n_data.c` RU/JP/PL strings into native engine VF3 glyph codes
+     (verify reverse mapping for `0x4B69E0` / `charlist_*.dat` in
+     `extracted/relected` and `reverse/index.sqlite`), just like Ukrainian.
+   - **Option 2 (fast 5-line safety fallback)**: when `sr4_unicode_installed() == 0`
+     (overlay skipped under Steam), fall back `ru`/`jp`/`pl` custom `SR4 FIX`
+     labels to `en` instead of invisible raw Unicode (native game menus stay RU/JP).
+2. **Verify Open Hypothesis 3** (`US -> JP` font reload): run `SC10g` extended
+   with `JP` on `D:\sr4-test\r131` (both with and without Steam Overlay) and
+   check whether `JP` uses `font_jp*` or keeps patched UK `font_body`/`font_header_pc`.
+3. **Rebuild & live-verify** BUG-B + BUG-C via `build.ps1` → install in
+   `D:\sr4-test\r131` → confirm zero `layer hooks active` / `buffer full` lines
+   under Steam Overlay and confirm 10 MB rotation works.
+4. **Update `reverse/notes/online-steam-overlay-present.md` + `STATUS.md`**,
+   merge `fix/ru-jp-overlay-and-log` to `main` (and push via Windows Credential
+   Manager `-c credential.helper= -c credential.helper=manager` if approved).
