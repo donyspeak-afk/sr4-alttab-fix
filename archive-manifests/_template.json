@@ -1,0 +1,19 @@
+{
+  "manifest_version": 1,
+  "status": "draft",
+  "created_at_utc": null,
+  "scope": "",
+  "approved_by": null,
+  "items": [
+    {
+      "original_path": "",
+      "archive_path": "",
+      "sha256": "",
+      "bytes": 0,
+      "category": "archive-only",
+      "reason": "",
+      "replacement": "",
+      "retention_until": null
+    }
+  ]
+}

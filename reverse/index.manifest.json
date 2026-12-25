@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "status": "planned",
+  "game_executable": "sr_hv.exe",
+  "game_build_label": "Steam buildid 10919019",
+  "game_sha256": "3528a583c78fc6586ef121c15d7a0136b80c1a8c18f7003b68abaa0f1e3df20b",
+  "image_base": "0x140000000",
+  "canonical_source_commit": "265d917d46abbc508afcebd9d6fbb3730667827a",
+  "source_datasets": [
+    "D:\\sr4-re\\work\\full_disasm\\functions.tsv",
+    "D:\\sr4-re\\work\\full_disasm\\calls.tsv",
+    "D:\\sr4-re\\work\\full_disasm\\refs.tsv",
+    "D:\\sr4-re\\work\\full_disasm\\imports.tsv",
+    "D:\\sr4-re\\work\\full_disasm\\strings.tsv"
+  ],
+  "source_hashes": {},
+  "generator": null,
+  "generated_at_utc": null
+}

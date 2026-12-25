@@ -1,0 +1,31 @@
+# Current capability and verification status
+
+This table is a navigation aid, not a replacement for tests, reports or patch
+packets. “Historical clone” means that evidence exists in the repository or
+research workspace but was not re-run during this reorganization session.
+
+| Area | Current capability | Code baseline | Offline evidence | Live evidence | Open limit / next evidence |
+| --- | --- | --- | --- | --- | --- |
+| Loader/build lock | DInput8 proxy, exact-build SHA-256 gate, fail-closed initialization | `265d917` | build/test suite | historical clone/release evidence | re-run only if loader behavior changes |
+| Display | borderless fullscreen, focus-loss patch, Alt+Enter, monitor selection and hot-plug | `265d917` | source/signature tooling | historical clone evidence | dedicated focus-loss/restore regression scenario |
+| Hot-plug safety | r137 serializes display updates with engine apply flag | `e82d486` ancestry | source review | historical evidence | main/worker thread-affinity note and stress scenario |
+| Steam/EOS | EOS-compatible Steam shim, EOS passthrough, lobbies, social and P2P | `265d917` | shim test: 190 checks | limited historical evidence | real two-account Steam↔Steam and Steam↔Epic matrix |
+| Co-op UI | native-style settings, staged changes, F1/F2/apply dialog behavior | `265d917` | UI tests | historical clone sweeps | rerun targeted co-op flow after future UI changes |
+| Localization | official live language switch and Ukrainian runtime localization | `265d917` | core/UI generated-data checks | historical clone sweeps | resolution/language matrix remains useful |
+| Native Ukrainian font | VF3 glyph-code path and atlas patch for Ukrainian content | `265d917` | core/UI checks | historical `SC23` clone evidence | retain native-font regression scenario |
+| Unicode overlay | fallback Unicode draw/measure, VINT clipping/order replay, Steam Overlay Present guard | `265d917` | UI/helper checks | historical evidence | explicit Steam Overlay regression scenario |
+| Captions/HUD audio | Ukrainian localization and reverse EN→UK caption map | `265d917` | generated-data/core checks | partial historical evidence | live campaign/cutscene/radio matrix |
+| Boot/stability/loading | boot skip, stability defaults, optional loading patches | `265d917` | core config checks | historical startup evidence | separate A/B measurements for optional loading patches |
+| QA harness | offline suite and menu-driven clone sweep | `265d917` | core + shim + UI suite | 20+ historical scenarios | current run manifest per behavior change |
+
+## Most recent local verification
+
+The canonical r137 tree passed `tests\build_tests.ps1` on 2026-12-25.
+
+- `test_core.exe`: passed.
+- `test_shim.exe`: `190 ok, 0 failed`.
+- `test_ui.exe`: `552 ok, 0 failed`.
+- Lua mock suite: skipped because `SR4_LUPA_PATH` was not configured.
+
+Do not infer real multiplayer, overlay, frame-time or hardware coverage from the
+offline results.
