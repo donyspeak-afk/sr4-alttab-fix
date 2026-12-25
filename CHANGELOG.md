@@ -17,7 +17,7 @@ Current release. Native co-op settings UI, native language dialog, next-launch o
 ### Verification and limitations
 - **Offline (final tree `e82d486`)**: clean `/W4` build; `tests\build_tests.ps1` ALL OK (`test_core` ALL OK, `test_shim` 190/0, `test_ui` 552/0); Lua 5.1 mock UI suite 62/62 scenarios / 3,783 checks; `tools\verify_build.py` RESULT OK, 23/23 patch sites; `build_loc.py --check` OK (UI_I18N 50 × 7, 39 Lua pairs / 0 problems / 11 extra raw, `uk_strings.tsv` 28,459 ok / 7 conflict / 10 empty); `test_uk_table.py` ALL OK.
 - **Diagnostic runs (temporary instrumentation only, never committed)**: clone `D:\sr4-test\r131` and real-folder confirm-YES runs of the `0xA0EB40` apply path completed without AV or self-exit (`flag=0→1→0`, `fs=0→1`, `display.ini` rewritten by the native engine); exact BUG-2 root cause was not reproduced and remains unconfirmed. The real folder was restored byte-exact (`sr_hv.exe`, `EOSSDK-Win64-Shipping.dll`, `display.ini`, `sr4fix.ini`, saves untouched); no diagnostic DLL is shipped.
-- **Release artifacts**: `dist\dinput8.dll` 5,730,304 bytes, SHA-256 `B064B9E200AC14CB1C91299EB7275897B1B682CF1243E89CF1C972A7E5277097`; `dist\SR4_AltTab_Fix.zip` 1,843,844 bytes, SHA-256 `EC9D6C3BCC2C79930627916BD61F3AD1FFC3AB3B2F0452AD92AD992D3CCD5866`.
+- **Release artifacts**: `dist\dinput8.dll` 5,730,304 bytes, SHA-256 `B064B9E200AC14CB1C91299EB7275897B1B682CF1243E89CF1C972A7E5277097`; `dist\SR4_AltTab_Fix.zip` (size/SHA-256 printed by `build.ps1`; the ZIP embeds file timestamps, so its own hash is not reproducible — verify the DLL SHA-256 above).
 
 ## [1.3.0 r136] — 2026-12-24 (same loader version 1.3.0)
 
