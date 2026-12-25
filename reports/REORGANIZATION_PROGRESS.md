@@ -157,3 +157,33 @@ and the next bounded action.
 - Commit `re/index-foundation` checkpoint.
 - Create branch `re/display-focus-notes` and curate high-risk reverse notes
   (display focus/hot-plug thread affinity, Steam Overlay Present ownership).
+
+## P08 — High-risk reverse notes created
+
+### Done
+
+- Committed `re/index-foundation` at `94f88c7`.
+- Created branch `re/display-focus-notes` from `94f88c7`.
+- Verified exact function ranges, sizes and `full_disasm` chunk locators via
+  `reverse/index.sqlite` and `reverse/query.py`.
+- Added 3 concise, template-compliant reverse notes:
+  - `reverse/notes/display-focus-state.md`
+  - `reverse/notes/display-hotplug-thread-affinity.md`
+  - `reverse/notes/online-steam-overlay-present.md`
+- Recorded an important cross-subsystem question caught during review:
+  `sr4_native_font_present()` is called inside `present_hook()`, so skipping
+  `present_hook()` under Steam Overlay also skips that live-switch fallback
+  hook (needs dedicated verification in `font-vf3-uk-path.md`).
+
+### Intentionally not done
+
+- No runtime code (`src/`) was modified.
+- Remaining lower-priority notes (`online-eos-shim-lifecycle.md`,
+  `font-vf3-uk-path.md`, `loc-live-language-switch.md`, `captions-hud-audio.md`)
+  are left for focused follow-up sessions.
+
+### Next
+
+- Commit `re/display-focus-notes`.
+- Run read-only inventory of `D:\sr4-re` and write draft
+  `archive-manifests/2026-12-25-sr4-re-inventory.json` (no moves, no deletes).
