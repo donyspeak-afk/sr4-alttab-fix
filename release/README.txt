@@ -1,7 +1,16 @@
-SR4 Alt+Tab + Monitor Hot-Plug + Online Fix 1.3.0
-================================================
+SR4 Alt+Tab + Monitor Hot-Plug + Online Fix 1.3.0 (r137)
+========================================================
 Saints Row IV (Re-Elected, 2022) — Steam/Epic PC, x64 sr_hv.exe
 Project page / updates: https://github.com/donyspeak-afk/sr4-alttab-fix
+
+CURRENT RELEASE (r137): native co-op settings layout with staged F2 Apply and a native
+unsaved-changes confirmation; LANGUAGE opens the game's native Vdo_dialog with localized
+names (no in-screen chooser page); Ukrainian Display monitor/aspect labels; [online] mode
+is next-launch only (no in-session online shutdown/reinit — the r136 live switch exited
+real signed-in Steam/EOS sessions); hotplug display mutations are serialized against the
+engine's 0x67F0A6D apply flag and display.ini is written atomically. DLL 5,730,304 bytes,
+SHA-256 B064B9E200AC14CB1C91299EB7275897B1B682CF1243E89CF1C972A7E5277097.
+Where section 28 below describes a live online mode switch, r137 supersedes it.
 
 WHAT THIS IS
 ------------
@@ -12,8 +21,8 @@ A small dinput8.dll proxy that combines in one build-locked loader:
      Epic/EOS online stack intact for Epic players and Steam<->Epic crossplay;
   C) full-Unicode text rendering with native layout and clipping, a combined
      Steam + Epic Online Game entry and mixed friend/invite lists with search and
-     F1/F2/F3 filters, live co-op settings and live online mode switching (no
-     restart), an Options -> SR4 FIX settings screen (language - switching the
+     F1/F2/F3 filters, staged native co-op settings (F2 Apply) and next-launch
+     online mode, an Options -> SR4 FIX settings screen (language - switching the
      game's native menus and text live - native subtitle policy/optional English
      subtitle override, skip startup loading), a built-in full Ukrainian
      localization (every PC-loadable game string and caption), SR4 FIX / co-op
@@ -203,28 +212,20 @@ Text, settings, language and startup (1.2.0; live switching, overlay clip fix an
     subtitles_en=1 are pure pass-through. The log records install info and hit/miss
     counts (hash/length only, never caption text). The Ukrainian name Shaundi is
     consistently "Шаунді" across the table.
-28. Live co-op settings and live online mode switch (r136): the pause-menu CO-OP
-    screen (in-game, co-op not started, PC) has six native settings-style rows
-    after the game's own rows: ONLINE MODE [auto/steam/eos], STABILITY PATCHES,
-    LOADING PATCHES, ASYNC LOADING, DIAGNOSTICS [OFF/ON] and VERBOSE LOG
-    [OFF/ON]. Every change is saved to sr4fix.ini immediately and applied live:
+28. Staged native co-op settings and next-launch online mode (r137): the
+    pause-menu CO-OP screen (in-game, co-op not started, PC) has six native
+    settings-style rows after the game's own rows: ONLINE MODE [auto/steam/eos],
+    STABILITY PATCHES, LOADING PATCHES, ASYNC LOADING, DIAGNOSTICS [OFF/ON] and
+    VERBOSE LOG [OFF/ON], using the native settings layout, VINT tooltip, hints
+    and mouse scroll/drag. Changes are staged and committed with native F2 Apply;
+    leaving with unsaved staged settings opens the game's own unsaved-changes
+    confirmation; F1 restores the six defaults (also during active co-op).
     stability/loading/loading_async toggle their patch groups in memory,
-    diagnostics toggles [DIA] diagnostic log lines (network/lobby/P2P/loading,
-    independent of verbose), verbose toggles DEBUG lines, and ONLINE MODE runs the
-    engine's own online shutdown + reinit with the new backend. The switch clears
-    residual EOS/login globals, resets the engine's fixed 0x19000-byte network
-    linear pool through its native method (0xC2CDF0(pool, 0); each init consumes
-    0x18a8c and native shutdown does not reset it), installs/uninstalls the EOS
-    IAT shim for the target backend, updates the game_is_pc_epicstore immediate and
-    refreshes the UI bridge caches, then reinitializes (log lines "online: live
-    mode switch: ... -> ... (shutdown + reinit)", "online: live mode switch:
-    network pool reset (used 0x18a8c -> 0x0, size 0x19000)", "online: live mode
-    switch OK: backend=... (Steam shim hooked=..., epicstore byte=...)"). A switch
-    during an active co-op session is refused with a dialog; a failed switch keeps
-    the previous mode and shows "Could not switch the online mode. The previous
-    mode was kept." No (RESTART) labels and no "Restart required."/"Saved."
-    suffixes remain; F1 on the config rows restores the six defaults. Only
-    skip_boot still waits for the next launch.
+    diagnostics toggles [DIA] diagnostic log lines (independent of verbose),
+    verbose toggles DEBUG lines; these switches, subtitles_en and language apply
+    live. ONLINE MODE and skip_boot take effect on the NEXT LAUNCH ONLY: applying
+    a staged mode saves sr4fix.ini and shows a native restart warning; no
+    in-session online shutdown/reinit is attempted.
 29. Combined Steam + Epic online UI (r136): the main-menu CO-OP top shows ONE
     native "ONLINE GAME" row (native MAINMENU_ONLINE_GAME label, id 1) instead of
     separate Steam/Epic rows, with a combined localized tooltip/notice: "Online
@@ -235,7 +236,7 @@ Text, settings, language and startup (1.2.0; live switching, overlay clip fix an
     " (Steam)" / " (Epic)" suffixes, F1 ALL / F2 STEAM / F3 EPIC filters and the
     search box. The filters work even with one backend (empty-filter placeholder
     shown); in EOS mode on an Epic-store build the original native EOS list is kept
-    when no direct Epic bridge is active. UI strings are 44 entries x 7 official
+    when no direct Epic bridge is active. UI strings are 50 entries x 7 official
     languages (+ Ukrainian).
 30. Startup fullscreen resolution validation (r136): the game's display.ini reader
     (RVA 0x9A5EC0, 17-byte RIP-free prologue; 14-byte inline detour + trampoline,
@@ -370,7 +371,13 @@ Nothing else is changed.
 
 VERIFICATION STATUS / NOTES / LIMITATIONS
 -----------------------------------------
-- 1.3.0 (r136) is verified offline: clean /W4 build of 26 sources (25 C + 1 C++),
+- 1.3.0 (r137, DLL B064B9E2...7097) is verified offline: 26 sources /W4,
+  23/23 patch sites, test_core ALL OK, test_shim 190/0, test_ui 552/0,
+  Lua mock UI 62/62 scenarios / 3,783 checks, UI_I18N 50 x 7, test_uk_table
+  ALL OK, build_loc.py --check OK; installed into the real Steam folder with
+  sr_hv.exe / EOSSDK / display.ini / sr4fix.ini / saves untouched; BUG-2 root
+  cause remains UNVERIFIED — needs live experiment/test.
+- Historical 1.3.0 (r136) is verified offline: clean /W4 build of 26 sources (25 C + 1 C++),
   23/23 patch sites + hook/data targets verified by tools/verify_build.py (loader
   1.3.0, including native-font, hud_subtitle_funnel and r136 display_ini_reader
   0x9A5EC0 checks), unit tests (test_core ALL OK, test_shim 190/190, test_ui

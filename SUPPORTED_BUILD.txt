@@ -61,14 +61,14 @@ Original display.ini used during tests (3,541 bytes)
   Values         : ResolutionWidth=1920, ResolutionHeight=1080, RefreshRate=60,
                    Fullscreen=true, DisplayIndex=0
 
-Loader release 1.3.0
+Loader release 1.3.0 (r137, 2026-12-25)
 --------------------
 DLL            : dinput8.dll (x64 proxy + loader + online shim + Lua UI/Unicode layer)
-  Size         : 5,671,936 bytes
-  SHA-256      : C2EB1669DB6DAF05603E7164EF64BC171F283B209020D1B002158DABB8A5F885
+  Size         : 5,730,304 bytes
+  SHA-256      : B064B9E200AC14CB1C91299EB7275897B1B682CF1243E89CF1C972A7E5277097
   Install path : <game folder>\dinput8.dll
   Config       : <game folder>\sr4fix.ini — auto-created on first launch with a
-                 1,108-byte commented default template (never overwritten at
+                 commented default template (never overwritten at
                  startup); editable in-game (Options -> SR4 FIX for language /
                  subtitles / skip_boot; pause menu -> Co-op options -> SR4 ... rows
                  for mode/patches/verbose; F1 restores defaults) or by hand:
@@ -376,7 +376,21 @@ Tested 2026-12-20 (display fix 1.0.2, unchanged in 1.1.x-1.3.0):
     UNSUPPORTED and no patches;
   - installed display.ini remained byte-identical to the original after tests.
 
-Verified offline 2026-12-23 (release 1.3.0 r135; no live two-account co-op test was possible
+Verified offline 2026-12-25 (release 1.3.0 r137, tree e82d486; no live two-account co-op test
+was possible in this environment):
+  - 26 sources (25 C + 1 C++) compile with MSVC x64 /W4 -> dist\dinput8.dll
+    5,730,304 B SHA-256 B064B9E200AC14CB1C91299EB7275897B1B682CF1243E89CF1C972A7E5277097;
+    dist\SR4_AltTab_Fix.zip 1,843,844 B SHA-256
+    EC9D6C3BCC2C79930627916BD61F3AD1FFC3AB3B2F0452AD92AD992D3CCD5866;
+  - tools\verify_build.py: PASS (SHA-256/size/PE fields, all 23 patch sites, no overlaps,
+    hook/data checks); test_core ALL OK, test_shim 190/0, test_ui 552/0; Lua mock 62/62
+    scenarios / 3,783 checks; build_loc.py --check OK (UI_I18N 50 x 7), test_uk_table.py ALL OK;
+  - r137 changes: native co-op settings layout + staged F2 Apply, native Vdo_dialog language
+    picker, Ukrainian Display labels, [online] mode next-launch only, hotplug/apply
+    serialization against engine flag 0x67F0A6D and atomic display.ini replacement.
+    BUG-2 root cause remains UNVERIFIED — needs live experiment/test.
+
+Historical verification 2026-12-23 (release 1.3.0 r135; no live two-account co-op test was possible
 in this environment):
   - all 26 sources (25 src\*.c + 1 src\*.cpp) compile with MSVC x64 /W4 (build.ps1 ->
     dist\dinput8.dll 5,671,936 B SHA-256
