@@ -1,11 +1,12 @@
 {
   "schema_version": 1,
-  "status": "planned",
+  "status": "ready",
+  "build_id": "steam-10919019",
   "game_executable": "sr_hv.exe",
   "game_build_label": "Steam buildid 10919019",
   "game_sha256": "3528a583c78fc6586ef121c15d7a0136b80c1a8c18f7003b68abaa0f1e3df20b",
   "image_base": "0x140000000",
-  "canonical_source_commit": "265d917d46abbc508afcebd9d6fbb3730667827a",
+  "canonical_source_commit": "b36e5bf02d34573f59d725d2ac6afd7dbf8bcd87",
   "source_datasets": [
     "D:\\sr4-re\\work\\full_disasm\\functions.tsv",
     "D:\\sr4-re\\work\\full_disasm\\calls.tsv",
@@ -13,7 +14,24 @@
     "D:\\sr4-re\\work\\full_disasm\\imports.tsv",
     "D:\\sr4-re\\work\\full_disasm\\strings.tsv"
   ],
-  "source_hashes": {},
-  "generator": null,
-  "generated_at_utc": null
+  "source_hashes": {
+    "functions.tsv": "faf462435bcf8634443c4b60ebf6fcd631904485ef397c3af1bbc373ba2d62de",
+    "calls.tsv": "f083758b9e233316524354b54f0e62ca0e7574cc9591b4b8ea47626dc52d029b",
+    "refs.tsv": "bb62296d3e1b264aa521a3ffea1871413c6db6e66714d4e82a6e7c166ba45b80",
+    "imports.tsv": "4108a6f4e77b3c4be589d44ae06977384a02d17efdcc6151d1a169ec577d117f",
+    "strings.tsv": "fb189c4f2a27b03f27091fdc39839465c95c1108a33beafeca08602ca475bb33"
+  },
+  "counts": {
+    "calls": 191868,
+    "functions": 100933,
+    "imports": 680,
+    "strings": 29101,
+    "xrefs": 42827
+  },
+  "auto_function_tags": 678,
+  "index_file": "index.sqlite",
+  "index_bytes": 41836544,
+  "index_sha256": "42aadeb143a1d1dbf1b78e2c7da0e81ad5832822a51d7169d47b02624dad1712",
+  "generator": "tools/build_reverse_index.py",
+  "generated_at_utc": "2026-12-25T18:23:47Z"
 }

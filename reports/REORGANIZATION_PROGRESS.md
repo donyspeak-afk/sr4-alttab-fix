@@ -118,3 +118,42 @@ and the next bounded action.
 
 - Re-run staged whitespace and JSON validation after the formatting cleanup.
 - Start the isolated reverse-index implementation from this checkpoint.
+
+## P07 — Reverse index importer, query CLI and tests completed
+
+### Done
+
+- Implemented `tools/build_reverse_index.py` (read-only TSV importer, exact-build
+  verification via `--verify-game-exe`, SHA-256 input provenance, controlled tags,
+  conservative `partial` auto-tagging). Fixed default `--manifest` handling so
+  fixture runs against a temporary `--output` cannot overwrite the real manifest.
+- Implemented `reverse/query.py` (read-only SQLite URI, `--text`, `--import`,
+  `--xref`, `--callee`, `--caller`, `--tag`, `--query`, default `--limit 20`,
+  `--json`, `--markdown`, `--output` metadata header, deterministic tie-breaking,
+  explicit error when an index holds multiple `build_id` values).
+- Expanded `tests/test_reverse_index.py` to 8 fixture tests covering manifest
+  hashes/counts, text/import/xref/callee queries, default limit cap and tie order,
+  multi-build guard, and `--markdown` + `--output` header.
+- Verified `D:\sr4-test\r131\sr_hv.exe` SHA-256 matches
+  `3528a583c78fc6586ef121c15d7a0136b80c1a8c18f7003b68abaa0f1e3df20b`.
+- Built `reverse/index.sqlite` (41,836,544 bytes; 100,933 functions, 191,868 calls,
+  42,827 xrefs, 29,101 strings, 680 imports, 678 auto function tags) and updated
+  `reverse/index.manifest.json`.
+- Ignored `reverse/index.sqlite` in `.gitignore` with rationale (rebuildable
+  ~40 MB binary DB; provenance tracked in `reverse/index.manifest.json`).
+- Updated `reverse/README.md` with working example (`SetWindowPos`) and a note
+  that COM vtable calls like `SetFullscreenState` are not IAT rows.
+- Ran offline test suite: `test_core.exe` passed, `test_shim.exe` `190 ok, 0 failed`,
+  `test_ui.exe` `552 ok, 0 failed`, `test_reverse_index.py` `8 ok`.
+
+### Intentionally not done
+
+- `reverse/index.sqlite` is not committed to Git (~40 MB rebuildable artifact).
+- Lua mock tests were skipped (`SR4_LUPA_PATH` not configured).
+- No runtime/source code or raw reverse datasets were modified.
+
+### Next
+
+- Commit `re/index-foundation` checkpoint.
+- Create branch `re/display-focus-notes` and curate high-risk reverse notes
+  (display focus/hot-plug thread affinity, Steam Overlay Present ownership).

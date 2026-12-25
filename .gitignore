@@ -6,3 +6,5 @@ dist/
 *.log
 __pycache__/
 *.pyc
+# Rebuildable reverse index (~40 MB); track reverse/index.manifest.json instead.
+reverse/index.sqlite
