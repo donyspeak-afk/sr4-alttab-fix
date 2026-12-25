@@ -35,3 +35,17 @@ a different font file name (`font_jp*`).
 
 - Confirm/disprove: inspect `SC10g` + `US -> JP` font load log lines in
   `D:\sr4-test\r131` with `font_name` logged inside `nf_font_load_hook`.
+
+## JP adaptive sizing hypothesis (BUG-D — `hypothesis`)
+
+Japanese glyphs looked smaller than Cyrillic/Latin likely because of either:
+1. DirectWrite overlay creating formats with `L"Segoe UI"` + `L"en-us"`
+   (`src/sr4_unicode.cpp:1143`) where CJK fallback glyphs appear smaller at
+   the same `px` value; and/or
+2. `font_px_for_font()` (`src/sr4_unicode.cpp:1060-1085`) falling through to
+   the `kOtherPx / kOtherCell` branch when the JP font name does not contain
+   `"header"` or `"body"`.
+
+- Confirm/disprove: log `name`, `cell`, `cls`, `px` for `JP` fonts during
+  `SC10g` and compare native `JP` menu text vs `SR4 FIX` overlay/native text
+  at `1280×720` and `1920×1080`.

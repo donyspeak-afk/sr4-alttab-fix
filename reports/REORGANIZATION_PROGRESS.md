@@ -394,3 +394,10 @@ and the next bounded action.
 4. **Update `reverse/notes/online-steam-overlay-present.md` + `STATUS.md`**,
    merge `fix/ru-jp-overlay-and-log` to `main` (and push via Windows Credential
    Manager `-c credential.helper= -c credential.helper=manager` if approved).
+5. **BUG-D — Japanese adaptive glyph sizing** (user feedback, 2026-12-25: JP
+   glyphs looked smaller than other languages; RU looked normal): inspect
+   `font_px_for_font()` (`kOtherPx / kOtherCell` branch when font name lacks
+   `"header"`/`"body"`) and `format_for_px()` (`L"Segoe UI"` / `L"en-us"` CJK
+   fallback) in `src/sr4_unicode.cpp`, or confirm native JP VF3 sizing if
+   moving `UI_I18N` `jp` to native VF3 glyph codes (Option 1). Verify with
+   side-by-side `1280×720` and `1920×1080` captures.

@@ -25,6 +25,15 @@ and native Ukrainian VF3 rollout (`3810a30`):
    glyph codes (like Ukrainian `sr4_loc_data.c`), OR add an explicit ASCII/`en`
    fallback for `sr4_ui_i18n_lookup()` whenever the DirectWrite overlay is
    disabled.
+4. **BUG-D (JP adaptive sizing — user observation, 2026-12-25)**: Previously
+   Japanese (`jp`) glyphs appeared visually smaller than other languages
+   (Russian `ru` looked normal). Verify native `JP` VF3 cell height vs
+   DirectWrite `Segoe UI` CJK fallback sizing (`kOtherPx / kOtherCell` branch in
+   `font_px_for_font()` at `src/sr4_unicode.cpp:1060-1085` and `L"en-us"` locale
+   in `format_for_px()` at `:1143`). If Option 1 (native `JP` VF3 glyph codes)
+   is used, check whether native `JP` cell height already matches other engine
+   menus; if DirectWrite fallback remains used anywhere, calibrate CJK scale /
+   locale (`L"ja-jp"`) against side-by-side `1280×720` and `1920×1080` captures.
 
 ## Non-goals
 
@@ -64,3 +73,6 @@ and native Ukrainian VF3 rollout (`3810a30`):
   RU/JP/PL `UI_I18N`, zero lag even under Steam Overlay) or Option 2 (ASCII
   fallback when overlay disabled), plus live clone check of `SC10g` (`US→RU→JP→DE→US`)
   both with and without Steam Overlay.
+- BUG-D: Japanese glyph height matches the visual scale of Latin/Cyrillic UI
+  rows at `1280×720` and `1920×1080` (verified with side-by-side screenshots,
+  no clipping or overflow).
